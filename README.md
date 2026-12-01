@@ -28,10 +28,8 @@ pnpm dev
 
 | 文档 | 内容 |
 | --- | --- |
-| [前端框架与页面设计](docs/frontend-architecture.md) | 五个页面的线框、组件与状态划分、2D 和 3D 坐标映射、设备反馈与验收 |
-| [共享需求规格](https://github.com/ZheYi101/smart-home-backend/blob/main/docs/requirements.md) | 课设 F1～F5、2D 和 3D、主用例、提高项及非功能指标 |
-| [后端接口与分层](https://github.com/ZheYi101/smart-home-backend/blob/main/docs/backend-architecture.md) | FastAPI 接口、WebSocket 协议、版本与错误处理 |
-| [团队协作方式](https://github.com/ZheYi101/smart-home-backend/blob/main/docs/team-workflow.md) | 搭建基础框架、分工迭代、交叉互评与联调 |
+| [前端文档索引](docs/README.md) | 供 AI 与组员查阅的页面设计、UI 风格和开发记录 |
+| [后端仓库](https://github.com/ZheYi101/smart-home-backend) 的 `docs/README.md` | 共享需求、接口、数据库与协作方式 |
 | [前端开发约定](AGENTS.md) | 课程 Git 规范和前端实现边界 |
 
 ## 演示主线
