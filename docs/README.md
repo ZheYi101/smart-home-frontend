@@ -1,0 +1,18 @@
+# 前端 AI 文档索引
+
+`docs/` 存放 AI 生成或维护的项目文档，供后续 AI 和组员查阅。从这里进入对应主题，再按需查看源代码和记录。
+
+## 长期维护 `reference/`
+
+每个主题维护一份当前文档。页面结构、交互规则或视觉风格变化时，直接更新对应文件。涉及尚未实现的行为时，在相关章节标注当前状态。
+
+- [前端架构、页面与交互](reference/frontend-architecture.md)
+- [UI 风格](reference/ui-style.md)
+
+## 持续记录 `records/`
+
+按日期记录实际发生的变更、决策原因、验证结果和待办，最近的条目放在最上面。有源码、验证证据或 PR 时附链接。影响长期规则的决策同时更新对应的 `reference/` 文档，并从记录链接过去。
+
+- [开发与联调记录](records/development-log.md)
+
+启动方式见[项目 README](../README.md)，开发约定见 [AGENTS.md](../AGENTS.md)。共享需求与接口见[后端仓库](https://github.com/ZheYi101/smart-home-backend)的 `docs/README.md`。
