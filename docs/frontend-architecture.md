@@ -29,7 +29,7 @@
 +---------------+-------------------------------+--------------------+
 ```
 
-二维工具栏提供选取、画墙、创建或标注房间、网格吸附、端点捕捉和保存。指针松开时在草稿中记录一次拖拽编辑，允许选中后用键盘或属性面板完成精确调整。三维模式保留所选物品，提供旋转、缩放及复位视角。点选设备可以直接开关或打开参数面板。退出 3D 后可以继续编辑同一份平面图。
+二维工具栏提供选取、画墙、手动创建房间、网格吸附、端点捕捉和保存。墙段与房间轮廓独立编辑，房间由管理员确认闭合后，家具才能归属该房间。指针松开时在草稿中记录一次拖拽编辑，允许选中后用键盘或属性面板完成精确调整。三维模式保留所选物品，提供旋转、缩放及复位视角。点选设备可以直接开关或打开参数面板。退出 3D 后可以继续编辑同一份平面图。
 
 ### 物品和场景页线框
 
@@ -97,11 +97,11 @@ flowchart LR
 | 职责 | 拟定目录或模块 | 所有权与约束 |
 | --- | --- | --- |
 | 外壳、权限、路由 | `src/app/`、`src/router/`、`src/pages/` | 外壳负责导航和会话，页面负责组合业务组件 |
-| 户型编辑 | `src/features/plan/` | SVG 渲染、指针坐标转换、吸附、选取。绘图组件向草稿提交编辑意图 |
-| 3D 预览 | `src/features/plan/three-d/` | 动态加载 Babylon.js，集中维护相机、图元映射、状态表现、尺寸变化及资源清理 |
-| 属性、目录、设备与场景 | `src/features/items/`、`devices/`、`scenes/` | 根据模板元数据组装控件，设备控制面板在平面图、3D 和设备页复用 |
+| 户型编辑 | `src/pages/PlanPage/` | SVG 渲染、指针坐标转换、吸附、选取。绘图组件向草稿提交编辑意图 |
+| 3D 预览 | `src/pages/PlanPage/Plan3D/` | 动态加载 Babylon.js，集中维护相机、图元映射、状态表现、尺寸变化及资源清理 |
+| 属性、目录、设备与场景 | `src/pages/`、`src/components/<领域>/` | 根据模板元数据组装控件，设备控制面板在平面图、3D 和设备页复用 |
 | 数据状态 | `src/stores/` | `auth` 管会话和角色，`layout` 管保存版本和草稿，`catalog` 管类型，`devices` 管确认状态和待返回命令，`scenes` 管运行与环境摘要 |
-| 通信与类型 | `src/api/`、`src/types/` | 统一请求、事件解析和错误归一。协议字段和枚举与后端设计同源 |
+| 通信与类型 | `src/services/`、`src/types/` | 统一请求、事件解析和错误归一。协议字段和枚举与后端设计同源 |
 
 页面根据 URL 和草稿标记决定如何恢复显示。视图类型、当前选择、相机角度、SVG 缩放与面板开合是界面状态。Pinia 只保存可序列化的业务数据和必要的界面状态，Babylon.js 的场景和网格由三维组件持有。
 
@@ -135,7 +135,8 @@ flowchart LR
 | --- | --- |
 | `POST /api/auth/login`、`GET /api/auth/me`、`POST /api/auth/logout` | 登录、刷新或直达受保护路由时校验身份、退出会话 |
 | `GET /api/floors` | 获取首版唯一楼层的 ID，供户型和设备页加载 |
-| `GET/PUT /api/floors/{floorId}/layout` | 拉取户型，提交带基准 `revision` 的布局及位置编辑 |
+| `GET/PUT /api/floors/{floorId}/layout` | 读取户型或提交带基准 `revision` 的整层草稿 |
+| `PATCH /api/floors/{floorId}/layout/items/{itemId}` | 提交三维拖动后的单个物品坐标和基准 `revision` |
 | `GET /api/floors/{floorId}/items/export`、`POST /api/floors/{floorId}/items/import` | 导出已保存物品，按版本和当前修订号批量导入 |
 | `GET/POST /api/furniture-types`、`PUT /api/furniture-types/{typeId}` | 查询与管理模板，按模板配置生成家具库、属性和设备能力控件 |
 | `GET/POST /api/device-types`、`PUT /api/device-types/{typeId}` | 管理员注册和维护设备能力元数据，从家具模板中关联设备类型 |

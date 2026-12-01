@@ -10,6 +10,13 @@
 - 禁止提交密钥、数据库密码、敏感配置、`node_modules`、本地账号凭据和用户数据。示例配置仅使用占位值。引用第三方代码或模型资源时遵守许可，在文档和致谢中注明来源。
 - 使用清晰和一致的命名。实现阶段维护 README 与本地一键启动入口（`start.sh` 或 Docker Compose），同步说明两仓联调方法。
 
+## 前端目录与样式
+
+- 独立的 Vue 应用统一使用根目录 `src/`。路由页面放在 `src/pages/<名称>Page/`，页面专用组件放在其目录下。多个页面复用的组件按职责放在 `src/components/<领域>/`。
+- 组件外部使用明确的 props 和事件。页面负责数据请求、状态和导航。领域请求放在 `src/services/<领域>/`，公共 HTTP 请求能力集中在 `src/services/http/`。
+- 使用 SCSS 和自写 Vue 组件。页面或组件的专用样式与 `.vue` 文件同目录。全局变量和基础样式放在 `src/styles/`。禁止引入 Element Plus。
+- 有共享需求的界面状态由 Pinia 管理，组件私有状态保持在组件内。用 `pnpm type-check` 与 `pnpm build` 验证路径、类型和样式。
+
 ## 前端实现边界
 
 - 使用 Vue 3、TypeScript、Vite 和 Pinia。SVG 负责二维编辑，Babylon.js 负责三维展示、选择与设备控制入口。两种视图复用同一份户型和设备索引。

@@ -1,0 +1,19 @@
+.plan-2d {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  overflow: hidden;
+  background: #edf4ef;
+
+  &__label { color: var(--muted); font-size: 13px; padding: 11px 14px 0; }
+  svg { display: block; width: 100%; min-height: 330px; height: clamp(370px,56vh,610px); }
+  &__room { fill: #fdfdf5; }
+  &__wall { stroke: #4c635a; stroke-linecap: square; }
+  &__room-name { font-size: 21px; font-weight: 700; fill: #50635b; }
+  &__item {
+    rect { fill: #d8e6cd; stroke: #6d8673; stroke-width: 2.5; }
+    text { text-anchor: middle; font-size: 15px; fill: #21483d; pointer-events: none; }
+  }
+}

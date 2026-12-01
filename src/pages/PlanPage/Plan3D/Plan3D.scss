@@ -1,0 +1,11 @@
+.plan-3d {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  overflow: hidden;
+  background: #ebf2eb;
+  &__label { color: var(--muted); font-size: 13px; padding: 11px 14px 0; }
+  canvas { display: block; width: 100%; min-height: 330px; height: clamp(370px,56vh,610px); touch-action: none; }
+}
