@@ -1,15 +1,30 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { storeToRefs } from 'pinia'
 import { checkBackend } from '@/services/system/health'
+import { useDeviceStore } from '@/stores/devices'
 
 const navigation = [
   { name: 'plan', label: '户型' },
   { name: 'items', label: '物品' },
+  { name: 'catalog', label: '家具库' },
   { name: 'devices', label: '设备' },
   { name: 'scenes', label: '场景' },
 ]
 const backendStatus = ref<'pending' | 'ready' | 'unavailable'>('pending')
 const labels = { pending: '检查后端', ready: '后端已连接', unavailable: '后端连接失败' }
+const deviceStore = useDeviceStore()
+const { connection: realtimeConnection } = storeToRefs(deviceStore)
+const realtimeClass = computed(() => {
+  if (realtimeConnection.value === 'open') return 'ready'
+  if (realtimeConnection.value === 'connecting') return 'pending'
+  return 'unavailable'
+})
+const realtimeLabel = computed(() => {
+  if (realtimeConnection.value === 'open') return '实时已连接'
+  if (realtimeConnection.value === 'connecting') return '实时连接中'
+  return '实时未连接'
+})
 let request: AbortController | undefined
 
 async function refreshStatus() {
@@ -24,8 +39,15 @@ async function refreshStatus() {
     if (!current.signal.aborted) backendStatus.value = 'unavailable'
   }
 }
-onMounted(refreshStatus)
-onUnmounted(() => request?.abort())
+onMounted(() => {
+  void refreshStatus()
+  deviceStore.connect()
+  void deviceStore.load()
+})
+onUnmounted(() => {
+  request?.abort()
+  deviceStore.disconnect()
+})
 </script>
 
 <template>
@@ -41,6 +63,10 @@ onUnmounted(() => request?.abort())
         </RouterLink>
       </nav>
       <div class="workspace__end">
+        <span class="workspace__realtime">
+          <span :class="['workspace__dot', realtimeClass]" aria-hidden="true"></span>
+          <span role="status">{{ realtimeLabel }}</span>
+        </span>
         <button class="workspace__connection" type="button" @click="refreshStatus">
           <span :class="['workspace__dot', backendStatus]" aria-hidden="true"></span>
           <span role="status">{{ labels[backendStatus] }}</span>
