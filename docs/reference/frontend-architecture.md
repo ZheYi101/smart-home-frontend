@@ -15,7 +15,7 @@
 | `/items` | 顶部为关键字、房间与类别筛选。中部为名称、类型、房间、位置和设备状态表。行操作为详情、定位、编辑、删除，批量工具提供 JSON 导入与导出 | 管理员维护。成员只读 | F1、F2 |
 | `/catalog` | 家具模板与设备类型管理。可编辑名称、类别、尺寸、示意图、物品属性元数据和设备能力 | 管理员 | F2 |
 | `/devices` | 设备列表按房间筛选。右侧复用设备控制面板，分为当前状态、最后更新时间、历史曲线和执行反馈 | 已登录成员 | F4 |
-| `/scenes` | 回家、离家、睡眠三个场景卡片。右侧显示最近执行、动作步骤、延时、结果和调节依据。管理员可查看及调整配置 | 已登录成员可执行。管理员可配置 | F5 |
+| `/scenes` | 回家、离家、睡眠三个场景卡片，显示条件、动作、延时和最近运行。卡片内可执行场景、查看逐步结果与温控依据、配置启用状态/条件/延时/目标温度。下方环境面板按房间显示读数，可注入室内外温度和湿度，并列出活动温控会话与滞回决策 | 已登录成员可执行。管理员可配置 | F5 |
 
 ### 户型页线框
 
@@ -146,9 +146,9 @@ flowchart LR
 | `GET /api/devices`、`GET /api/devices/{deviceId}/history` | 查询设备确认状态、更新时间和历史序列 |
 | `POST /api/devices/{deviceId}/commands`、`GET /api/devices/{deviceId}/commands/{requestId}` | 提交 `{requestId, capability, value}`，接受后显示等待，断线时查询命令结果 |
 | `GET /api/scenes`、`PUT /api/scenes/{sceneId}`、`POST /api/scenes/{sceneId}/run` | 查询、配置并执行预设场景。运行提交 `{requestId}` 并记录返回的 `runId`。手动确认无人时额外提交 `context.confirmedEmpty` |
-| `GET /api/scene-runs/{runId}`、`GET /api/env/latest` | 补查运行进度、温控解释及环境输入 |
-| `POST /api/simulation/environment` | 管理员在场景页的演示面板录入指定房间的室内外温度和湿度，用于验收动态温控 |
-| `/ws/state` | 接收 `device.state`、`device.command`、`scene.run` 和 `env.updated`。WebSocket 不通时用 REST 补查 |
+| `GET /api/scene-runs/{runId}`、`GET /api/scenes/{sceneId}/runs`、`GET /api/env/latest`、`GET /api/temperature/sessions` | 补查运行进度、最近运行、环境输入和活动温控会话；场景页据此显示步骤结果、温控依据和滞回决策 |
+| `POST /api/simulation/environment` | 管理员在场景页的演示面板录入指定房间的室内外温度、湿度和可选季节，用于验收动态温控 |
+| `/ws/state` | 接收 `device.state`、`device.command`、`scene.run`、`env.updated` 和 `temperature.session`。WebSocket 不通时用 REST 补查 |
 
 ### 保存及批量操作
 
