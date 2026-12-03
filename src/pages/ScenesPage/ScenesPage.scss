@@ -23,6 +23,21 @@
     white-space: nowrap;
     &:disabled { opacity: 0.55; cursor: default; }
   }
+  &__heading-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  &__create {
+    padding: 8px 13px;
+    border: 1px solid var(--accent);
+    border-radius: 9px;
+    color: #fff;
+    background: var(--accent);
+    font-size: 13px;
+    font-weight: 650;
+    white-space: nowrap;
+  }
   &__error,
   &__success {
     margin-bottom: 10px;

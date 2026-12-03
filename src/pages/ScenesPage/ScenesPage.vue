@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useDeviceStore } from '@/stores/devices'
 import { useSceneStore } from '@/stores/scenes'
+import CreateScenePanel from './CreateScenePanel.vue'
 import type {
   EnvironmentReading,
   Scene,
@@ -31,9 +32,11 @@ interface SceneDraft {
 const store = useSceneStore()
 const { scenes, environment, sessions, running, loading, loaded, error } = storeToRefs(store)
 const deviceStore = useDeviceStore()
+const { deviceList, deviceTypes } = storeToRefs(deviceStore)
 
 const actionMessage = ref('')
 const actionError = ref('')
+const creating = ref(false)
 const editingId = ref<string | null>(null)
 const draft = ref<SceneDraft | null>(null)
 const saving = ref(false)
@@ -321,8 +324,15 @@ async function submitEnvironment(): Promise<void> {
   }
 }
 
+function onSceneCreated(scene: Scene): void {
+  creating.value = false
+  actionError.value = ''
+  actionMessage.value = `场景「${scene.name}」已创建，可继续配置或直接执行`
+}
+
 onMounted(() => {
   void store.load()
+  if (!deviceStore.loaded) void deviceStore.load()
 })
 onUnmounted(() => {
   store.dispose()
@@ -337,14 +347,25 @@ onUnmounted(() => {
         <h1>场景</h1>
         <p class="scenes__note">回家、离家、睡眠按顺序执行；温控按季节与环境读数计算目标，并以 1°C 滞回保持开关。</p>
       </div>
-      <button class="scenes__refresh" type="button" :disabled="loading" @click="store.load()">
-        {{ loading ? '刷新中…' : '刷新数据' }}
-      </button>
+      <div class="scenes__heading-actions">
+        <button class="scenes__create" type="button" @click="creating = true">新增场景</button>
+        <button class="scenes__refresh" type="button" :disabled="loading" @click="store.load()">
+          {{ loading ? '刷新中…' : '刷新数据' }}
+        </button>
+      </div>
     </header>
 
     <p v-if="error" class="scenes__error" role="alert">{{ error }}</p>
     <p v-if="actionError" class="scenes__error" role="alert">{{ actionError }}</p>
     <p v-if="actionMessage" class="scenes__success" role="status">{{ actionMessage }}</p>
+
+    <CreateScenePanel
+      v-if="creating"
+      :devices="deviceList"
+      :device-types="deviceTypes"
+      @created="onSceneCreated"
+      @cancel="creating = false"
+    />
 
     <p v-if="!loaded && loading" class="scenes__state">正在加载场景与环境数据…</p>
 

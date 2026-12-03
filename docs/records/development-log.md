@@ -1,5 +1,12 @@
 # 前端开发与联调记录
 
+## 2026-12-03 支持新增自定义场景
+
+- 场景页顶部新增「新增场景」，打开 [CreateScenePanel](../../src/pages/ScenesPage/CreateScenePanel.vue)：填写名称、启用状态和运行条件，按设备能力添加有序动作，支持开关/数值/枚举参数、自动温控策略和结束温控。
+- 新增 `CreateScenePayload`、`createScene` 服务和场景 store 的 `create` 方法，调用 `POST /api/scenes`，成功后把返回的 `custom` 场景加入卡片列表。
+- 自定义场景沿用现有执行、逐步结果、配置和实时事件流程；预设动作自动补齐不影响自定义场景。
+- 验证：浏览器新增「观影模式」，添加开关和亮度 30% 两个动作，创建后卡片出现，一键执行结果为全部成功；`pnpm type-check`、`pnpm build` 通过。
+
 ## 2026-12-02 一键场景、环境注入与动态温控页面
 
 - 新增场景类型、服务和 Pinia store：读取场景、环境读数与活动温控会话，按运行 `version` 合并 `scene.run` 事件，接收 `env.updated` 与 `temperature.session`；运行提交后轮询补查，兼容 WebSocket 断线。

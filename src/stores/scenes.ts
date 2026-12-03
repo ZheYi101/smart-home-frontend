@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { useDeviceStore } from '@/stores/devices'
 import {
+  createScene as createSceneRequest,
   fetchEnvironment,
   fetchSceneRun,
   fetchSceneRuns,
@@ -13,6 +14,7 @@ import {
 } from '@/services/scenes'
 import type { DeviceEvent } from '@/types/device'
 import type {
+  CreateScenePayload,
   EnvironmentReading,
   InjectEnvironmentPayload,
   SaveScenePayload,
@@ -137,6 +139,12 @@ export const useSceneStore = defineStore('scenes', () => {
     return updated
   }
 
+  async function create(payload: CreateScenePayload): Promise<Scene> {
+    const created = await createSceneRequest(payload)
+    scenes.value = [...scenes.value, created]
+    return created
+  }
+
   async function execute(
     sceneId: string,
     context: Record<string, unknown> = {},
@@ -207,6 +215,7 @@ export const useSceneStore = defineStore('scenes', () => {
     error,
     load,
     save,
+    create,
     execute,
     inject,
     refreshEnvironment,
