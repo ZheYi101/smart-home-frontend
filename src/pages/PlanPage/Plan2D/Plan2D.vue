@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, shallowRef, useId, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, shallowRef, useId, watch, watchEffect } from 'vue'
 import { storeToRefs } from 'pinia'
 import type { Layout, LayoutItem, Point } from '@/types/layout'
 import type { EditorTool, StructureSelection } from '../types'
@@ -14,6 +14,7 @@ import {
 import { useDeviceStore } from '@/stores/devices'
 
 const props = defineProps<{
+  visible: boolean
   layout: Layout
   selectedId: string | null
   selectedWallId: string | null
@@ -112,6 +113,7 @@ const viewBox = computed(() => {
 })
 
 function updateScreenScale(): void {
+  if (!props.visible) return
   const matrix = svg.value?.getScreenCTM()
   if (matrix) screenScale.value = Math.hypot(matrix.a, matrix.b) || 1
 }
@@ -576,24 +578,34 @@ watch(() => props.layout.floorId, () => {
   resetView()
 })
 watch(viewBox, updateScreenScale, { flush: 'post' })
-onMounted(() => {
+watchEffect(onCleanup => {
+  if (!props.visible) return
   updateScreenScale()
+  window.addEventListener('keydown', onKeyDown)
+  window.addEventListener('keyup', onKeyUp)
+  onCleanup(() => {
+    window.removeEventListener('keydown', onKeyDown)
+    window.removeEventListener('keyup', onKeyUp)
+    onPointerLeave()
+    spacePressed.value = false
+    panStart.value = null
+    drag.value = null
+    structureDrag.value = null
+  })
+}, { flush: 'post' })
+onMounted(() => {
   if (svg.value) {
     canvasObserver = new ResizeObserver(updateScreenScale)
     canvasObserver.observe(svg.value)
   }
-  window.addEventListener('keydown', onKeyDown)
-  window.addEventListener('keyup', onKeyUp)
 })
 onUnmounted(() => {
   canvasObserver?.disconnect()
-  window.removeEventListener('keydown', onKeyDown)
-  window.removeEventListener('keyup', onKeyUp)
 })
 </script>
 
 <template>
-  <div class="plan-2d">
+  <div v-show="visible" class="plan-2d">
     <div class="plan-2d__label">
       <span>{{ layout.name }} · {{ layout.rooms.length }} 个房间 · {{ layout.items.length }} 件物品</span>
       <span class="plan-2d__zoom">
@@ -645,7 +657,7 @@ onUnmounted(() => {
     >
       <defs>
         <pattern id="editor-grid" width="20" height="20" patternUnits="userSpaceOnUse">
-          <path d="M 20 0 H 0 V 20" fill="none" stroke="#dbe8e1" stroke-width="1" />
+          <path d="M 20 0 H 0 V 20" fill="none" stroke-width="1" class="plan-2d__grid-line" />
         </pattern>
       </defs>
 

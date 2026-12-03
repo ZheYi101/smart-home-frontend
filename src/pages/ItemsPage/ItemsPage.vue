@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { useLayoutStore } from '@/stores/layout'
@@ -19,6 +19,7 @@ const categoryFilter = ref('')
 const selectedId = ref<string | null>(typeof route.query.select === 'string' ? route.query.select : null)
 const notice = ref('')
 const errorMessage = ref('')
+const placementError = ref('')
 const importing = ref(false)
 const pendingImport = ref<LayoutItem[] | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
@@ -109,16 +110,19 @@ function renameSelected(event: Event): void {
   store.updateItem(selectedItem.value.id, { name: value }, { history: true })
 }
 
-function setSelectedNumber(field: 'xCm' | 'yCm', event: Event): void {
-  const value = Number((event.target as HTMLInputElement).value)
-  if (!selectedItem.value || !Number.isFinite(value)) return
-  store.updateItem(selectedItem.value.id, { [field]: value }, { history: true })
-}
-
-function setSelectedRotation(event: Event): void {
-  const value = Number((event.target as HTMLInputElement).value)
-  if (!selectedItem.value || !Number.isFinite(value)) return
-  store.updateItem(selectedItem.value.id, { rotationDeg: normalizeAngle(value) }, { history: true })
+function setSelectedPlacement(field: 'xCm' | 'yCm' | 'rotationDeg', event: Event): void {
+  const item = selectedItem.value
+  if (!item) return
+  const input = event.target as HTMLInputElement
+  const value = input.valueAsNumber
+  if (!Number.isFinite(value)) {
+    placementError.value = '请输入有效数值。'
+  } else {
+    const next = field === 'rotationDeg' ? normalizeAngle(value) : value
+    const applied = store.updateItemPlacement(item.id, { [field]: next }, { history: true })
+    placementError.value = applied ? '' : '物品必须完整放在同一个房间内。'
+  }
+  input.value = String(selectedItem.value?.[field] ?? item[field])
 }
 
 function deleteSelected(): void {
@@ -208,6 +212,8 @@ async function confirmImport(): Promise<void> {
     importing.value = false
   }
 }
+
+watch(selectedId, () => { placementError.value = '' })
 
 onMounted(() => {
   if (!layout.value) void store.initialize()
@@ -321,17 +327,18 @@ onUnmounted(() => {
           <div class="items__pair">
             <label class="items__field">
               X (cm)
-              <input type="number" :value="selectedItem.xCm" @change="setSelectedNumber('xCm', $event)" />
+              <input type="number" :value="selectedItem.xCm" @change="setSelectedPlacement('xCm', $event)" />
             </label>
             <label class="items__field">
               Y (cm)
-              <input type="number" :value="selectedItem.yCm" @change="setSelectedNumber('yCm', $event)" />
+              <input type="number" :value="selectedItem.yCm" @change="setSelectedPlacement('yCm', $event)" />
             </label>
           </div>
           <label class="items__field">
             旋转 (°)
-            <input type="number" min="0" max="359" :value="selectedItem.rotationDeg" @change="setSelectedRotation" />
+            <input type="number" min="0" max="359" :value="selectedItem.rotationDeg" @change="setSelectedPlacement('rotationDeg', $event)" />
           </label>
+          <p v-if="placementError" class="items__error" role="alert">{{ placementError }}</p>
           <p class="items__meta">
             尺寸：{{ selectedItem.widthCm }} × {{ selectedItem.depthCm }} × {{ selectedItem.heightCm }} cm
           </p>

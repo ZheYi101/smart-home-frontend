@@ -40,6 +40,8 @@ const selectedId = ref<string | null>(null)
 const selectedStructure = ref<StructureSelection | null>(null)
 const notice = ref('')
 const warning = ref('')
+const placementError = ref('')
+const placementMessage = '物品必须完整放在同一个房间内。'
 let noticeTimer: number | undefined
 
 const selectedItem = computed(() =>
@@ -112,7 +114,13 @@ function selectStructure(selection: StructureSelection | null): void {
 }
 
 function onMoveItem(payload: { id: string; xCm: number; yCm: number }): void {
-  store.updateItem(payload.id, { xCm: payload.xCm, yCm: payload.yCm })
+  const { id, xCm, yCm } = payload
+  if (!store.updateItemPlacement(id, { xCm, yCm })) {
+    if (notice.value !== placementMessage) showNotice(placementMessage)
+  } else {
+    if (notice.value === placementMessage) notice.value = ''
+    placementError.value = ''
+  }
 }
 
 function onMoveWallEndpoint(payload: {
@@ -178,17 +186,14 @@ function placeItem(templateId: string, point: Point): void {
     showNotice('请先画一个房间，再布放物品。')
     return
   }
-  if (!layout.value.rooms.some(room => pointInPolygon(point, room.boundary))) {
-    showNotice('物品必须完整放在房间内。')
-    return
-  }
   const template = catalog.value.find(type => type.id === templateId)
   if (!template) return
   const item = store.addItem(template, point)
-  if (item) {
-    selectedId.value = item.id
-    selectedStructure.value = null
+  if (!item) {
+    showNotice(placementMessage)
+    return
   }
+  selectItem(item.id)
 }
 
 function onAddItem(payload: { templateId: string; xCm: number; yCm: number }): void {
@@ -226,16 +231,19 @@ function renameItem(event: Event): void {
   store.updateItem(selectedItem.value.id, { name: value }, { history: true })
 }
 
-function setPosition(axis: 'xCm' | 'yCm', event: Event): void {
-  const value = Number((event.target as HTMLInputElement).value)
-  if (!selectedItem.value || !Number.isFinite(value)) return
-  store.updateItem(selectedItem.value.id, { [axis]: value }, { history: true })
-}
-
-function setRotation(event: Event): void {
-  const value = Number((event.target as HTMLInputElement).value)
-  if (!selectedItem.value || !Number.isFinite(value)) return
-  store.updateItem(selectedItem.value.id, { rotationDeg: normalizeAngle(value) }, { history: true })
+function setPlacementField(field: 'xCm' | 'yCm' | 'rotationDeg', event: Event): void {
+  const item = selectedItem.value
+  if (!item) return
+  const input = event.target as HTMLInputElement
+  const value = input.valueAsNumber
+  if (!Number.isFinite(value)) {
+    placementError.value = '请输入有效数值。'
+  } else {
+    const next = field === 'rotationDeg' ? normalizeAngle(value) : value
+    const applied = store.updateItemPlacement(item.id, { [field]: next }, { history: true })
+    placementError.value = applied ? '' : placementMessage
+  }
+  input.value = String(selectedItem.value?.[field] ?? item[field])
 }
 
 function propertyValue(item: LayoutItem, key: string): unknown {
@@ -265,9 +273,10 @@ function setItemProperty(key: string, event: Event): void {
 
 function rotateSelected(degrees: number): void {
   if (!selectedItem.value) return
-  store.updateItem(selectedItem.value.id, {
+  const applied = store.updateItemPlacement(selectedItem.value.id, {
     rotationDeg: normalizeAngle(selectedItem.value.rotationDeg + degrees),
   }, { history: true })
+  placementError.value = applied ? '' : placementMessage
 }
 
 function updateWallField(field: 'thicknessCm' | 'heightCm', event: Event): void {
@@ -354,6 +363,7 @@ watch(() => layout.value, current => {
     selectedStructure.value = null
   }
 })
+watch(selectedId, () => { placementError.value = '' })
 
 watch(() => layout.value?.walls, () => {
   if (detectedRooms.value.length) detectedRooms.value = []
@@ -456,29 +466,9 @@ onUnmounted(() => {
       </div>
 
       <div class="plan__workspace">
-        <aside class="plan__library" aria-label="家具库">
-          <h2>家具库</h2>
-          <p v-if="!hasRooms" class="plan__library-hint">先画一个房间，再把家具拖进画布。</p>
-          <div class="plan__types">
-            <button
-              v-for="type in catalog"
-              :key="type.id"
-              type="button"
-              class="plan__type"
-              :draggable="hasRooms"
-              @dragstart="onDragStart($event, type)"
-              @click="addFromLibrary(type)"
-            >
-              <img :src="type.imageRef" :alt="type.name" />
-              <span>{{ type.name }}</span>
-              <small>{{ type.widthCm }} × {{ type.depthCm }} cm</small>
-            </button>
-          </div>
-        </aside>
-
         <div :class="['plan__views', { 'plan__views--split': mode === 'split' }]">
           <Plan2D
-            v-if="mode !== '3d'"
+            :visible="mode !== '3d'"
             :layout="layout"
             :selected-id="selectedId"
             :selected-wall-id="selectedWall?.id ?? null"
@@ -505,6 +495,26 @@ onUnmounted(() => {
             @unavailable="show2D"
           />
         </div>
+
+        <aside class="plan__library" aria-label="家具库">
+          <h2>家具库</h2>
+          <p v-if="!hasRooms" class="plan__library-hint">先画一个房间，再把家具拖进画布。</p>
+          <div class="plan__types">
+            <button
+              v-for="type in catalog"
+              :key="type.id"
+              type="button"
+              class="plan__type"
+              :draggable="hasRooms"
+              @dragstart="onDragStart($event, type)"
+              @click="addFromLibrary(type)"
+            >
+              <img :src="type.imageRef" :alt="type.name" />
+              <span>{{ type.name }}</span>
+              <small>{{ type.widthCm }} × {{ type.depthCm }} cm</small>
+            </button>
+          </div>
+        </aside>
 
         <aside class="plan__inspector" aria-label="属性面板">
           <template v-if="selectedItem">
@@ -565,17 +575,18 @@ onUnmounted(() => {
             <div class="plan__pair">
               <label class="plan__field">
                 X (cm)
-                <input type="number" :value="selectedItem.xCm" @change="setPosition('xCm', $event)" />
+                <input type="number" :value="selectedItem.xCm" @change="setPlacementField('xCm', $event)" />
               </label>
               <label class="plan__field">
                 Y (cm)
-                <input type="number" :value="selectedItem.yCm" @change="setPosition('yCm', $event)" />
+                <input type="number" :value="selectedItem.yCm" @change="setPlacementField('yCm', $event)" />
               </label>
             </div>
             <label class="plan__field">
               旋转 (°)
-              <input type="number" min="0" max="359" :value="selectedItem.rotationDeg" @change="setRotation" />
+              <input type="number" min="0" max="359" :value="selectedItem.rotationDeg" @change="setPlacementField('rotationDeg', $event)" />
             </label>
+            <p v-if="placementError" class="plan__error" role="alert">{{ placementError }}</p>
             <p class="plan__size">
               {{ selectedItem.widthCm }} × {{ selectedItem.depthCm }} × {{ selectedItem.heightCm }} cm
             </p>

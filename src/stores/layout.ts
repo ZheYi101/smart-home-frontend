@@ -9,6 +9,7 @@ import {
   saveFloorLayout,
 } from '@/services/layout'
 import type { FurnitureType, HomeView, Layout, LayoutItem, Point, Room, Wall } from '@/types/layout'
+import { findItemRoom } from '@/utils/geometry'
 
 type Status = 'idle' | 'loading' | 'ready' | 'saving' | 'error'
 
@@ -172,6 +173,9 @@ export const useLayoutStore = defineStore('layout', () => {
       roomId: null,
       deviceId: null,
     }
+    const room = findItemRoom(layout.value.rooms, item)
+    if (!room) return null
+    item.roomId = room.id
     apply({ items: [...layout.value.items, item] }, { history: true })
     return item
   }
@@ -185,6 +189,24 @@ export const useLayoutStore = defineStore('layout', () => {
     apply({
       items: layout.value.items.map(item => item.id === id ? { ...item, ...changes } : item),
     }, options)
+  }
+
+  function updateItemPlacement(
+    id: string,
+    changes: Partial<Pick<LayoutItem, 'xCm' | 'yCm' | 'rotationDeg'>>,
+    options: { history?: boolean } = {},
+  ): boolean {
+    const current = layout.value
+    const item = current?.items.find(candidate => candidate.id === id)
+    if (!current || !item) return false
+    const next = { ...item, ...changes }
+    const room = findItemRoom(current.rooms, next)
+    if (!room) return false
+    if (next.xCm !== item.xCm || next.yCm !== item.yCm
+      || next.rotationDeg !== item.rotationDeg || room.id !== item.roomId) {
+      updateItem(id, { ...changes, roomId: room.id }, options)
+    }
+    return true
   }
 
   function removeItem(id: string): void {
@@ -314,6 +336,7 @@ export const useLayoutStore = defineStore('layout', () => {
     addRooms,
     addItem,
     updateItem,
+    updateItemPlacement,
     removeItem,
     updateWall,
     removeWall,

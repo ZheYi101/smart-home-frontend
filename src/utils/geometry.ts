@@ -1,6 +1,25 @@
-import type { Point } from '@/types/layout'
+import type { LayoutItem, Point, Room } from '@/types/layout'
 
 const GEOMETRY_EPSILON = 1e-7
+type ItemPlacement = Point & Pick<LayoutItem, 'widthCm' | 'depthCm' | 'rotationDeg'>
+
+export function itemFootprint(item: ItemPlacement): Point[] {
+  const radians = item.rotationDeg * Math.PI / 180
+  const cos = Math.cos(radians)
+  const sin = Math.sin(radians)
+  const width = item.widthCm / 2
+  const depth = item.depthCm / 2
+  return [[-width, -depth], [width, -depth], [width, depth], [-width, depth]].map(([x, y]) => ({
+    xCm: item.xCm + (x * cos - y * sin),
+    yCm: item.yCm + (x * sin + y * cos),
+  }))
+}
+
+export function findItemRoom(rooms: readonly Room[], item: ItemPlacement): Room | undefined {
+  const footprint = itemFootprint(item)
+  const matching = rooms.filter(room => polygonCoversPolygon(room.boundary, footprint))
+  return matching.length === 1 ? matching[0] : undefined
+}
 
 function orientation(start: Point, end: Point, point: Point): number {
   return (end.xCm - start.xCm) * (point.yCm - start.yCm)

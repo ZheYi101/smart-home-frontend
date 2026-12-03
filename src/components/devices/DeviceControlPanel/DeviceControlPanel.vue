@@ -143,9 +143,10 @@ function changeEnum(capability: DeviceCapability, event: Event): void {
 }
 
 function applyNumber(capability: DeviceCapability): void {
-  const value = Number(drafts.value[capability.key])
-  if (!Number.isFinite(value)) {
-    errorMessage.value = '请输入有效数字'
+  const value = drafts.value[capability.key]
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    successMessage.value = ''
+    errorMessage.value = `请输入有效的${labelFor(capability.key)}数值`
     return
   }
   void send(capability.key, value)
@@ -241,6 +242,7 @@ onUnmounted(() => {
             <input
               v-model.number="drafts[capability.key]"
               type="number"
+              :aria-label="labelFor(capability.key)"
               :min="capability.minimum ?? undefined"
               :max="capability.maximum ?? undefined"
               :disabled="busy || !snapshot.online"
