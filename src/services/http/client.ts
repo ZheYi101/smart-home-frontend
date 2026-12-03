@@ -1,15 +1,61 @@
+export interface ApiErrorPayload {
+  code?: string
+  message?: string
+  details?: unknown
+}
+
 export class HttpError extends Error {
-  constructor(readonly status: number) {
-    super(`请求失败（HTTP ${status}）`)
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+    readonly details?: unknown,
+  ) {
+    super(message)
+    this.name = 'HttpError'
   }
 }
 
-export async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
+async function errorFrom(response: Response): Promise<HttpError> {
+  let payload: ApiErrorPayload = {}
+  try {
+    payload = await response.json() as ApiErrorPayload
+  } catch {
+    // Keep the status-based message when the response has no JSON body.
+  }
+  return new HttpError(
+    response.status,
+    payload.code ?? 'HTTP_ERROR',
+    payload.message ?? `请求失败（HTTP ${response.status}）`,
+    payload.details,
+  )
+}
+
+async function request<T>(
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH',
+  path: string,
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
   const response = await fetch(path, {
+    method,
     credentials: 'same-origin',
-    headers: { Accept: 'application/json' },
+    headers: {
+      Accept: 'application/json',
+      ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
     signal,
   })
-  if (!response.ok) throw new HttpError(response.status)
+  if (!response.ok) throw await errorFrom(response)
+  if (response.status === 204) return undefined as T
   return response.json() as Promise<T>
+}
+
+export function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
+  return request<T>('GET', path, undefined, signal)
+}
+
+export function sendJson<T>(method: 'POST' | 'PUT' | 'PATCH', path: string, body: unknown): Promise<T> {
+  return request<T>(method, path, body)
 }

@@ -2,18 +2,167 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
+  height: 100%;
   border: 1px solid var(--line);
   border-radius: 14px;
   overflow: hidden;
   background: #edf4ef;
 
-  &__label { color: var(--muted); font-size: 13px; padding: 11px 14px 0; }
-  svg { display: block; width: 100%; min-height: 330px; height: clamp(370px,56vh,610px); }
-  &__room { fill: #fdfdf5; }
+  &__label {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    color: var(--muted);
+    font-size: 13px;
+    padding: 9px 12px 0;
+  }
+
+  &__zoom {
+    display: flex;
+    gap: 4px;
+    button {
+      padding: 2px 8px;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      color: var(--muted);
+      background: #fbfdf9;
+      font-size: 12px;
+      &:hover { color: var(--accent); border-color: var(--accent); }
+    }
+  }
+
+  &__canvas {
+    display: block;
+    width: 100%;
+    min-height: 360px;
+    flex: 1;
+    height: clamp(390px, 56vh, 640px);
+    touch-action: none;
+    user-select: none;
+
+    &--select { cursor: default; }
+    &--wall { cursor: crosshair; }
+    &--room { cursor: crosshair; }
+    &--structure { cursor: pointer; }
+    &--pan { cursor: grab; }
+    &--pan:active { cursor: grabbing; }
+  }
+
+  &__floor { fill: #fdfdf5; }
+  &__grid { pointer-events: none; }
+  &__room {
+    fill: #f4f8ee;
+    stroke: #c7d7c8;
+    stroke-width: 2;
+    stroke-dasharray: 8 6;
+    &--selected {
+      fill: rgba(18, 99, 86, 0.09);
+      stroke: var(--accent);
+      stroke-width: 3;
+      stroke-dasharray: none;
+    }
+  }
+  &__room-name {
+    text-anchor: middle;
+    font-size: 20px;
+    font-weight: 700;
+    fill: #50635b;
+    pointer-events: none;
+  }
+  &__detected-room {
+    fill: rgba(18, 99, 86, 0.12);
+    stroke: var(--accent);
+    stroke-width: 3;
+    stroke-dasharray: 12 8;
+    pointer-events: none;
+  }
+  &__detected-label {
+    text-anchor: middle;
+    font-size: 18px;
+    font-weight: 700;
+    fill: var(--accent);
+    pointer-events: none;
+  }
   &__wall { stroke: #4c635a; stroke-linecap: square; }
-  &__room-name { font-size: 21px; font-weight: 700; fill: #50635b; }
+  &__wall--selected { stroke: var(--accent); }
+  &__wall-hit {
+    stroke: transparent;
+    stroke-width: 24;
+    stroke-linecap: square;
+    pointer-events: stroke;
+    cursor: pointer;
+  }
+
   &__item {
-    rect { fill: #d8e6cd; stroke: #6d8673; stroke-width: 2.5; }
-    text { text-anchor: middle; font-size: 15px; fill: #21483d; pointer-events: none; }
+    cursor: grab;
+    rect {
+      fill: #d8e6cd;
+      stroke: #6d8673;
+      stroke-width: 2.5;
+    }
+    text {
+      text-anchor: middle;
+      font-size: 14px;
+      fill: #21483d;
+      pointer-events: none;
+    }
+    &--selected rect {
+      fill: #c5e5d4;
+      stroke: var(--accent);
+      stroke-width: 4;
+    }
+    &--device rect { stroke-dasharray: 9 5; }
+    &--overlap rect {
+      stroke: #d97706;
+      stroke-dasharray: 7 4;
+    }
+    &:active { cursor: grabbing; }
+  }
+
+  &__device-dot {
+    fill: #f0a94a;
+    stroke: #fff;
+    stroke-width: 2;
+    pointer-events: none;
+    &.is-on { fill: #2f9e68; }
+    &.is-off { fill: #94a3b8; }
+    &.is-offline { fill: #e06b5e; }
+  }
+  &__overlap-dot { fill: #d97706; stroke: #fff; stroke-width: 2; pointer-events: none; }
+
+  &__handle {
+    fill: #fff;
+    stroke: var(--accent);
+    stroke-width: 3;
+    cursor: grab;
+    &:active { cursor: grabbing; }
+  }
+
+  &__guide {
+    stroke: #d97706;
+    stroke-width: 1.5;
+    stroke-dasharray: 8 6;
+    pointer-events: none;
+  }
+
+  &__preview-wall {
+    stroke: var(--accent);
+    stroke-width: 10;
+    stroke-dasharray: 12 8;
+    pointer-events: none;
+  }
+  &__room-preview {
+    fill: rgba(18, 99, 86, 0.08);
+    stroke: var(--accent);
+    stroke-width: 3;
+    stroke-dasharray: 10 7;
+    pointer-events: none;
+  }
+  &__anchor {
+    fill: #fff;
+    stroke: var(--accent);
+    stroke-width: 3;
+    pointer-events: none;
   }
 }
