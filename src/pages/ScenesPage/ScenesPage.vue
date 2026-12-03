@@ -26,6 +26,7 @@ watch(() => deviceStore.connection, state => {
 })
 
 const actionMessage = ref('')
+const actionTone = ref<'success' | 'info' | 'warning' | 'error'>('success')
 const actionError = ref('')
 const editor = ref<{ scene: Scene | null } | null>(null)
 const saveError = ref('')
@@ -51,6 +52,14 @@ const runStatusLabels: Record<SceneRunStatus, string> = {
   partial: '部分成功',
   failed: '执行失败',
   skipped: '已跳过',
+}
+const runTones: Record<SceneRunStatus, typeof actionTone.value> = {
+  pending: 'info',
+  running: 'info',
+  succeeded: 'success',
+  partial: 'warning',
+  failed: 'error',
+  skipped: 'info',
 }
 const stepStatusLabels: Record<SceneStepStatus, string> = {
   pending: '待执行',
@@ -156,6 +165,7 @@ async function runScene(scene: Scene): Promise<void> {
   }
   try {
     const result = await store.execute(scene.id, context)
+    actionTone.value = runTones[result.status]
     actionMessage.value = result.status === 'pending' || result.status === 'running'
       ? `「${scene.name}」已提交，进度见场景卡片`
       : `「${scene.name}」执行结果 · ${statusLabel(result.status)}`
@@ -189,6 +199,7 @@ async function saveDraft(payload: CreateScenePayload): Promise<void> {
   try {
     const saved = scene ? await store.save(scene.id, payload) : await store.create(payload)
     actionError.value = ''
+    actionTone.value = 'success'
     actionMessage.value = `「${saved.name}」${scene ? '已保存' : '已创建'}`
     editor.value = null
   } catch (cause) {
@@ -223,6 +234,7 @@ async function submitEnvironment(): Promise<void> {
         ? injection.season as 'summer' | 'winter' | 'transition'
         : null,
     })
+    actionTone.value = 'success'
     actionMessage.value = `已更新${reading.roomName}的环境读数`
     await Promise.all([store.refreshEnvironment(), store.refreshSessions()])
   } catch (cause) {
@@ -252,7 +264,7 @@ onUnmounted(() => {
 
     <p v-if="error" class="scenes__error" role="alert">{{ error }}</p>
     <p v-if="actionError" class="scenes__error" role="alert">{{ actionError }}</p>
-    <p v-if="actionMessage" class="scenes__success" role="status">{{ actionMessage }}</p>
+    <p v-if="actionMessage" :class="`scenes__${actionTone}`" role="status">{{ actionMessage }}</p>
 
     <p v-if="!loaded && loading" class="scenes__state" role="status">正在加载场景…</p>
     <p v-else-if="loaded && scenes.length === 0" class="scenes__state">还没有场景，点击「新建场景」开始配置。</p>
@@ -273,7 +285,13 @@ onUnmounted(() => {
           </span>
         </header>
 
-        <ol v-if="scene.actions.length > 0" class="scene-card__actions">
+        <ol
+          v-if="scene.actions.length > 0"
+          class="scene-card__actions"
+          :class="{ 'scene-card__actions--scrollable': scene.actions.length > 3 }"
+          aria-label="场景动作顺序"
+          :tabindex="scene.actions.length > 3 ? 0 : undefined"
+        >
           <li v-for="action in scene.actions" :key="action.position">
             <span class="scene-card__index">{{ action.position + 1 }}</span>
             <div>

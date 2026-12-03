@@ -4,18 +4,20 @@
 
 ## 颜色与文字
 
-页面采用浅色画布、白色面板和深绿色顶栏。正文使用 `--ink`，次要信息使用 `--muted`。主要操作和当前选择使用 `--accent`，选中底色使用 `--accent-wash`。面板底色和边框分别使用 `--paper` 和 `--line`。[全局样式](../../src/styles/global.scss)
+界面采用浅灰工作区、白色导航和面板，主操作使用钴蓝。正文和次要文字分别使用 `--ink` 和 `--muted`。主操作、选中和键盘焦点使用 `--accent`，浅色选中背景使用 `--accent-wash`。以 `--canvas`、`--paper`、`--surface` 区分页面底色、主要面板和面板内分组。[全局样式](../../src/styles/global.scss)
 
-中文界面沿用全局字体栈 `Microsoft YaHei`、`PingFang SC`、系统无衬线字体。按钮和输入框继承界面字体。交互控件保留清晰的键盘焦点样式。[字体与焦点规则](../../src/styles/global.scss)
+在线、成功、提示、失败使用对应语义色和文字。绿色用于在线与成功状态。按钮和输入框继承系统字体栈。交互控件保留清晰的键盘焦点样式。[字体、语义色与焦点规则](../../src/styles/global.scss)
 
 ## 工作区与状态
 
-页面沿用顶部导航和内容区布局。当前导航项使用更亮的文字和选中背景。连接状态配文字与圆点，用户可以直接读到状态。[工作区样式](../../src/app/WorkspaceLayout/WorkspaceLayout.scss)
+页面沿用顶部导航和内容区布局。当前导航项使用蓝色文字和浅蓝背景。窄屏为五个主入口保留单行标签。连接状态配文字与圆点，用户可以直接读到状态。[工作区样式](../../src/app/WorkspaceLayout/WorkspaceLayout.scss)
 
 导航已标明当前模块时，正文从工具栏、列表或画布开始。禁止在工作区内容左上叠放栏目小字、与导航重复的大标题和介绍段落。页面保留供读屏和结构导航使用的一级标题，可用 `.visually-hidden` 处理。房间名称、区域标题、表单标签和操作按钮仍在对应内容旁展示。
 
 界面用语应说明用户现在能做的事、发生了什么或下一步怎么处理。场景执行顺序由动作列表表达，温控的计算过程在相关执行详情、当前温控依据或设计文档中说明。
 
-户型页把 2D、分屏和 3D 放在同一组切换控件内。选中项使用强调色和浅底色，并通过 `aria-pressed` 表达状态。分屏在宽度不足时上下排列。[户型页样式](../../src/pages/PlanPage/PlanPage.scss)
+户型页把 2D、分屏和 3D 放在同一组切换控件内。选中项使用强调色和浅底色，并通过 `aria-pressed` 表达状态。分屏在宽度不足时上下排列。窄屏优先展示画布，家具库随后出现。[户型页样式](../../src/pages/PlanPage/PlanPage.scss)
+
+设计参考包括设备卡片的就地状态和控制，以及通过表面颜色区分界面层次的做法。[Home Assistant 设备卡片](https://contributors.home-assistant.io/design/dashboards/tile-card/) · [Material 3 色彩角色](https://m3.material.io/styles/color/the-color-system/key-colors-tones)
 
 页面和组件样式与对应 `.vue` 文件同目录。需要跨页面复用的变量和基础样式集中维护。[前端开发约定](../../AGENTS.md)

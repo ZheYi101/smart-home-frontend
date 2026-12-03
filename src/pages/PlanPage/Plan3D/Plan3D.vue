@@ -14,6 +14,17 @@ import { Scene } from '@babylonjs/core/scene'
 import type { Layout, LayoutItem } from '@/types/layout'
 import { useDeviceStore } from '@/stores/devices'
 
+const modelColors = {
+  canvas: '#F2F5FAFF',
+  floor: '#E7DFD4',
+  wall: '#CED9E9',
+  item: '#91A7CB',
+  selected: '#2854D8',
+  offline: '#718095',
+  lampOn: '#F6D99A',
+  lampOff: '#B8C5DA',
+}
+
 const props = defineProps<{ layout: Layout; selectedId: string | null }>()
 const emit = defineEmits<{ select: [id: string | null]; unavailable: [] }>()
 
@@ -55,7 +66,7 @@ function syncScene(): void {
   if (!floorMesh) {
     floorMesh = CreateBox('floor', { width: 1, depth: 1, height: 0.08 }, scene)
     const material = new StandardMaterial('floor-material', scene)
-    material.diffuseColor = Color3.FromHexString('#E8DCBD')
+    material.diffuseColor = Color3.FromHexString(modelColors.floor)
     floorMesh.material = material
   }
   floorMesh.scaling.set(width, 1, depth)
@@ -131,7 +142,7 @@ function applyDeviceStates(): void {
     if (!mesh || !material) continue
     mesh.material = material
     if (!snapshot.online) {
-      material.diffuseColor = Color3.FromHexString('#7f8c8d')
+      material.diffuseColor = Color3.FromHexString(modelColors.offline)
       material.emissiveColor = Color3.Black()
       continue
     }
@@ -140,10 +151,11 @@ function applyDeviceStates(): void {
       const brightness = typeof snapshot.values.brightness === 'number'
         ? snapshot.values.brightness
         : 100
-      material.diffuseColor = Color3.FromHexString('#f6d99a')
-      material.emissiveColor = Color3.FromHexString('#f6d99a').scale(0.35 + 0.65 * brightness / 100)
+      const lampColor = Color3.FromHexString(modelColors.lampOn)
+      material.diffuseColor = lampColor
+      material.emissiveColor = lampColor.scale(0.35 + 0.65 * brightness / 100)
     } else {
-      material.diffuseColor = Color3.FromHexString('#A5BE99')
+      material.diffuseColor = Color3.FromHexString(modelColors.lampOff)
       material.emissiveColor = Color3.Black()
     }
   }
@@ -152,7 +164,7 @@ function applyDeviceStates(): void {
 function applySelection(): void {
   for (const [id, mesh] of itemMeshes) {
     mesh.renderOutline = id === props.selectedId
-    mesh.outlineColor = Color3.FromHexString('#126356')
+    mesh.outlineColor = Color3.FromHexString(modelColors.selected)
     mesh.outlineWidth = 0.04
   }
 }
@@ -169,7 +181,7 @@ onMounted(() => {
     engine = renderer
     const currentScene = new Scene(renderer)
     scene = currentScene
-    currentScene.clearColor = new Color4(0.92, 0.95, 0.92, 1)
+    currentScene.clearColor = Color4.FromHexString(modelColors.canvas)
 
     const { minX, minY, maxX, maxY } = bounds()
     const center = new Vector3((minX + maxX) / 200, 0.45, (minY + maxY) / 200)
@@ -181,9 +193,9 @@ onMounted(() => {
     new HemisphericLight('daylight', new Vector3(0, 1, 0), currentScene).intensity = 0.95
 
     wallMaterial = new StandardMaterial('wall-material', currentScene)
-    wallMaterial.diffuseColor = Color3.FromHexString('#BBC8BD')
+    wallMaterial.diffuseColor = Color3.FromHexString(modelColors.wall)
     itemMaterial = new StandardMaterial('item-material', currentScene)
-    itemMaterial.diffuseColor = Color3.FromHexString('#A5BE99')
+    itemMaterial.diffuseColor = Color3.FromHexString(modelColors.item)
 
     syncScene()
 

@@ -71,7 +71,7 @@ onUnmounted(() => {
           <span :class="['workspace__dot', backendStatus]" aria-hidden="true"></span>
           <span role="status">{{ labels[backendStatus] }}</span>
         </button>
-        <RouterLink to="/login">账户</RouterLink>
+        <RouterLink to="/login" class="workspace__account">账户</RouterLink>
       </div>
     </header>
     <main class="workspace__main">

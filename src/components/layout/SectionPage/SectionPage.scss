@@ -1,13 +1,14 @@
 .section-page {
-  max-width: 990px;
+  max-width: 720px;
   margin: 0 auto;
 
   &__note { margin-bottom: 10px; color: var(--muted); }
   &__body {
-    padding: 20px;
+    padding: clamp(16px, 4vw, 28px);
     border: 1px solid var(--line);
     border-radius: 14px;
     background: var(--paper);
+    box-shadow: var(--shadow-card);
     overflow-x: auto;
   }
 }
