@@ -32,6 +32,51 @@
     }
   }
 
+  &__draft {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+    margin: 8px 12px 0;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--paper);
+
+    p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .plan-2d__draft-error { color: #923e1f; }
+  }
+
+  &__draft-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+
+    button {
+      padding: 4px 9px;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      color: var(--ink);
+      background: var(--paper);
+      font-size: 13px;
+
+      &:hover:enabled { border-color: var(--accent); }
+      &:disabled { opacity: 0.5; cursor: default; }
+    }
+
+    .plan-2d__draft-finish {
+      border-color: var(--accent);
+      color: white;
+      background: var(--accent);
+    }
+  }
+
   &__canvas {
     display: block;
     width: 100%;
@@ -47,6 +92,8 @@
     &--structure { cursor: pointer; }
     &--pan { cursor: grab; }
     &--pan:active { cursor: grabbing; }
+    &--closable { cursor: pointer; }
+    &--room :is(.plan-2d__wall-hit, .plan-2d__item) { cursor: inherit; }
   }
 
   &__floor { fill: #fdfdf5; }
@@ -152,17 +199,30 @@
     stroke-dasharray: 12 8;
     pointer-events: none;
   }
-  &__room-preview {
+  &__room-fill {
     fill: rgba(18, 99, 86, 0.08);
-    stroke: var(--accent);
-    stroke-width: 3;
-    stroke-dasharray: 10 7;
     pointer-events: none;
+  }
+  &__room-path {
+    fill: none;
+    stroke: var(--accent);
+    stroke-width: 2;
+    vector-effect: non-scaling-stroke;
+    pointer-events: none;
+
+    &--guide { stroke-dasharray: 7 5; }
   }
   &__anchor {
     fill: #fff;
     stroke: var(--accent);
     stroke-width: 3;
     pointer-events: none;
+  }
+  &__room-anchor {
+    stroke-width: 2;
+    vector-effect: non-scaling-stroke;
+
+    &--start { fill: var(--accent-wash); }
+    &--active { fill: var(--accent); }
   }
 }
