@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { storeToRefs } from 'pinia'
+import AppButton from '@/components/ui/AppButton/AppButton.vue'
 import { checkBackend } from '@/services/system/health'
 import { useDeviceStore } from '@/stores/devices'
 
@@ -67,10 +68,10 @@ onUnmounted(() => {
           <span :class="['workspace__dot', realtimeClass]" aria-hidden="true"></span>
           <span role="status">{{ realtimeLabel }}</span>
         </span>
-        <button class="workspace__connection" type="button" @click="refreshStatus">
+        <AppButton class="workspace__connection" size="sm" @click="refreshStatus">
           <span :class="['workspace__dot', backendStatus]" aria-hidden="true"></span>
           <span role="status">{{ labels[backendStatus] }}</span>
-        </button>
+        </AppButton>
         <RouterLink to="/login" class="workspace__account">账户</RouterLink>
       </div>
     </header>

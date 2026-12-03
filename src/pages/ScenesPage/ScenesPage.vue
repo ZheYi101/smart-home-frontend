@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, useId, watch } from 'vue'
 import { storeToRefs } from 'pinia'
+import AppButton from '@/components/ui/AppButton/AppButton.vue'
+import AppDialog from '@/components/ui/AppDialog/AppDialog.vue'
 import { useDeviceStore } from '@/stores/devices'
 import { useSceneStore } from '@/stores/scenes'
 import type {
@@ -29,6 +31,8 @@ const actionMessage = ref('')
 const actionTone = ref<'success' | 'info' | 'warning' | 'error'>('success')
 const actionError = ref('')
 const editor = ref<{ scene: Scene | null } | null>(null)
+const confirmScene = ref<Scene | null>(null)
+const confirmDescriptionId = useId()
 const saveError = ref('')
 const saving = ref(false)
 const loadingDevices = ref(false)
@@ -153,16 +157,25 @@ function lastDecisionReason(session: { lastDecision?: Record<string, unknown> | 
   return typeof reason === 'string' ? reason : ''
 }
 
-async function runScene(scene: Scene): Promise<void> {
+function requestRun(scene: Scene): void {
+  if (!scene.enabled || isRunning(scene.id) || scene.actions.length === 0) return
+  if (scene.conditions.requireConfirmedEmpty) {
+    confirmScene.value = scene
+    return
+  }
+  void runScene(scene, {})
+}
+
+function runConfirmedScene(): void {
+  const scene = confirmScene.value
+  confirmScene.value = null
+  if (scene) void runScene(scene, { confirmedEmpty: true })
+}
+
+async function runScene(scene: Scene, context: Record<string, unknown>): Promise<void> {
+  if (isRunning(scene.id)) return
   actionMessage.value = ''
   actionError.value = ''
-  if (!scene.enabled) return
-  let context: Record<string, unknown> = {}
-  if (scene.conditions.requireConfirmedEmpty) {
-    const confirmed = window.confirm('请确认家中无人。确认后立即执行场景。')
-    if (!confirmed) return
-    context = { confirmedEmpty: true }
-  }
   try {
     const result = await store.execute(scene.id, context)
     actionTone.value = runTones[result.status]
@@ -256,10 +269,10 @@ onUnmounted(() => {
   <section class="scenes">
     <h1 class="visually-hidden">场景</h1>
     <div class="scenes__toolbar">
-      <button class="scenes__refresh" type="button" :disabled="loading" @click="store.load()">
+      <AppButton variant="secondary" :loading="loading" @click="store.load()">
         {{ loading ? '刷新中…' : '刷新数据' }}
-      </button>
-      <button class="scenes__create" type="button" @click="openEditor()">新建场景</button>
+      </AppButton>
+      <AppButton variant="primary" @click="openEditor()">新建场景</AppButton>
     </div>
 
     <p v-if="error" class="scenes__error" role="alert">{{ error }}</p>
@@ -304,17 +317,15 @@ onUnmounted(() => {
         <p v-else class="scene-card__empty">添加动作后即可执行。</p>
 
         <div class="scene-card__buttons">
-          <button
-            type="button"
-            class="scene-card__run"
+          <AppButton
+            variant="soft"
             :disabled="!scene.enabled || isRunning(scene.id) || scene.actions.length === 0"
-            @click="runScene(scene)"
+            :loading="isRunning(scene.id)"
+            @click="requestRun(scene)"
           >
             {{ isRunning(scene.id) ? '执行中…' : '一键执行' }}
-          </button>
-          <button type="button" class="scene-card__edit" @click="openEditor(scene)">
-            编辑
-          </button>
+          </AppButton>
+          <AppButton variant="secondary" @click="openEditor(scene)">编辑</AppButton>
         </div>
 
         <div v-if="latestRun(scene.id)" class="run">
@@ -362,6 +373,22 @@ onUnmounted(() => {
         </div>
       </article>
     </div>
+
+    <AppDialog
+      v-if="confirmScene"
+      title="确认家中无人"
+      size="compact"
+      :aria-describedby="confirmDescriptionId"
+      @close="confirmScene = null"
+    >
+      <p :id="confirmDescriptionId" class="scenes__confirm-copy">
+        确认后将立即执行「<strong>{{ confirmScene.name }}</strong>」。
+      </p>
+      <template #footer>
+        <AppButton variant="secondary" autofocus @click="confirmScene = null">取消</AppButton>
+        <AppButton variant="primary" @click="runConfirmedScene">确认并执行</AppButton>
+      </template>
+    </AppDialog>
 
     <SceneEditor
       v-if="editor"
@@ -445,9 +472,9 @@ onUnmounted(() => {
               </select>
             </label>
           </div>
-          <button type="submit" :disabled="injecting">
+          <AppButton type="submit" variant="primary" :loading="injecting">
             {{ injecting ? '处理中…' : '更新模拟读数' }}
-          </button>
+          </AppButton>
         </form>
         <p v-else class="environment__empty">创建房间后可添加环境读数。</p>
       </details>

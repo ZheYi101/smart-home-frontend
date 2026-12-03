@@ -4,7 +4,7 @@
   min-width: 0;
   height: 100%;
   border: 1px solid var(--line);
-  border-radius: 14px;
+  border-radius: 16px;
   overflow: hidden;
   background: var(--surface);
   box-shadow: var(--shadow-card);
@@ -27,18 +27,8 @@
   &__zoom {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     gap: 4px;
-    button {
-      min-width: 32px;
-      min-height: 32px;
-      padding: 4px 8px;
-      border: 1px solid var(--line);
-      border-radius: 7px;
-      color: var(--muted);
-      background: var(--surface);
-      font-size: 13px;
-      &:hover { color: var(--accent); border-color: var(--line-strong); }
-    }
   }
 
   &__draft {
@@ -50,8 +40,8 @@
     margin: 8px 10px 0;
     padding: 8px 10px;
     border: 1px solid var(--line);
-    border-radius: 8px;
-    background: var(--paper);
+    border-radius: 11px;
+    background: var(--surface);
 
     p {
       margin: 0;
@@ -66,26 +56,6 @@
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
-
-    button {
-      min-height: 34px;
-      padding: 4px 10px;
-      border: 1px solid var(--line);
-      border-radius: 6px;
-      color: var(--ink);
-      background: var(--paper);
-      font-size: 13px;
-
-      &:enabled:hover { border-color: var(--line-strong); background: var(--surface); }
-      &:disabled { opacity: 0.5; cursor: default; }
-    }
-
-    .plan-2d__draft-finish {
-      border-color: var(--accent);
-      color: white;
-      background: var(--accent);
-      &:enabled:hover { border-color: var(--accent-hover); background: var(--accent-hover); }
-    }
   }
 
   &__canvas {
@@ -114,7 +84,7 @@
   &__grid { pointer-events: none; }
   &__grid-line { stroke: var(--line); }
   &__room {
-    fill: color-mix(in srgb, var(--accent-wash) 58%, transparent);
+    fill: color-mix(in srgb, var(--surface) 70%, transparent);
     stroke: var(--line-strong);
     stroke-width: 2;
     stroke-dasharray: 8 6;
@@ -159,8 +129,8 @@
   &__item {
     cursor: grab;
     rect {
-      fill: #dce6f7;
-      stroke: #7188ad;
+      fill: #e6dbce;
+      stroke: #8b7866;
       stroke-width: 2.5;
     }
     text {

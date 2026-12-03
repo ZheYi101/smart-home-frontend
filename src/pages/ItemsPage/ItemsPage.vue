@@ -2,6 +2,8 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
+import AppButton from '@/components/ui/AppButton/AppButton.vue'
+import AppDialog from '@/components/ui/AppDialog/AppDialog.vue'
 import { useLayoutStore } from '@/stores/layout'
 import { HttpError } from '@/services/http/client'
 import { exportFloorItems, importFloorItems } from '@/services/layout'
@@ -228,17 +230,17 @@ onUnmounted(() => {
     <h1 class="visually-hidden">家居物品</h1>
     <header class="items__toolbar">
       <div class="items__actions">
-        <button type="button" @click="goToPlan()">去户型页添加</button>
-        <button type="button" @click="exportItems">导出 JSON</button>
-        <button type="button" @click="chooseImportFile">导入 JSON</button>
-        <button
-          class="items__save"
-          type="button"
-          :disabled="!dirty || status === 'saving'"
+        <AppButton variant="soft" @click="goToPlan()">去户型页添加</AppButton>
+        <AppButton @click="exportItems">导出 JSON</AppButton>
+        <AppButton @click="chooseImportFile">导入 JSON</AppButton>
+        <AppButton
+          variant="primary"
+          :disabled="!dirty"
+          :loading="status === 'saving'"
           @click="store.save()"
         >
           {{ status === 'saving' ? '保存中…' : '保存修改' }}
-        </button>
+        </AppButton>
         <input ref="fileInput" type="file" accept=".json,application/json" hidden @change="onFileChange" />
       </div>
     </header>
@@ -246,7 +248,7 @@ onUnmounted(() => {
     <p v-if="!layout && status !== 'error'" class="items__state">正在加载物品…</p>
     <p v-else-if="!layout && status === 'error'" class="items__state items__state--error">
       {{ error }}
-      <button type="button" @click="store.initialize(true)">重试</button>
+      <AppButton size="sm" @click="store.initialize(true)">重试</AppButton>
     </p>
 
     <template v-else-if="layout">
@@ -264,15 +266,7 @@ onUnmounted(() => {
       </div>
 
       <p v-if="notice" class="items__notice" role="status">{{ notice }}</p>
-      <p v-if="errorMessage" class="items__error" role="alert">{{ errorMessage }}</p>
-
-      <div v-if="pendingImport" class="items__import" role="status">
-        <span>将导入 {{ pendingImport.length }} 件物品；ID 与现有物品冲突时整批拒绝。</span>
-        <button type="button" :disabled="importing" @click="confirmImport">
-          {{ importing ? '导入中…' : '确认导入' }}
-        </button>
-        <button type="button" @click="pendingImport = null">取消</button>
-      </div>
+      <p v-if="errorMessage && !pendingImport" class="items__error" role="alert">{{ errorMessage }}</p>
 
       <div class="items__body">
         <div class="items__table-wrap">
@@ -301,9 +295,9 @@ onUnmounted(() => {
                 <td>{{ Math.round(item.xCm) }}, {{ Math.round(item.yCm) }}</td>
                 <td>{{ item.deviceId ? '已绑定' : '—' }}</td>
                 <td class="items__row-actions">
-                  <button type="button" @click="goToPlan(item)">定位</button>
-                  <button type="button" @click="selectedId = item.id">编辑</button>
-                  <button type="button" class="items__danger" @click="deleteItem(item)">删除</button>
+                  <AppButton size="sm" variant="ghost" @click="goToPlan(item)">定位</AppButton>
+                  <AppButton size="sm" variant="soft" @click="selectedId = item.id">编辑</AppButton>
+                  <AppButton size="sm" variant="danger" @click="deleteItem(item)">删除</AppButton>
                 </td>
               </tr>
               <tr v-if="filteredItems.length === 0">
@@ -343,11 +337,30 @@ onUnmounted(() => {
             尺寸：{{ selectedItem.widthCm }} × {{ selectedItem.depthCm }} × {{ selectedItem.heightCm }} cm
           </p>
           <div class="items__editor-actions">
-            <button type="button" @click="goToPlan(selectedItem)">在户型页查看</button>
-            <button type="button" class="items__danger" @click="deleteSelected">删除物品</button>
+            <AppButton size="sm" @click="goToPlan(selectedItem)">在户型页查看</AppButton>
+            <AppButton size="sm" variant="danger" @click="deleteSelected">删除物品</AppButton>
           </div>
         </aside>
       </div>
+
+      <AppDialog
+        v-if="pendingImport"
+        title="确认导入物品"
+        size="compact"
+        :busy="importing"
+        @close="pendingImport = null"
+      >
+        <p>将从 JSON 文件导入 <strong>{{ pendingImport.length }}</strong> 件物品。</p>
+        <p class="items__import-note">如果物品 ID 与现有物品重复，本次导入会取消。</p>
+        <p v-if="errorMessage" class="items__error" role="alert">{{ errorMessage }}</p>
+
+        <template #footer>
+          <AppButton autofocus :disabled="importing" @click="pendingImport = null">取消</AppButton>
+          <AppButton variant="primary" :loading="importing" @click="confirmImport">
+            {{ importing ? '导入中…' : '确认导入' }}
+          </AppButton>
+        </template>
+      </AppDialog>
     </template>
   </section>
 </template>

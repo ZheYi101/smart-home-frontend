@@ -11,29 +11,6 @@
     justify-content: flex-end;
     gap: 8px;
   }
-  :where(.items__actions, .items__row-actions, .items__editor-actions, .items__import, .items__state) button {
-    min-height: 36px;
-    padding: 6px 12px;
-    border: 1px solid var(--line-strong);
-    border-radius: 8px;
-    color: var(--ink);
-    background: var(--paper);
-    font-size: 13px;
-    &:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
-    &:disabled { opacity: 0.5; cursor: not-allowed; }
-  }
-  button.items__save {
-    color: var(--paper);
-    border-color: var(--accent);
-    background: var(--accent);
-    font-weight: 700;
-    &:hover:not(:disabled) {
-      color: var(--paper);
-      border-color: var(--accent-hover);
-      background: var(--accent-hover);
-    }
-  }
-
   &__filters {
     display: flex;
     flex-wrap: wrap;
@@ -69,20 +46,10 @@
   &__notice { color: var(--good); background: var(--good-wash); }
   &__error { color: var(--danger); background: var(--danger-wash); }
 
-  &__import {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 10px;
-    margin-bottom: 10px;
-    padding: 9px 12px;
-    border-radius: 8px;
-    color: var(--warning);
-    background: var(--warning-wash);
-    font-size: 14px;
-    button {
-      min-height: 32px;
-    }
+  &__import-note {
+    margin: 6px 0 12px;
+    color: var(--muted);
+    font-size: 13px;
   }
 
   &__body {
@@ -135,21 +102,7 @@
     }
   }
   &__row--selected { background: var(--accent-wash); }
-  &__row-actions {
-    button {
-      min-height: 31px;
-      padding: 4px 8px;
-      color: var(--accent);
-      font-size: 12px;
-      & + button { margin-inline-start: 5px; }
-    }
-  }
-  button.items__danger {
-    color: var(--danger);
-    border-color: transparent;
-    background: var(--danger-wash);
-    &:hover:not(:disabled) { color: var(--danger); border-color: var(--danger); }
-  }
+  &__row-actions > button + button { margin-inline-start: 5px; }
 
   &__editor {
     min-width: 0;
@@ -189,11 +142,7 @@
     display: flex;
     gap: 8px;
     margin-top: 4px;
-    button {
-      flex: 1;
-      padding-inline: 8px;
-      background: var(--surface);
-    }
+    > button { flex: 1; }
   }
 
   &__state {

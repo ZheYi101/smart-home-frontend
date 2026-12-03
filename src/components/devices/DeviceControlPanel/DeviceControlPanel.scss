@@ -58,7 +58,6 @@
     font-size: 13px;
     small { color: var(--muted); }
   }
-  &__capability button,
   &__capability select,
   &__capability input {
     width: 100%;
@@ -71,13 +70,8 @@
     background: var(--paper);
     font-size: 13px;
   }
-  &__capability button {
-    color: var(--accent);
-    background: var(--accent-wash);
-    font-weight: 650;
-    &:hover:not(:disabled) { border-color: var(--accent); }
-  }
-  &__capability :disabled { opacity: 0.55; cursor: not-allowed; }
+  &__toggle { width: 100%; }
+  &__capability :is(input, select):disabled { opacity: 0.55; }
   &__number { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
 
   &__readonly {
@@ -95,17 +89,7 @@
     flex-wrap: wrap;
     gap: 8px;
     margin: 12px 0;
-    button {
-      flex: 1 1 auto;
-      min-height: 36px;
-      padding: 7px 8px;
-      border: 1px solid var(--line-strong);
-      border-radius: 8px;
-      color: var(--ink);
-      background: var(--paper);
-      font-size: 13px;
-      &:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
-    }
+    > button { flex: 1 1 auto; }
   }
 
   &__history {

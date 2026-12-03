@@ -15,14 +15,14 @@ import type { Layout, LayoutItem } from '@/types/layout'
 import { useDeviceStore } from '@/stores/devices'
 
 const modelColors = {
-  canvas: '#F2F5FAFF',
-  floor: '#E7DFD4',
-  wall: '#CED9E9',
-  item: '#91A7CB',
-  selected: '#2854D8',
-  offline: '#718095',
+  canvas: '#F4F1EBFF',
+  floor: '#DAD0BE',
+  wall: '#E5DACD',
+  item: '#938474',
+  selected: '#A74424',
+  offline: '#77726A',
   lampOn: '#F6D99A',
-  lampOff: '#B8C5DA',
+  lampOff: '#B9AA99',
 }
 
 const props = defineProps<{ layout: Layout; selectedId: string | null }>()

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { storeToRefs } from 'pinia'
+import AppButton from '@/components/ui/AppButton/AppButton.vue'
 import { useLayoutStore } from '@/stores/layout'
 import { HttpError } from '@/services/http/client'
 import {
@@ -351,8 +352,12 @@ onUnmounted(() => {
     <h1 class="visually-hidden">家具库</h1>
     <header class="catalog__navigation">
       <div class="catalog__tabs" role="group" aria-label="家具库分类">
-        <button type="button" :aria-pressed="tab === 'furniture'" @click="setTab('furniture')">家具模板</button>
-        <button type="button" :aria-pressed="tab === 'devices'" @click="setTab('devices')">设备类型</button>
+        <AppButton size="sm" :variant="tab === 'furniture' ? 'soft' : 'ghost'" :aria-pressed="tab === 'furniture'" @click="setTab('furniture')">
+          家具模板
+        </AppButton>
+        <AppButton size="sm" :variant="tab === 'devices' ? 'soft' : 'ghost'" :aria-pressed="tab === 'devices'" @click="setTab('devices')">
+          设备类型
+        </AppButton>
       </div>
     </header>
 
@@ -363,7 +368,7 @@ onUnmounted(() => {
     <template v-else-if="tab === 'furniture'">
       <div class="catalog__toolbar">
         <span>共 {{ catalog.length }} 个模板</span>
-        <button type="button" @click="startCreateFurniture">新增模板</button>
+        <AppButton variant="primary" @click="startCreateFurniture">新增模板</AppButton>
       </div>
 
       <div class="catalog__body">
@@ -378,7 +383,7 @@ onUnmounted(() => {
               </p>
               <p class="catalog__meta">物品属性：{{ type.configSchema?.properties?.length ?? 0 }} 项</p>
             </div>
-            <button type="button" @click="startEditFurniture(type)">编辑</button>
+            <AppButton size="sm" variant="soft" class="catalog__edit" @click="startEditFurniture(type)">编辑</AppButton>
           </article>
         </div>
 
@@ -436,15 +441,15 @@ onUnmounted(() => {
             <label v-if="property.type === 'number'" class="catalog__field">最小值<input v-model="property.minimum" type="number" /></label>
             <label v-if="property.type === 'number'" class="catalog__field">最大值<input v-model="property.maximum" type="number" /></label>
             <label v-if="property.type === 'enum'" class="catalog__field">选项（逗号分隔）<input v-model="property.options" /></label>
-            <button type="button" class="catalog__danger" @click="removeProperty(index)">删除属性</button>
+            <AppButton size="sm" variant="danger" class="catalog__remove" @click="removeProperty(index)">删除属性</AppButton>
           </div>
-          <button type="button" class="catalog__add" @click="addProperty">添加属性</button>
+          <AppButton variant="soft" class="catalog__add" @click="addProperty">添加属性</AppButton>
 
           <div class="catalog__actions">
-            <button type="button" class="catalog__save" :disabled="saving" @click="saveFurniture">
+            <AppButton variant="primary" :loading="saving" @click="saveFurniture">
               {{ saving ? '保存中…' : '保存模板' }}
-            </button>
-            <button type="button" @click="cancelFurniture">取消</button>
+            </AppButton>
+            <AppButton @click="cancelFurniture">取消</AppButton>
           </div>
         </aside>
       </div>
@@ -452,8 +457,8 @@ onUnmounted(() => {
 
     <template v-else>
       <div class="catalog__toolbar">
-        <span>共 {{ deviceTypes.length }} 个设备类型；能力格式支持布尔、数值和枚举。</span>
-        <button type="button" @click="startCreateDevice">新增设备类型</button>
+        <span>共 {{ deviceTypes.length }} 个设备类型</span>
+        <AppButton variant="primary" @click="startCreateDevice">新增设备类型</AppButton>
       </div>
 
       <div class="catalog__body">
@@ -469,7 +474,7 @@ onUnmounted(() => {
                 </li>
               </ul>
             </div>
-            <button type="button" @click="startEditDevice(type)">编辑</button>
+            <AppButton size="sm" variant="soft" class="catalog__edit" @click="startEditDevice(type)">编辑</AppButton>
           </article>
         </div>
 
@@ -504,15 +509,15 @@ onUnmounted(() => {
             <label v-if="capability.valueType === 'number'" class="catalog__field">最大值<input v-model="capability.maximum" type="number" /></label>
             <label v-if="capability.valueType === 'enum'" class="catalog__field">选项（逗号分隔）<input v-model="capability.options" /></label>
             <label class="catalog__field">默认值<input v-model="capability.defaultValue" /></label>
-            <button type="button" class="catalog__danger" @click="removeCapability(index)">删除能力</button>
+            <AppButton size="sm" variant="danger" class="catalog__remove" @click="removeCapability(index)">删除能力</AppButton>
           </div>
-          <button type="button" class="catalog__add" @click="addCapability">添加能力</button>
+          <AppButton variant="soft" class="catalog__add" @click="addCapability">添加能力</AppButton>
 
           <div class="catalog__actions">
-            <button type="button" class="catalog__save" :disabled="saving" @click="saveDevice">
+            <AppButton variant="primary" :loading="saving" @click="saveDevice">
               {{ saving ? '保存中…' : '保存设备类型' }}
-            </button>
-            <button type="button" @click="cancelDevice">取消</button>
+            </AppButton>
+            <AppButton @click="cancelDevice">取消</AppButton>
           </div>
         </aside>
       </div>

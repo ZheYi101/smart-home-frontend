@@ -4,13 +4,13 @@
 
 ## 颜色与文字
 
-界面采用浅灰工作区、白色导航和面板，主操作使用钴蓝。正文和次要文字分别使用 `--ink` 和 `--muted`。主操作、选中和键盘焦点使用 `--accent`，浅色选中背景使用 `--accent-wash`。以 `--canvas`、`--paper`、`--surface` 区分页面底色、主要面板和面板内分组。[全局样式](../../src/styles/global.scss)
+界面采用暖灰工作区、瓷白面板和墨色文字。陶橙用于主操作、选中与键盘焦点。正文和次要文字分别使用 `--ink` 和 `--muted`。以 `--canvas`、`--paper`、`--surface` 区分页面底色、主要面板和面板内分组。二维画布保留可见网格，场景卡片和弹窗以相同暖灰色分组。[全局样式](../../src/styles/global.scss)
 
 在线、成功、提示、失败使用对应语义色和文字。绿色用于在线与成功状态。按钮和输入框继承系统字体栈。交互控件保留清晰的键盘焦点样式。[字体、语义色与焦点规则](../../src/styles/global.scss)
 
 ## 工作区与状态
 
-页面沿用顶部导航和内容区布局。当前导航项使用蓝色文字和浅蓝背景。窄屏为五个主入口保留单行标签。连接状态配文字与圆点，用户可以直接读到状态。[工作区样式](../../src/app/WorkspaceLayout/WorkspaceLayout.scss)
+页面沿用顶部导航和内容区布局。当前导航项使用陶橙文字和浅暖色背景。窄屏为五个主入口保留单行标签。连接状态配文字与圆点，用户可以直接读到状态。[工作区样式](../../src/app/WorkspaceLayout/WorkspaceLayout.scss)
 
 导航已标明当前模块时，正文从工具栏、列表或画布开始。禁止在工作区内容左上叠放栏目小字、与导航重复的大标题和介绍段落。页面保留供读屏和结构导航使用的一级标题，可用 `.visually-hidden` 处理。房间名称、区域标题、表单标签和操作按钮仍在对应内容旁展示。
 
@@ -18,6 +18,11 @@
 
 户型页把 2D、分屏和 3D 放在同一组切换控件内。选中项使用强调色和浅底色，并通过 `aria-pressed` 表达状态。分屏在宽度不足时上下排列。窄屏优先展示画布，家具库随后出现。[户型页样式](../../src/pages/PlanPage/PlanPage.scss)
 
-设计参考包括设备卡片的就地状态和控制，以及通过表面颜色区分界面层次的做法。[Home Assistant 设备卡片](https://contributors.home-assistant.io/design/dashboards/tile-card/) · [Material 3 色彩角色](https://m3.material.io/styles/color/the-color-system/key-colors-tones)
+米家将常用场景放到家庭控制附近，美的美居用白色卡片和局部青蓝区分操作，Aqara Home 将环境读数放在浅色分区。本项目借鉴卡片层次、就地控制和小面积强调色，结合户型编辑场景使用暖灰与陶橙。[米家官方截图](https://apps.apple.com/cn/app/%E7%B1%B3%E5%AE%B6/id957323480) · [美的美居官方截图](https://apps.apple.com/cn/app/%E7%BE%8E%E7%9A%84%E7%BE%8E%E5%B1%85/id948600146) · [Aqara Home 官方截图](https://apps.apple.com/cn/app/aqara-home/id1248669703)
+
+## 公共组件
+
+- `AppButton` 统一主按钮、次按钮、弱强调、文字按钮和危险操作的层级，提供紧凑、图标、禁用与等待状态。表单用原生提交语义，图标按钮提供 `aria-label`。[按钮组件](../../src/components/ui/AppButton/AppButton.vue)
+- `AppDialog` 统一标题、关闭入口、可滚动正文和固定的底部操作区。手机窄屏从屏幕底部展示。沿用原生对话框的焦点约束，关闭后焦点返回触发位置。保存等阻塞操作期间暂缓关闭。[对话框组件](../../src/components/ui/AppDialog/AppDialog.vue)
 
 页面和组件样式与对应 `.vue` 文件同目录。需要跨页面复用的变量和基础样式集中维护。[前端开发约定](../../AGENTS.md)

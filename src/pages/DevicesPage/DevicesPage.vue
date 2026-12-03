@@ -96,6 +96,7 @@ onMounted(() => {
           :key="device.deviceId"
           type="button"
           :class="['devices__item', { 'devices__item--selected': device.deviceId === selectedDevice?.deviceId }]"
+          :aria-pressed="device.deviceId === selectedDevice?.deviceId"
           @click="selectedId = device.deviceId"
         >
           <span :class="['devices__dot', device.online ? 'is-online' : 'is-offline']" aria-hidden="true"></span>

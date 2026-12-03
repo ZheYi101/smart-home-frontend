@@ -1,0 +1,75 @@
+.app-dialog {
+  --dialog-width: 580px;
+  --dialog-padding: 24px;
+
+  width: min(var(--dialog-width), calc(100% - 32px));
+  max-width: none;
+  max-height: calc(100dvh - 40px);
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  color: var(--ink);
+  background: var(--paper);
+  box-shadow: var(--shadow-float);
+
+  &--compact { --dialog-width: 420px; }
+  &--wide { --dialog-width: 780px; }
+  &::backdrop { background: rgb(38 35 31 / 45%); }
+
+  &__frame {
+    display: flex;
+    flex-direction: column;
+    max-height: inherit;
+  }
+
+  &__head, &__foot {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 10px;
+    padding: 14px var(--dialog-padding);
+  }
+
+  &__head {
+    justify-content: space-between;
+    border-bottom: 1px solid var(--line);
+    h2 { min-width: 0; overflow-wrap: anywhere; font-size: 20px; line-height: 1.35; }
+    span { font-size: 22px; font-weight: 400; line-height: 1; }
+  }
+
+  &__body {
+    min-width: 0;
+    min-height: 0;
+    padding: 19px var(--dialog-padding);
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+
+  &__foot {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    border-top: 1px solid var(--line);
+    background: var(--paper);
+  }
+
+  @media (max-width: 640px) {
+    --dialog-padding: 14px;
+
+    width: min(var(--dialog-width), calc(100% - 20px));
+    max-height: calc(100dvh - 20px);
+    border-radius: 15px;
+    &__head, &__foot { padding-block: 11px; }
+    &__body { padding-block: 14px; }
+  }
+
+  @media (max-width: 480px) {
+    width: min(var(--dialog-width), 100%);
+    max-height: calc(100dvh - 16px);
+    margin: auto auto 0;
+    border-bottom: 0;
+    border-radius: 20px 20px 0 0;
+
+    &__foot { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+  }
+}

@@ -8,6 +8,7 @@
     padding: 9px clamp(18px, 4vw, 64px);
     border-bottom: 1px solid var(--line);
     background: var(--paper);
+    box-shadow: 0 2px 10px #34241808;
 
     a { text-decoration: none; }
 
@@ -36,6 +37,7 @@
     gap: 10px;
     color: var(--ink);
     font-weight: 750;
+    letter-spacing: .02em;
     white-space: nowrap;
   }
 

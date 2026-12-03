@@ -10,6 +10,7 @@ import type { FurnitureType, LayoutItem, Point } from '@/types/layout'
 import type { EditorTool, StructureSelection, ViewMode } from './types'
 import Plan2D from './Plan2D/Plan2D.vue'
 import DeviceControlPanel from '@/components/devices/DeviceControlPanel/DeviceControlPanel.vue'
+import AppButton from '@/components/ui/AppButton/AppButton.vue'
 
 const Plan3D = defineAsyncComponent({
   loader: () => import('./Plan3D/Plan3D.vue'),
@@ -397,15 +398,16 @@ onUnmounted(() => {
     <h1 class="visually-hidden">户型编辑</h1>
     <header class="plan__view-toolbar">
       <div class="plan__modes" aria-label="视图模式" role="group">
-        <button
+        <AppButton
           v-for="choice in modes"
           :key="choice.value"
-          type="button"
+          size="sm"
+          :variant="mode === choice.value ? 'soft' : 'ghost'"
           :aria-pressed="mode === choice.value"
           @click="setMode(choice.value)"
         >
           {{ choice.label }}
-        </button>
+        </AppButton>
       </div>
       <span v-if="layout" class="plan__layout-name">
         {{ home ? `${home.name} · ${layout.name}` : layout.name }}
@@ -415,25 +417,26 @@ onUnmounted(() => {
     <div v-if="!layout && status !== 'error'" class="plan__loading" role="status">正在加载户型…</div>
     <div v-else-if="status === 'error' && !layout" class="plan__loading plan__loading--error">
       <p>{{ error }}</p>
-      <button type="button" @click="store.initialize(true)">重试</button>
+      <AppButton size="sm" variant="secondary" @click="store.initialize(true)">重试</AppButton>
     </div>
 
     <template v-else-if="layout">
       <div class="plan__toolbar">
         <div class="plan__tools" role="group" aria-label="编辑工具">
-          <button
+          <AppButton
             v-for="choice in tools"
             :key="choice.value"
-            type="button"
+            size="sm"
+            :variant="tool === choice.value ? 'soft' : 'ghost'"
             :aria-pressed="tool === choice.value"
             @click="tool = choice.value"
           >
             {{ choice.label }}
-          </button>
+          </AppButton>
         </div>
-        <button class="plan__detect" type="button" :disabled="!layout.walls.length" @click="detectRooms">
+        <AppButton class="plan__detect" size="sm" variant="secondary" :disabled="!layout.walls.length" @click="detectRooms">
           检测闭合房间
-        </button>
+        </AppButton>
         <label class="plan__snap">
           <input v-model="snapEnabled" type="checkbox" />
           网格与端点吸附
@@ -441,15 +444,15 @@ onUnmounted(() => {
         <p v-if="toolHint" class="plan__hint">{{ toolHint }}</p>
         <div class="plan__actions">
           <div class="plan__history" role="group" aria-label="历史操作">
-            <button type="button" :disabled="!canUndo" @click="store.undo()">撤销</button>
-            <button type="button" :disabled="!canRedo" @click="store.redo()">重做</button>
+            <AppButton size="sm" variant="ghost" :disabled="!canUndo" @click="store.undo()">撤销</AppButton>
+            <AppButton size="sm" variant="ghost" :disabled="!canRedo" @click="store.redo()">重做</AppButton>
           </div>
-          <span :class="['plan__save-state', { 'plan__save-state--dirty': dirty }]">
+          <span :class="['plan__save-state', { 'plan__save-state--dirty': dirty }]" role="status">
             {{ status === 'saving' ? '正在保存…' : dirty ? '有未保存修改' : '已保存' }}
           </span>
-          <button class="plan__save" type="button" :disabled="!canSave" @click="store.save()">
+          <AppButton size="sm" variant="primary" :disabled="!canSave" :loading="status === 'saving'" @click="store.save()">
             {{ saveLabel }}
-          </button>
+          </AppButton>
         </div>
       </div>
 
@@ -461,8 +464,8 @@ onUnmounted(() => {
       </p>
       <div v-if="detectedRooms.length" class="plan__detection" role="status">
         <span>检测到 {{ detectedRooms.length }} 个新的闭合房间。</span>
-        <button type="button" @click="confirmDetectedRooms">创建房间</button>
-        <button type="button" class="plan__detection-cancel" @click="cancelDetectedRooms">取消</button>
+        <AppButton size="sm" variant="primary" @click="confirmDetectedRooms">创建房间</AppButton>
+        <AppButton size="sm" variant="ghost" @click="cancelDetectedRooms">取消</AppButton>
       </div>
 
       <div class="plan__workspace">
@@ -591,8 +594,8 @@ onUnmounted(() => {
               {{ selectedItem.widthCm }} × {{ selectedItem.depthCm }} × {{ selectedItem.heightCm }} cm
             </p>
             <div class="plan__inspector-actions">
-              <button type="button" @click="rotateSelected(90)">旋转 90°</button>
-              <button type="button" class="plan__danger" @click="removeSelected">删除</button>
+              <AppButton size="sm" variant="secondary" @click="rotateSelected(90)">旋转 90°</AppButton>
+              <AppButton size="sm" variant="danger" @click="removeSelected">删除</AppButton>
             </div>
             <DeviceControlPanel v-if="selectedItem.deviceId" :device-id="selectedItem.deviceId" />
           </template>
@@ -608,7 +611,7 @@ onUnmounted(() => {
               <input type="number" min="1" :value="selectedWall.heightCm" @change="updateWallField('heightCm', $event)" />
             </label>
             <div class="plan__inspector-actions">
-              <button type="button" class="plan__danger" @click="removeSelected">删除墙体</button>
+              <AppButton size="sm" variant="danger" @click="removeSelected">删除墙体</AppButton>
             </div>
           </template>
           <template v-else-if="selectedRoom">
@@ -619,7 +622,7 @@ onUnmounted(() => {
             </label>
             <p class="plan__meta">面积：{{ selectedRoomArea.toFixed(2) }} m²</p>
             <div class="plan__inspector-actions">
-              <button type="button" class="plan__danger" @click="removeSelected">删除房间</button>
+              <AppButton size="sm" variant="danger" @click="removeSelected">删除房间</AppButton>
             </div>
           </template>
           <template v-else>

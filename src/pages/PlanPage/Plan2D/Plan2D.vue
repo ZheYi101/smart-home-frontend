@@ -12,6 +12,7 @@ import {
   polygonInteriorsOverlap,
 } from '@/utils/geometry'
 import { useDeviceStore } from '@/stores/devices'
+import AppButton from '@/components/ui/AppButton/AppButton.vue'
 
 const props = defineProps<{
   visible: boolean
@@ -607,26 +608,19 @@ onUnmounted(() => {
 <template>
   <div v-show="visible" class="plan-2d">
     <div class="plan-2d__label">
-      <span>{{ layout.name }} · {{ layout.rooms.length }} 个房间 · {{ layout.items.length }} 件物品</span>
-      <span class="plan-2d__zoom">
-        <button type="button" aria-label="缩小" @click="zoomBy(1.2)">−</button>
-        <button type="button" aria-label="放大" @click="zoomBy(1 / 1.2)">+</button>
-        <button type="button" @click="resetView">重置视图</button>
-      </span>
+      <span>{{ layout.rooms.length }} 个房间 · {{ layout.items.length }} 件物品</span>
+      <div class="plan-2d__zoom" role="group" aria-label="视图缩放">
+        <AppButton size="icon" variant="ghost" aria-label="缩小" @click="zoomBy(1.2)">−</AppButton>
+        <AppButton size="icon" variant="ghost" aria-label="放大" @click="zoomBy(1 / 1.2)">+</AppButton>
+        <AppButton size="sm" variant="secondary" @click="resetView">重置视图</AppButton>
+      </div>
     </div>
     <div v-if="tool === 'room'" class="plan-2d__draft">
       <p :id="roomHintId" role="status" :class="{ 'plan-2d__draft-error': roomError }">{{ roomHint }}</p>
       <div class="plan-2d__draft-actions">
-        <button type="button" :disabled="!roomPoints.length" @click="undoRoomPoint">撤回落点</button>
-        <button type="button" :disabled="!roomPoints.length && !roomError" @click="cancelRoom">取消绘制</button>
-        <button
-          type="button"
-          class="plan-2d__draft-finish"
-          :disabled="!canFinishRoom"
-          @click="finishRoom"
-        >
-          完成房间
-        </button>
+        <AppButton size="sm" variant="secondary" :disabled="!roomPoints.length" @click="undoRoomPoint">撤回落点</AppButton>
+        <AppButton size="sm" variant="ghost" :disabled="!roomPoints.length && !roomError" @click="cancelRoom">取消绘制</AppButton>
+        <AppButton size="sm" variant="primary" :disabled="!canFinishRoom" @click="finishRoom">完成房间</AppButton>
       </div>
     </div>
     <svg

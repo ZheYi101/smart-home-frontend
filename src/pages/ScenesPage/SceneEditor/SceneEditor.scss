@@ -1,46 +1,4 @@
 .scene-editor {
-  width: min(780px, calc(100vw - 32px));
-  max-width: none;
-  max-height: calc(100dvh - 40px);
-  padding: 0;
-  overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: 18px;
-  color: var(--ink);
-  background: var(--paper);
-  box-shadow: var(--shadow-float);
-
-  &::backdrop { background: rgb(15 29 56 / 48%); }
-
-  &__frame {
-    display: flex;
-    flex-direction: column;
-    max-height: inherit;
-  }
-
-  &__head, &__foot {
-    display: flex;
-    flex-shrink: 0;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 10px;
-    padding: 14px 24px;
-  }
-
-  &__head {
-    justify-content: space-between;
-    border-bottom: 1px solid var(--line);
-    h2 { font-size: 20px; line-height: 1.35; }
-  }
-
-  &__body {
-    min-width: 0;
-    min-height: 0;
-    padding: 20px 24px;
-    overflow: auto;
-    overscroll-behavior: contain;
-  }
-
   &__content {
     display: grid;
     gap: 18px;
@@ -215,12 +173,7 @@
   }
   &__wide { grid-column: 1 / -1; }
 
-  &__foot {
-    justify-content: flex-end;
-    border-top: 1px solid var(--line);
-    background: var(--paper);
-  }
-  &__foot-actions { display: flex; gap: 8px; margin-left: auto; }
+  &__foot-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-left: auto; }
   &__error {
     flex: 1 1 220px;
     padding: 7px 9px;
@@ -230,7 +183,7 @@
     font-size: 13px;
   }
 
-  &__quiet, &__save, &__icon, &__step-tools button {
+  &__quiet, &__step-tools button {
     min-height: 37px;
     padding: 6px 12px;
     border: 1px solid var(--line);
@@ -241,19 +194,6 @@
     font-weight: 650;
 
     &:hover:not(:disabled) { border-color: var(--line-strong); background: var(--surface); }
-  }
-  &__icon {
-    min-width: 36px;
-    min-height: 36px;
-    padding: 0;
-    font-size: 21px;
-    line-height: 1;
-  }
-  &__save {
-    border-color: var(--accent);
-    color: #fff;
-    background: var(--accent);
-    &:hover:not(:disabled) { border-color: var(--accent-hover); background: var(--accent-hover); }
   }
   &__actions-head &__quiet {
     border-color: transparent;
@@ -276,9 +216,6 @@
   button:disabled { opacity: 0.48; cursor: default; }
 
   @media (max-width: 640px) {
-    width: calc(100vw - 20px);
-    max-height: calc(100dvh - 20px);
-    &__head, &__body, &__foot { padding-right: 14px; padding-left: 14px; }
     &__steps { grid-template-columns: minmax(0, 1fr); }
     &__list {
       grid-auto-flow: column;

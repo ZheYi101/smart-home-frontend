@@ -1,0 +1,82 @@
+.app-button {
+  --button-fill: var(--paper);
+  --button-ink: var(--ink);
+  --button-line: var(--line);
+  --button-hover: var(--surface);
+  --button-hover-line: var(--line-strong);
+
+  display: inline-flex;
+  min-height: 40px;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 8px 15px;
+  border: 1px solid var(--button-line);
+  border-radius: 10px;
+  color: var(--button-ink);
+  background: var(--button-fill);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.25;
+  text-align: center;
+  white-space: nowrap;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease;
+
+  &:hover:enabled {
+    border-color: var(--button-hover-line);
+    background: var(--button-hover);
+  }
+
+  &:active:enabled { transform: translateY(1px); }
+  &:disabled { opacity: .56; }
+  &[aria-busy='true'] { cursor: progress; opacity: .8; }
+
+  &--primary {
+    --button-fill: var(--accent);
+    --button-ink: var(--paper);
+    --button-line: var(--accent);
+    --button-hover: var(--accent-hover);
+    --button-hover-line: var(--accent-hover);
+  }
+
+  &--soft {
+    --button-fill: var(--accent-wash);
+    --button-ink: var(--accent-hover);
+    --button-line: transparent;
+    --button-hover: var(--accent-soft-hover);
+    --button-hover-line: transparent;
+  }
+
+  &--ghost {
+    --button-fill: transparent;
+    --button-ink: var(--muted);
+    --button-line: transparent;
+    --button-hover-line: transparent;
+  }
+
+  &--danger {
+    --button-fill: var(--danger-wash);
+    --button-ink: var(--danger);
+    --button-line: transparent;
+    --button-hover: var(--danger-soft-hover);
+    --button-hover-line: transparent;
+  }
+
+  &--sm { min-height: 34px; padding: 5px 10px; font-size: 12px; }
+  &--icon { width: 36px; min-height: 36px; flex: none; padding: 0; font-size: 17px; }
+
+  &__progress, &__icon { display: grid; width: 14px; height: 14px; flex: none; place-items: center; }
+  &__progress {
+    border: 1.5px solid currentColor;
+    border-right-color: transparent;
+    border-radius: 50%;
+    animation: app-button-spin 750ms linear infinite;
+  }
+}
+
+@keyframes app-button-spin { to { transform: rotate(1turn); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .app-button { transition: none; }
+  .app-button__progress { animation: none; }
+}

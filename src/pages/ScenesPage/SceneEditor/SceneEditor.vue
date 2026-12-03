@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, reactive, ref, useId } from 'vue'
+import AppButton from '@/components/ui/AppButton/AppButton.vue'
+import AppDialog from '@/components/ui/AppDialog/AppDialog.vue'
 import type { DeviceSnapshot } from '@/types/device'
 import type { DeviceCapability, DeviceType } from '@/types/layout'
 import type { CreateScenePayload, Scene, SceneAction, SceneActionInput, SceneActionType } from '@/types/scene'
@@ -38,7 +40,8 @@ const emit = defineEmits<{
 }>()
 
 const actionTypes: SceneActionType[] = ['device_command', 'dynamic_temperature', 'stop_temperature']
-const dialog = ref<HTMLDialogElement | null>(null)
+const formId = useId()
+const actionTitleId = useId()
 const nameField = ref<HTMLInputElement | null>(null)
 const actionDetail = ref<HTMLElement | null>(null)
 const addButton = ref<HTMLButtonElement | null>(null)
@@ -93,7 +96,8 @@ const selectedIndex = computed(() => draft.actions.findIndex(action => action.ke
 
 function deviceLabel(device: DeviceSnapshot): string {
   const roomName = props.roomNames[device.roomId]
-  return roomName ? `${device.name} · ${roomName}` : device.name
+  const name = roomName ? `${device.name} · ${roomName}` : device.name
+  return device.online ? name : `${name} · 离线`
 }
 
 function capabilities(deviceId: string): DeviceCapability[] {
@@ -275,201 +279,188 @@ async function submit(): Promise<void> {
 function close(): void {
   if (!props.saving) emit('close')
 }
-
-onMounted(() => {
-  dialog.value?.showModal()
-  nameField.value?.focus()
-})
-onBeforeUnmount(() => dialog.value?.close())
 </script>
 
 <template>
-  <dialog ref="dialog" class="scene-editor" aria-labelledby="scene-editor-title" @cancel.prevent="close">
-    <form class="scene-editor__frame" @submit.prevent="submit">
-      <header class="scene-editor__head">
-        <h2 id="scene-editor-title">{{ scene ? '编辑场景' : '新建场景' }}</h2>
-        <button type="button" class="scene-editor__icon" aria-label="关闭" :disabled="saving" @click="close">×</button>
-      </header>
+  <AppDialog :title="scene ? '编辑场景' : '新建场景'" size="wide" :busy="saving" @close="close">
+    <form :id="formId" class="scene-editor" @submit.prevent="submit">
+      <fieldset class="scene-editor__content" :disabled="saving">
+        <div class="scene-editor__setup">
+          <label class="scene-editor__name">
+            场景名称
+            <input ref="nameField" v-model="draft.name" type="text" maxlength="80" placeholder="例如：观影" required autofocus>
+          </label>
+          <label class="scene-editor__check scene-editor__enabled">
+            <input v-model="draft.enabled" type="checkbox">
+            启用场景
+          </label>
+        </div>
 
-      <div class="scene-editor__body">
-        <fieldset class="scene-editor__content" :disabled="saving">
-          <div class="scene-editor__setup">
-            <label class="scene-editor__name">
-              场景名称
-              <input ref="nameField" v-model="draft.name" type="text" maxlength="80" placeholder="例如：观影" required>
+        <details
+          class="scene-editor__conditions"
+          :open="scene?.conditions.requireConfirmedEmpty || scene?.conditions.requireAnyDeviceOnline === false"
+        >
+          <summary>运行条件</summary>
+          <div class="scene-editor__checks">
+            <label class="scene-editor__check">
+              <input v-model="draft.conditions.requireAnyDeviceOnline" type="checkbox">
+              至少一台设备在线
             </label>
-            <label class="scene-editor__check scene-editor__enabled">
-              <input v-model="draft.enabled" type="checkbox">
-              启用场景
+            <label class="scene-editor__check">
+              <input v-model="draft.conditions.requireConfirmedEmpty" type="checkbox">
+              执行前确认家中无人
             </label>
           </div>
+        </details>
 
-          <details
-            class="scene-editor__conditions"
-            :open="scene?.conditions.requireConfirmedEmpty || scene?.conditions.requireAnyDeviceOnline === false"
-          >
-            <summary>运行条件</summary>
-            <div class="scene-editor__checks">
-              <label class="scene-editor__check">
-                <input v-model="draft.conditions.requireAnyDeviceOnline" type="checkbox">
-                至少一台设备在线
-              </label>
-              <label class="scene-editor__check">
-                <input v-model="draft.conditions.requireConfirmedEmpty" type="checkbox">
-                执行前确认家中无人
-              </label>
-            </div>
-          </details>
+        <section class="scene-editor__actions" :aria-labelledby="actionTitleId">
+          <header class="scene-editor__actions-head">
+            <h3 :id="actionTitleId">动作顺序</h3>
+            <button
+              ref="addButton"
+              type="button"
+              class="scene-editor__quiet"
+              :disabled="devicesLoading || selectableDevices.length === 0 || draft.actions.length >= 20"
+              @click="addAction"
+            >添加动作</button>
+          </header>
+          <p v-if="devicesLoading" class="scene-editor__note" role="status">正在加载可控制设备…</p>
+          <p v-else-if="deviceError" class="scene-editor__note" role="status">
+            设备加载失败。
+            <button class="scene-editor__link" type="button" @click="emit('retryDevices')">重试</button>
+          </p>
+          <p v-else-if="selectableDevices.length === 0" class="scene-editor__note">
+            请先在户型中放置支持控制的设备。
+          </p>
+          <p v-else-if="draft.actions.length === 0" class="scene-editor__note">添加设备动作后即可执行场景。</p>
+          <p v-if="draft.actions.length >= 20" class="scene-editor__note">已达到 20 个动作上限。</p>
 
-          <section class="scene-editor__actions" aria-labelledby="scene-action-title">
-            <header class="scene-editor__actions-head">
-              <h3 id="scene-action-title">动作顺序</h3>
-              <button
-                ref="addButton"
-                type="button"
-                class="scene-editor__quiet"
-                :disabled="devicesLoading || selectableDevices.length === 0 || draft.actions.length >= 20"
-                @click="addAction"
-              >添加动作</button>
-            </header>
-            <p v-if="devicesLoading" class="scene-editor__note" role="status">正在加载可控制设备…</p>
-            <p v-else-if="deviceError" class="scene-editor__note" role="status">
-              设备加载失败。
-              <button class="scene-editor__link" type="button" @click="emit('retryDevices')">重试</button>
-            </p>
-            <p v-else-if="selectableDevices.length === 0" class="scene-editor__note">
-              请先在户型中放置支持控制的设备。
-            </p>
-            <p v-else-if="draft.actions.length === 0" class="scene-editor__note">添加设备动作后即可执行场景。</p>
-            <p v-if="draft.actions.length >= 20" class="scene-editor__note">已达到 20 个动作上限。</p>
+          <div v-if="selected" class="scene-editor__steps">
+            <ol ref="actionList" class="scene-editor__list">
+              <li v-for="(action, index) in draft.actions" :key="action.key">
+                <button type="button" :aria-pressed="selectedKey === action.key" @click="selectAction(action.key)">
+                  <span class="scene-editor__number">{{ index + 1 }}</span>
+                  <span>
+                    <strong>{{ rowTitle(action) }}</strong>
+                    <small v-if="rowDescription(action)">{{ rowDescription(action) }}</small>
+                  </span>
+                </button>
+              </li>
+            </ol>
 
-            <div v-if="selected" class="scene-editor__steps">
-              <ol ref="actionList" class="scene-editor__list">
-                <li v-for="(action, index) in draft.actions" :key="action.key">
-                  <button type="button" :aria-pressed="selectedKey === action.key" @click="selectAction(action.key)">
-                    <span class="scene-editor__number">{{ index + 1 }}</span>
-                    <span>
-                      <strong>{{ rowTitle(action) }}</strong>
-                      <small v-if="rowDescription(action)">{{ rowDescription(action) }}</small>
-                    </span>
-                  </button>
-                </li>
-              </ol>
-
-              <section ref="actionDetail" class="scene-editor__detail" :aria-label="`第 ${selectedIndex + 1} 步`">
-                <header class="scene-editor__detail-head">
-                  <h4>第 {{ selectedIndex + 1 }} 步</h4>
-                  <div class="scene-editor__step-tools">
-                    <button type="button" :disabled="selectedIndex === 0" @click="moveAction(-1, $event)">上移</button>
-                    <button type="button" :disabled="selectedIndex === draft.actions.length - 1" @click="moveAction(1, $event)">下移</button>
-                    <button type="button" class="scene-editor__remove" @click="removeAction">移除</button>
-                  </div>
-                </header>
-                <div class="scene-editor__fields">
-                  <label class="scene-editor__wide">
-                    设备
-                    <select :value="selected.deviceId" required @change="changeDevice(selected, $event)">
-                      <option value="" disabled>请选择设备</option>
-                      <option
-                        v-if="selected.deviceId && !selectableDevices.some(device => device.deviceId === selected?.deviceId)"
-                        :value="selected.deviceId"
-                        disabled
-                      >当前设备不可用</option>
-                      <option v-for="device in selectableDevices" :key="device.deviceId" :value="device.deviceId">
-                        {{ deviceLabel(device) }}
+            <section ref="actionDetail" class="scene-editor__detail" :aria-label="`第 ${selectedIndex + 1} 步`">
+              <header class="scene-editor__detail-head">
+                <h4>第 {{ selectedIndex + 1 }} 步</h4>
+                <div class="scene-editor__step-tools">
+                  <button type="button" :disabled="selectedIndex === 0" @click="moveAction(-1, $event)">上移</button>
+                  <button type="button" :disabled="selectedIndex === draft.actions.length - 1" @click="moveAction(1, $event)">下移</button>
+                  <button type="button" class="scene-editor__remove" @click="removeAction">移除</button>
+                </div>
+              </header>
+              <div class="scene-editor__fields">
+                <label class="scene-editor__wide">
+                  设备
+                  <select :value="selected.deviceId" required @change="changeDevice(selected, $event)">
+                    <option value="" disabled>请选择设备</option>
+                    <option
+                      v-if="selected.deviceId && !selectableDevices.some(device => device.deviceId === selected?.deviceId)"
+                      :value="selected.deviceId"
+                      disabled
+                    >当前设备不可用</option>
+                    <option v-for="device in selectableDevices" :key="device.deviceId" :value="device.deviceId">
+                      {{ deviceLabel(device) }}
+                    </option>
+                  </select>
+                </label>
+                <label v-if="selected.deviceId">
+                  动作
+                  <select :value="selected.actionType" @change="changeType(selected, $event)">
+                    <option v-for="type in supportedActionTypes(selected.deviceId)" :key="type" :value="type">
+                      {{ sceneActionLabels[type] }}
+                    </option>
+                  </select>
+                </label>
+                <label>
+                  执行前延时（秒）
+                  <input v-model.number="selected.delaySeconds" type="number" min="0" max="600" step="any" required>
+                </label>
+                <template v-if="selected.deviceId && selected.actionType === 'device_command'">
+                  <label>
+                    控制项
+                    <select :value="selected.capability" required @change="setCapability(selected, ($event.target as HTMLSelectElement).value)">
+                      <option value="" disabled>请选择控制项</option>
+                      <option v-for="item in writableCapabilities(selected.deviceId)" :key="item.key" :value="item.key">
+                        {{ capabilityLabel(item.key) }}
                       </option>
                     </select>
                   </label>
-                  <label v-if="selected.deviceId">
-                    动作
-                    <select :value="selected.actionType" @change="changeType(selected, $event)">
-                      <option v-for="type in supportedActionTypes(selected.deviceId)" :key="type" :value="type">
-                        {{ sceneActionLabels[type] }}
+                  <label v-if="activeCapability?.valueType === 'boolean'">
+                    设为
+                    <select v-model="selected.value" required>
+                      <option :value="null" disabled>请选择</option>
+                      <option :value="true">开启</option>
+                      <option :value="false">关闭</option>
+                    </select>
+                  </label>
+                  <label v-else-if="activeCapability?.valueType === 'enum'">
+                    设为
+                    <select v-model="selected.value" required>
+                      <option :value="null" disabled>请选择</option>
+                      <option v-for="option in activeCapability.options" :key="option" :value="option">
+                        {{ valueLabel(activeCapability.key, option) }}
                       </option>
                     </select>
+                  </label>
+                  <label v-else-if="activeCapability?.valueType === 'number'">
+                    设为{{ activeCapability.unit ? `（${activeCapability.unit}）` : '' }}
+                    <input
+                      v-model.number="selected.value"
+                      type="number"
+                      :min="activeCapability.minimum ?? undefined"
+                      :max="activeCapability.maximum ?? undefined"
+                      step="any"
+                      required
+                    >
+                  </label>
+                </template>
+                <template v-else-if="selected.deviceId && selected.actionType === 'dynamic_temperature'">
+                  <label>
+                    夏季目标（°C）
+                    <input v-model.number="selected.coolTargetC" type="number" min="24" max="28" step="any" required>
                   </label>
                   <label>
-                    执行前延时（秒）
-                    <input v-model.number="selected.delaySeconds" type="number" min="0" max="600" step="any" required>
+                    冬季目标（°C）
+                    <input v-model.number="selected.heatTargetC" type="number" min="18" max="22" step="any" required>
                   </label>
-                  <template v-if="selected.deviceId && selected.actionType === 'device_command'">
-                    <label>
-                      控制项
-                      <select :value="selected.capability" required @change="setCapability(selected, ($event.target as HTMLSelectElement).value)">
-                        <option value="" disabled>请选择控制项</option>
-                        <option v-for="item in writableCapabilities(selected.deviceId)" :key="item.key" :value="item.key">
-                          {{ capabilityLabel(item.key) }}
-                        </option>
-                      </select>
-                    </label>
-                    <label v-if="activeCapability?.valueType === 'boolean'">
-                      设为
-                      <select v-model="selected.value" required>
-                        <option :value="null" disabled>请选择</option>
-                        <option :value="true">开启</option>
-                        <option :value="false">关闭</option>
-                      </select>
-                    </label>
-                    <label v-else-if="activeCapability?.valueType === 'enum'">
-                      设为
-                      <select v-model="selected.value" required>
-                        <option :value="null" disabled>请选择</option>
-                        <option v-for="option in activeCapability.options" :key="option" :value="option">
-                          {{ valueLabel(activeCapability.key, option) }}
-                        </option>
-                      </select>
-                    </label>
-                    <label v-else-if="activeCapability?.valueType === 'number'">
-                      设为{{ activeCapability.unit ? `（${activeCapability.unit}）` : '' }}
-                      <input
-                        v-model.number="selected.value"
-                        type="number"
-                        :min="activeCapability.minimum ?? undefined"
-                        :max="activeCapability.maximum ?? undefined"
-                        step="any"
-                        required
-                      >
-                    </label>
-                  </template>
-                  <template v-else-if="selected.deviceId && selected.actionType === 'dynamic_temperature'">
-                    <label>
-                      夏季目标（°C）
-                      <input v-model.number="selected.coolTargetC" type="number" min="24" max="28" step="any" required>
-                    </label>
-                    <label>
-                      冬季目标（°C）
-                      <input v-model.number="selected.heatTargetC" type="number" min="18" max="22" step="any" required>
-                    </label>
-                    <label>
-                      读数有效期（分钟）
-                      <input v-model.number="selected.freshnessMinutes" type="number" min="1" max="1440" required>
-                    </label>
-                  </template>
-                  <label
-                    v-else-if="selected.deviceId && selected.actionType === 'stop_temperature'"
-                    class="scene-editor__check scene-editor__wide"
-                  >
-                    <input v-model="selected.powerOff" type="checkbox">
-                    结束时关闭空调
+                  <label>
+                    读数有效期（分钟）
+                    <input v-model.number="selected.freshnessMinutes" type="number" min="1" max="1440" required>
                   </label>
-                </div>
-              </section>
-            </div>
-          </section>
-        </fieldset>
-      </div>
-
-      <footer class="scene-editor__foot">
-        <p v-if="validationError || error" class="scene-editor__error" role="alert">{{ validationError || error }}</p>
-        <div class="scene-editor__foot-actions">
-          <button type="button" class="scene-editor__quiet" :disabled="saving" @click="close">取消</button>
-          <button type="submit" class="scene-editor__save" :disabled="saving">
-            {{ saving ? '保存中…' : scene ? '保存修改' : '创建场景' }}
-          </button>
-        </div>
-      </footer>
+                </template>
+                <label
+                  v-else-if="selected.deviceId && selected.actionType === 'stop_temperature'"
+                  class="scene-editor__check scene-editor__wide"
+                >
+                  <input v-model="selected.powerOff" type="checkbox">
+                  结束时关闭空调
+                </label>
+              </div>
+            </section>
+          </div>
+        </section>
+      </fieldset>
     </form>
-  </dialog>
+
+    <template #footer>
+      <p v-if="validationError || error" class="scene-editor__error" role="alert">{{ validationError || error }}</p>
+      <div class="scene-editor__foot-actions">
+        <AppButton variant="secondary" :disabled="saving" @click="close">取消</AppButton>
+        <AppButton variant="primary" type="submit" :form="formId" :loading="saving">
+          {{ saving ? '保存中…' : scene ? '保存修改' : '创建场景' }}
+        </AppButton>
+      </div>
+    </template>
+  </AppDialog>
 </template>
 
 <style scoped lang="scss" src="./SceneEditor.scss"></style>

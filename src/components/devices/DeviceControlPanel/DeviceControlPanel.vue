@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
+import AppButton from '@/components/ui/AppButton/AppButton.vue'
 import { useDeviceStore } from '@/stores/devices'
 import { fetchDeviceHistory } from '@/services/devices'
 import type { DeviceHistoryEntry } from '@/types/device'
@@ -197,7 +198,7 @@ onUnmounted(() => {
       <header class="device-panel__head">
         <div>
           <h2>{{ snapshot.name }}</h2>
-          <p>{{ deviceType?.name ?? snapshot.typeId }} · {{ snapshot.online ? '在线' : '离线' }}</p>
+          <p>{{ deviceType?.name ?? snapshot.typeId }}</p>
         </div>
         <span :class="['device-panel__badge', snapshot.online ? 'is-online' : 'is-offline']">
           {{ snapshot.online ? '在线' : '离线' }}
@@ -220,14 +221,16 @@ onUnmounted(() => {
             <span>{{ labelFor(capability.key) }}</span>
             <small v-if="capability.unit">{{ capability.unit }}</small>
           </div>
-          <button
+          <AppButton
             v-if="capability.valueType === 'boolean'"
-            type="button"
+            class="device-panel__toggle"
+            size="sm"
+            variant="soft"
             :disabled="busy || !snapshot.online"
             @click="toggleCapability(capability)"
           >
             {{ Boolean(currentValue(capability)) ? '关闭' : '开启' }}
-          </button>
+          </AppButton>
           <select
             v-else-if="capability.valueType === 'enum'"
             :value="String(currentValue(capability) ?? '')"
@@ -247,9 +250,9 @@ onUnmounted(() => {
               :max="capability.maximum ?? undefined"
               :disabled="busy || !snapshot.online"
             />
-            <button type="button" :disabled="busy || !snapshot.online" @click="applyNumber(capability)">
+            <AppButton size="sm" variant="soft" :disabled="busy || !snapshot.online" @click="applyNumber(capability)">
               应用
-            </button>
+            </AppButton>
           </div>
         </div>
       </div>
@@ -262,12 +265,12 @@ onUnmounted(() => {
       </dl>
 
       <div class="device-panel__actions">
-        <button type="button" @click="toggleHistory">
+        <AppButton size="sm" :aria-expanded="showHistory" @click="toggleHistory">
           {{ showHistory ? '收起历史' : '查看历史' }}
-        </button>
-        <button type="button" :disabled="busy" @click="toggleOnline">
+        </AppButton>
+        <AppButton size="sm" :disabled="busy" @click="toggleOnline">
           {{ snapshot.online ? '模拟离线' : '模拟上线' }}
-        </button>
+        </AppButton>
       </div>
 
       <div v-if="showHistory" class="device-panel__history">
