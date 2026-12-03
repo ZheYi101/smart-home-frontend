@@ -2,10 +2,8 @@
   max-width: 990px;
   margin: 0 auto;
 
-  h1 { font-size: clamp(27px,3vw,38px); line-height: 1.25; }
-  &__note { margin-top: 10px; color: var(--muted); }
+  &__note { margin-bottom: 10px; color: var(--muted); }
   &__body {
-    margin-top: 20px;
     padding: 20px;
     border: 1px solid var(--line);
     border-radius: 14px;

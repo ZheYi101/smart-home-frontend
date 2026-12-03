@@ -219,11 +219,8 @@ onUnmounted(() => {
 
 <template>
   <section class="items">
-    <header class="items__heading">
-      <div>
-        <p class="items__context">物品管理</p>
-        <h1>家居物品</h1>
-      </div>
+    <h1 class="visually-hidden">家居物品</h1>
+    <header class="items__toolbar">
       <div class="items__actions">
         <button type="button" @click="goToPlan()">去户型页添加</button>
         <button type="button" @click="exportItems">导出 JSON</button>

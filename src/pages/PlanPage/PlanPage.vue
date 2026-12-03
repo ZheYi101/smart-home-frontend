@@ -32,7 +32,7 @@ const tools: { value: EditorTool; label: string }[] = [
 
 const store = useLayoutStore()
 const route = useRoute()
-const { layout, catalog, status, error, dirty, canUndo, canRedo } = storeToRefs(store)
+const { home, layout, catalog, status, error, dirty, canUndo, canRedo } = storeToRefs(store)
 const mode = ref<ViewMode>('2d')
 const tool = ref<EditorTool>('select')
 const snapEnabled = ref(true)
@@ -78,7 +78,7 @@ const selectedRoomName = computed(() => {
 const hasRooms = computed(() => (layout.value?.rooms.length ?? 0) > 0)
 const toolHint = computed(() => {
   if (tool.value === 'wall') return '点击起点和终点画墙，可连续绘制；按 Esc 结束。'
-  if (tool.value === 'room') return '依次点击房间顶点，点回起点或双击闭合；按 Esc 取消。'
+  if (tool.value === 'room') return ''
   if (tool.value === 'structure') return '点选墙体或房间；拖动端点或顶点调整结构，Delete 删除。'
   return '点选物品后可拖动；按 R 旋转，Delete 删除。'
 })
@@ -384,11 +384,8 @@ onUnmounted(() => {
 
 <template>
   <section class="plan">
-    <header class="plan__heading">
-      <div>
-        <p class="plan__context">{{ layout?.name ?? '户型工作区' }}</p>
-        <h1>户型工作区</h1>
-      </div>
+    <h1 class="visually-hidden">户型编辑</h1>
+    <header class="plan__view-toolbar">
       <div class="plan__modes" aria-label="视图模式" role="group">
         <button
           v-for="choice in modes"
@@ -400,6 +397,9 @@ onUnmounted(() => {
           {{ choice.label }}
         </button>
       </div>
+      <span v-if="layout" class="plan__layout-name">
+        {{ home ? `${home.name} · ${layout.name}` : layout.name }}
+      </span>
     </header>
 
     <div v-if="!layout && status !== 'error'" class="plan__loading" role="status">正在加载户型…</div>
@@ -428,7 +428,7 @@ onUnmounted(() => {
           <input v-model="snapEnabled" type="checkbox" />
           网格与端点吸附
         </label>
-        <p class="plan__hint">{{ toolHint }}</p>
+        <p v-if="toolHint" class="plan__hint">{{ toolHint }}</p>
         <div class="plan__actions">
           <div class="plan__history" role="group" aria-label="历史操作">
             <button type="button" :disabled="!canUndo" @click="store.undo()">撤销</button>
