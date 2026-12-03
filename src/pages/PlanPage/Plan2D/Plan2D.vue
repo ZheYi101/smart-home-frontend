@@ -1,9 +1,16 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, shallowRef, useId, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import type { Layout, LayoutItem, Point } from '@/types/layout'
 import type { EditorTool, StructureSelection } from '../types'
-import { clamp, polygonCenter } from '@/utils/geometry'
+import {
+  clamp,
+  isSimplePolygon,
+  polygonCenter,
+  polygonCoversPoint,
+  polygonCoversPolygon,
+  polygonInteriorsOverlap,
+} from '@/utils/geometry'
 import { useDeviceStore } from '@/stores/devices'
 
 const props = defineProps<{
@@ -58,7 +65,11 @@ const cursor = ref<Point | null>(null)
 const deviceStore = useDeviceStore()
 const { devices: deviceSnapshots } = storeToRefs(deviceStore)
 const wallStart = ref<Point | null>(null)
-const roomPoints = ref<Point[]>([])
+const roomPoints = shallowRef<Point[]>([])
+const roomError = ref('')
+const pointerOverRoomStart = ref(false)
+const screenScale = ref(1)
+const roomHintId = useId()
 const drag = ref<{ id: string; offsetX: number; offsetY: number; historyStarted: boolean } | null>(null)
 const structureDrag = ref<StructureDrag | null>(null)
 const panStart = ref<PanStart | null>(null)
@@ -66,6 +77,18 @@ const view = ref<ViewBox | null>(null)
 const guides = ref<SnapGuide[]>([])
 const hovering = ref(false)
 const spacePressed = ref(false)
+const CLOSE_TARGET_PX = 14
+
+let canvasObserver: ResizeObserver | undefined
+
+const canFinishRoom = computed(() => roomPoints.value.length >= 3)
+const roomEnd = computed(() => roomPoints.value[roomPoints.value.length - 1])
+const roomHint = computed(() => {
+  if (roomError.value) return roomError.value
+  if (!roomPoints.value.length) return '在画布上点击房间的第一个顶点。'
+  if (!canFinishRoom.value) return '沿房间边缘点击，至少添加 3 个顶点。'
+  return '点击起点或选择「完成房间」。'
+})
 
 const baseView = computed<ViewBox>(() => {
   const boundary = props.layout.boundary.length >= 3
@@ -87,6 +110,11 @@ const viewBox = computed(() => {
   const current = view.value ?? baseView.value
   return `${current.x} ${current.y} ${current.width} ${current.height}`
 })
+
+function updateScreenScale(): void {
+  const matrix = svg.value?.getScreenCTM()
+  if (matrix) screenScale.value = Math.hypot(matrix.a, matrix.b) || 1
+}
 
 const guideExtent = computed(() => view.value ?? baseView.value)
 
@@ -117,6 +145,13 @@ function toWorld(event: { clientX: number; clientY: number }): Point {
   point.y = event.clientY
   const world = point.matrixTransform(matrix.inverse())
   return { xCm: world.x, yCm: world.y }
+}
+
+function distanceFromPointer(event: PointerEvent, point: Point): number {
+  const matrix = svg.value?.getScreenCTM()
+  if (!matrix) return Infinity
+  const screen = new DOMPoint(point.xCm, point.yCm).matrixTransform(matrix)
+  return Math.hypot(event.clientX - screen.x, event.clientY - screen.y)
 }
 
 function resolveSnap(point: Point, excludeId?: string): { point: Point; guides: SnapGuide[] } {
@@ -183,6 +218,14 @@ function snap(point: Point, excludeId?: string): Point {
   const result = resolveSnap(point, excludeId)
   guides.value = result.guides
   return result.point
+}
+
+function snapRoomPoint(point: Point): Point {
+  const snapped = snap(point)
+  if (polygonCoversPoint(props.layout.boundary, snapped)
+    || !polygonCoversPoint(props.layout.boundary, point)) return snapped
+  guides.value = []
+  return point
 }
 
 function polygonPoints(points: readonly Point[]): string {
@@ -259,6 +302,19 @@ function onPointerMove(event: PointerEvent): void {
     return
   }
 
+  if (props.tool === 'room') {
+    const start = roomPoints.value[0]
+    pointerOverRoomStart.value = !!start && canFinishRoom.value
+      && distanceFromPointer(event, start) <= CLOSE_TARGET_PX
+    if (pointerOverRoomStart.value) {
+      cursor.value = start
+      guides.value = []
+    } else {
+      cursor.value = snapRoomPoint(raw)
+    }
+    return
+  }
+
   cursor.value = snap(raw)
   if (props.tool === 'select') guides.value = []
 }
@@ -278,6 +334,10 @@ function onPointerDown(event: PointerEvent): void {
     return
   }
   if (event.button !== 0) return
+  if (props.tool === 'room') {
+    onRoomPointerDown(event)
+    return
+  }
   const point = snap(toWorld(event))
   const target = event.target as Element | null
 
@@ -347,17 +407,27 @@ function onPointerDown(event: PointerEvent): void {
     if (distance(wallStart.value, point) < 1) return
     emit('add-wall', { start: wallStart.value, end: point })
     wallStart.value = point
+  }
+}
+
+function onRoomPointerDown(event: PointerEvent): void {
+  svg.value?.focus({ preventScroll: true })
+  const first = roomPoints.value[0]
+  if (first && distanceFromPointer(event, first) <= CLOSE_TARGET_PX) {
+    if (canFinishRoom.value) finishRoom()
+    else if (roomPoints.value.length > 1) roomError.value = '再添加至少 1 个顶点才能闭合。'
     return
   }
 
-  if (props.tool !== 'room') return
-  const first = roomPoints.value[0]
-  if (first && roomPoints.value.length >= 3 && distance(first, point) <= 20) {
-    finishRoom()
+  const point = snapRoomPoint(toWorld(event))
+  if (!polygonCoversPoint(props.layout.boundary, point)) {
+    roomError.value = '请在楼层轮廓以内落点。'
     return
   }
+
   const last = roomPoints.value[roomPoints.value.length - 1]
-  if (last && distance(last, point) < 1) return
+  if (last && (distance(last, point) < 1 || distanceFromPointer(event, last) < 4)) return
+  roomError.value = ''
   roomPoints.value = [...roomPoints.value, point]
 }
 
@@ -384,11 +454,42 @@ function onPointerUp(event: PointerEvent): void {
 }
 
 function finishRoom(): void {
-  const points = roomPoints.value.filter((point, index, list) =>
-    index === 0 || distance(point, list[index - 1]) >= 1)
-  if (points.length > 3 && distance(points[0], points[points.length - 1]) < 1) points.pop()
-  if (points.length >= 3) emit('add-room', points)
+  if (!canFinishRoom.value) return
+  const points = roomPoints.value
+  if (!isSimplePolygon(points)) {
+    roomError.value = '轮廓有交叉或面积为零。撤回落点后沿房间边缘重新绘制。'
+    return
+  }
+  if (!polygonCoversPolygon(props.layout.boundary, points)) {
+    roomError.value = '房间边线超出楼层。请调整落点。'
+    return
+  }
+  const overlap = props.layout.rooms.find(room => polygonInteriorsOverlap(room.boundary, points))
+  if (overlap) {
+    roomError.value = `轮廓与「${overlap.name}」重叠。请换到未占用区域，或调整现有房间。`
+    return
+  }
+  emit('add-room', points)
+  cancelRoom()
+}
+
+function undoRoomPoint(): void {
+  roomPoints.value = roomPoints.value.slice(0, -1)
+  roomError.value = ''
+  pointerOverRoomStart.value = false
+}
+
+function cancelRoom(): void {
   roomPoints.value = []
+  roomError.value = ''
+  pointerOverRoomStart.value = false
+  guides.value = []
+}
+
+function onCanvasEnter(event: KeyboardEvent): void {
+  if (props.tool !== 'room') return
+  event.preventDefault()
+  finishRoom()
 }
 
 function onDoubleClick(): void {
@@ -430,6 +531,7 @@ function resetView(): void {
 function onPointerLeave(): void {
   cursor.value = null
   hovering.value = false
+  pointerOverRoomStart.value = false
   guides.value = []
 }
 
@@ -450,16 +552,16 @@ function onDrop(event: DragEvent): void {
 
 function resetDrawing(): void {
   wallStart.value = null
-  roomPoints.value = []
+  cancelRoom()
   structureDrag.value = null
-  guides.value = []
 }
 
 function onKeyDown(event: KeyboardEvent): void {
+  if (event.defaultPrevented) return
   if (event.key === 'Escape') resetDrawing()
   if (event.code !== 'Space' || !hovering.value) return
   const target = event.target as HTMLElement | null
-  if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
+  if (target?.closest('input, textarea, select, button, a, [contenteditable]')) return
   spacePressed.value = true
   event.preventDefault()
 }
@@ -469,11 +571,22 @@ function onKeyUp(event: KeyboardEvent): void {
 }
 
 watch(() => props.tool, resetDrawing)
+watch(() => props.layout.floorId, () => {
+  resetDrawing()
+  resetView()
+})
+watch(viewBox, updateScreenScale, { flush: 'post' })
 onMounted(() => {
+  updateScreenScale()
+  if (svg.value) {
+    canvasObserver = new ResizeObserver(updateScreenScale)
+    canvasObserver.observe(svg.value)
+  }
   window.addEventListener('keydown', onKeyDown)
   window.addEventListener('keyup', onKeyUp)
 })
 onUnmounted(() => {
+  canvasObserver?.disconnect()
   window.removeEventListener('keydown', onKeyDown)
   window.removeEventListener('keyup', onKeyUp)
 })
@@ -489,17 +602,35 @@ onUnmounted(() => {
         <button type="button" @click="resetView">重置视图</button>
       </span>
     </div>
+    <div v-if="tool === 'room'" class="plan-2d__draft">
+      <p :id="roomHintId" role="status" :class="{ 'plan-2d__draft-error': roomError }">{{ roomHint }}</p>
+      <div class="plan-2d__draft-actions">
+        <button type="button" :disabled="!roomPoints.length" @click="undoRoomPoint">撤回落点</button>
+        <button type="button" :disabled="!roomPoints.length && !roomError" @click="cancelRoom">取消绘制</button>
+        <button
+          type="button"
+          class="plan-2d__draft-finish"
+          :disabled="!canFinishRoom"
+          @click="finishRoom"
+        >
+          完成房间
+        </button>
+      </div>
+    </div>
     <svg
       ref="svg"
       :class="[
         'plan-2d__canvas',
         `plan-2d__canvas--${tool}`,
         { 'plan-2d__canvas--pan': spacePressed || panStart },
+        { 'plan-2d__canvas--closable': pointerOverRoomStart && !spacePressed && !panStart },
       ]"
       :viewBox="viewBox"
       preserveAspectRatio="xMidYMid meet"
       role="img"
       aria-label="户型二维编辑画布"
+      :aria-describedby="tool === 'room' ? roomHintId : undefined"
+      :tabindex="tool === 'room' ? 0 : undefined"
       @pointerdown="onPointerDown"
       @pointermove="onPointerMove"
       @pointerup="onPointerUp"
@@ -507,6 +638,7 @@ onUnmounted(() => {
       @pointerenter="hovering = true"
       @pointerleave="onPointerLeave"
       @wheel="onWheel"
+      @keydown.enter="onCanvasEnter"
       @dblclick.prevent="onDoubleClick"
       @dragover="onDragOver"
       @drop="onDrop"
@@ -670,17 +802,34 @@ onUnmounted(() => {
       />
 
       <polygon
-        v-if="tool === 'room' && roomPoints.length > 0"
-        :points="polygonPoints(cursor ? [...roomPoints, cursor] : roomPoints)"
-        class="plan-2d__room-preview"
+        v-if="canFinishRoom"
+        :points="polygonPoints(roomPoints)"
+        class="plan-2d__room-fill"
+      />
+      <polyline
+        v-if="roomPoints.length > 1"
+        :points="polygonPoints(roomPoints)"
+        class="plan-2d__room-path"
+      />
+      <line
+        v-if="roomEnd && cursor"
+        :x1="roomEnd.xCm"
+        :y1="roomEnd.yCm"
+        :x2="cursor.xCm"
+        :y2="cursor.yCm"
+        :class="['plan-2d__room-path', { 'plan-2d__room-path--guide': !pointerOverRoomStart }]"
       />
       <circle
         v-for="(point, index) in roomPoints"
         :key="`room-point-${index}`"
         :cx="point.xCm"
         :cy="point.yCm"
-        r="6"
-        class="plan-2d__anchor"
+        :r="(index === 0 ? 7 : 3) / screenScale"
+        :class="[
+          'plan-2d__anchor',
+          'plan-2d__room-anchor',
+          { 'plan-2d__room-anchor--start': index === 0, 'plan-2d__room-anchor--active': index === 0 && pointerOverRoomStart },
+        ]"
       />
 
       <template v-for="(guide, index) in guides" :key="`guide-${index}`">

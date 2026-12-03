@@ -42,6 +42,10 @@ function createId(prefix: string): string {
   return `${prefix}-${suffix}`
 }
 
+function copyBoundary(boundary: readonly Point[]): Point[] {
+  return boundary.map(({ xCm, yCm }) => ({ xCm, yCm }))
+}
+
 function defaultItemProperties(template: FurnitureType): Record<string, unknown> {
   const properties: Record<string, unknown> = {}
   for (const property of template.configSchema?.properties ?? []) {
@@ -136,14 +140,7 @@ export const useLayoutStore = defineStore('layout', () => {
   }
 
   function addRoom(boundary: Point[]): void {
-    if (!layout.value || boundary.length < 3) return
-    apply({
-      rooms: [...layout.value.rooms, {
-        id: createId('room'),
-        name: `房间 ${layout.value.rooms.length + 1}`,
-        boundary,
-      }],
-    }, { history: true })
+    if (boundary.length >= 3) addRooms([boundary])
   }
 
   function addRooms(boundaries: Point[][]): number {
@@ -152,7 +149,7 @@ export const useLayoutStore = defineStore('layout', () => {
     const rooms: Room[] = boundaries.map((boundary, index) => ({
       id: createId('room'),
       name: `房间 ${start + index + 1}`,
-      boundary,
+      boundary: copyBoundary(boundary),
     }))
     apply({ rooms: [...layout.value.rooms, ...rooms] }, { history: true })
     return rooms.length
@@ -217,8 +214,9 @@ export const useLayoutStore = defineStore('layout', () => {
     options: { history?: boolean } = {},
   ): void {
     if (!layout.value) return
+    const roomChanges = changes.boundary ? { ...changes, boundary: copyBoundary(changes.boundary) } : changes
     apply({
-      rooms: layout.value.rooms.map(room => room.id === id ? { ...room, ...changes } : room),
+      rooms: layout.value.rooms.map(room => room.id === id ? { ...room, ...roomChanges } : room),
     }, options)
   }
 
@@ -255,14 +253,31 @@ export const useLayoutStore = defineStore('layout', () => {
     status.value = 'saving'
     error.value = ''
     try {
-      layout.value = await saveFloorLayout(current.floorId, {
+      const saved = await saveFloorLayout(current.floorId, {
         revision: current.revision,
         homeRevision: current.homeRevision,
         rooms: current.rooms,
         walls: current.walls,
         items: current.items,
       })
-      dirty.value = false
+      const draft = layout.value
+      if (draft === current) {
+        layout.value = saved
+        dirty.value = false
+      } else if (draft?.floorId === saved.floorId && status.value === 'saving') {
+        const confirmedItems = new Map(saved.items.map(item => [item.id, item]))
+        layout.value = {
+          ...draft,
+          revision: saved.revision,
+          homeRevision: saved.homeRevision,
+          items: draft.items === current.items && draft.rooms === current.rooms
+            ? saved.items
+            : draft.items.map(item => {
+              const confirmed = confirmedItems.get(item.id)
+              return confirmed ? { ...item, deviceId: confirmed.deviceId } : item
+            }),
+        }
+      }
       status.value = 'ready'
     } catch (cause) {
       error.value = describeError(cause)

@@ -67,16 +67,7 @@ onMounted(() => {
 
 <template>
   <section class="devices">
-    <header class="devices__heading">
-      <div>
-        <p class="devices__context">设备控制与状态</p>
-        <h1>设备控制</h1>
-      </div>
-      <p :class="['devices__connection', { 'is-open': connection === 'open' }]">
-        {{ connection === 'open' ? '实时连接已建立' : '实时连接未建立，命令结果将通过查询确认' }}
-      </p>
-    </header>
-
+    <h1 class="visually-hidden">设备控制</h1>
     <div class="devices__filters">
       <select v-model="roomFilter" aria-label="按房间筛选">
         <option value="">全部房间</option>
@@ -89,6 +80,9 @@ onMounted(() => {
       <span class="devices__count">{{ filteredDevices.length }} / {{ deviceList.length }} 台设备</span>
     </div>
 
+    <p v-if="connection === 'closed'" class="devices__connection" role="status">
+      实时连接已断开，命令结果仍可查询。
+    </p>
     <p v-if="error" class="devices__error" role="alert">{{ error }}</p>
 
     <p v-if="!loaded" class="devices__state">正在加载设备…</p>

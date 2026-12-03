@@ -4,6 +4,7 @@ import SectionPage from '@/components/layout/SectionPage/SectionPage.vue'
 
 <template>
   <SectionPage title="账户">
-    <p>登录与会话校验将在账户接口接入后开放。当前可查看示例户型。</p>
+    <p>账户登录暂未开放。</p>
+    <RouterLink to="/plan">返回户型</RouterLink>
   </SectionPage>
 </template>

@@ -348,11 +348,8 @@ onUnmounted(() => {
 
 <template>
   <section class="catalog">
-    <header class="catalog__heading">
-      <div>
-        <p class="catalog__context">家具库与元数据</p>
-        <h1>常用家具库</h1>
-      </div>
+    <h1 class="visually-hidden">家具库</h1>
+    <header class="catalog__navigation">
       <div class="catalog__tabs" role="group" aria-label="家具库分类">
         <button type="button" :aria-pressed="tab === 'furniture'" @click="setTab('furniture')">家具模板</button>
         <button type="button" :aria-pressed="tab === 'devices'" @click="setTab('devices')">设备类型</button>
@@ -365,7 +362,7 @@ onUnmounted(() => {
 
     <template v-else-if="tab === 'furniture'">
       <div class="catalog__toolbar">
-        <span>共 {{ catalog.length }} 个模板；新增类型无需修改前端代码。</span>
+        <span>共 {{ catalog.length }} 个模板</span>
         <button type="button" @click="startCreateFurniture">新增模板</button>
       </div>
 

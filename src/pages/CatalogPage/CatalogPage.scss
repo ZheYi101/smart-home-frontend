@@ -1,13 +1,8 @@
 .catalog {
-  &__heading {
+  &__navigation {
     display: flex;
-    align-items: end;
-    justify-content: space-between;
-    gap: 16px;
-    margin-bottom: 20px;
+    margin-bottom: 16px;
   }
-  &__context { color: var(--accent); font-size: 14px; font-weight: 650; }
-  h1 { font-size: clamp(27px, 3vw, 38px); line-height: 1.25; }
 
   &__tabs {
     display: flex;
@@ -211,7 +206,6 @@
     &__editor { position: static; max-height: none; }
   }
   @media (max-width: 760px) {
-    &__heading { align-items: start; flex-direction: column; }
     &__toolbar { align-items: start; flex-direction: column; }
   }
 }

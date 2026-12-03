@@ -1,3 +1,9 @@
+import type {
+  EnvironmentMessage,
+  SceneRunMessage,
+  TemperatureSessionMessage,
+} from './scene'
+
 export type CommandStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'timed_out'
 
 export interface DeviceSnapshot {
@@ -45,4 +51,9 @@ export interface DeviceCommandMessage {
   at: string
 }
 
-export type DeviceEvent = DeviceStateMessage | DeviceCommandMessage
+export type DeviceEvent =
+  | DeviceStateMessage
+  | DeviceCommandMessage
+  | SceneRunMessage
+  | EnvironmentMessage
+  | TemperatureSessionMessage
