@@ -4,39 +4,33 @@ import { storeToRefs } from 'pinia'
 import { useDeviceStore } from '@/stores/devices'
 import { useSceneStore } from '@/stores/scenes'
 import type {
+  CreateScenePayload,
   EnvironmentReading,
   Scene,
-  SceneAction,
   SceneRun,
   SceneStepStatus,
   SceneRunStatus,
 } from '@/types/scene'
-
-interface ActionDraft {
-  position: number
-  delayMs: number
-  coolTargetC: number
-  heatTargetC: number
-  freshnessMinutes: number
-  powerOff: boolean
-}
-
-interface SceneDraft {
-  enabled: boolean
-  requireConfirmedEmpty: boolean
-  requireAnyDeviceOnline: boolean
-  actions: ActionDraft[]
-}
+import { actionSummary, capabilityLabel, modeLabels, valueLabel } from './sceneLabels'
+import SceneEditor from './SceneEditor/SceneEditor.vue'
 
 const store = useSceneStore()
 const { scenes, environment, sessions, running, loading, loaded, error } = storeToRefs(store)
 const deviceStore = useDeviceStore()
+let hadConnection = deviceStore.connection === 'open'
+
+watch(() => deviceStore.connection, state => {
+  if (state !== 'open') return
+  if (hadConnection) void store.load()
+  hadConnection = true
+})
 
 const actionMessage = ref('')
 const actionError = ref('')
-const editingId = ref<string | null>(null)
-const draft = ref<SceneDraft | null>(null)
+const editor = ref<{ scene: Scene | null } | null>(null)
+const saveError = ref('')
 const saving = ref(false)
+const loadingDevices = ref(false)
 const injecting = ref(false)
 const injection = reactive({
   roomId: '',
@@ -47,6 +41,9 @@ const injection = reactive({
 })
 
 const roomOptions = computed(() => environment.value)
+const roomNames = computed(() =>
+  Object.fromEntries(roomOptions.value.map(room => [room.roomId, room.roomName])),
+)
 const runStatusLabels: Record<SceneRunStatus, string> = {
   pending: '等待执行',
   running: '执行中',
@@ -63,28 +60,6 @@ const stepStatusLabels: Record<SceneStepStatus, string> = {
   timed_out: '超时',
   skipped: '跳过',
 }
-const capabilityLabels: Record<string, string> = {
-  power: '开关',
-  brightness: '亮度',
-  colorTemperature: '色温',
-  targetTemperature: '目标温度',
-  mode: '工作模式',
-  fanSpeed: '风速',
-  opening: '开合度',
-}
-const modeLabels: Record<string, string> = {
-  cool: '制冷',
-  heat: '制热',
-  fan: '送风',
-  dry: '除湿',
-  auto: '自动',
-}
-const fanSpeedLabels: Record<string, string> = {
-  low: '低风',
-  medium: '中风',
-  high: '高风',
-  auto: '自动',
-}
 
 watch(environment, readings => {
   if (!injection.roomId && readings.length > 0) {
@@ -100,35 +75,11 @@ function stepStatusLabel(status: SceneStepStatus): string {
   return stepStatusLabels[status] ?? status
 }
 
-function capabilityLabel(capability: string): string {
-  return capabilityLabels[capability] ?? capability
-}
-
-function valueLabel(capability: string | null | undefined, value: unknown): string {
-  if (capability === 'power') return value ? '开启' : '关闭'
-  if (capability === 'brightness' || capability === 'opening') return `${value}%`
-  if (capability === 'colorTemperature') return `${value}K`
-  if (capability === 'targetTemperature') return `${value}°C`
-  if (capability === 'mode') return modeLabels[String(value)] ?? String(value)
-  if (capability === 'fanSpeed') return fanSpeedLabels[String(value)] ?? String(value)
-  return String(value)
-}
-
-function actionSummary(action: SceneAction): string {
-  if (action.actionType === 'dynamic_temperature') {
-    return '按季节与环境数据计算目标温度，启动自动温控'
-  }
-  if (action.actionType === 'stop_temperature') {
-    return action.parameters.powerOff === false ? '结束自动温控会话' : '结束自动温控并关闭设备'
-  }
-  return `${capabilityLabel(action.capability ?? '')} → ${valueLabel(action.capability, action.value)}`
-}
-
 function conditionSummary(scene: Scene): string {
   const parts: string[] = []
   if (scene.conditions.requireConfirmedEmpty) parts.push('执行前需确认家中无人')
   if (scene.conditions.requireAnyDeviceOnline) parts.push('至少一台设备在线')
-  return parts.length > 0 ? parts.join(' · ') : '无额外条件'
+  return parts.join(' · ')
 }
 
 function latestRun(sceneId: string): SceneRun | null {
@@ -136,13 +87,17 @@ function latestRun(sceneId: string): SceneRun | null {
 }
 
 function isRunning(sceneId: string): boolean {
-  return Boolean(running.value[sceneId])
+  const status = latestRun(sceneId)?.status
+  return Boolean(running.value[sceneId] || status === 'pending' || status === 'running')
 }
+
+const dateTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' })
+const secondsFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 3 })
 
 function formatTime(value: string | null | undefined): string {
   if (!value) return '—'
   const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString()
+  return Number.isNaN(date.getTime()) ? value : dateTime.format(date)
 }
 
 function ageLabel(reading: EnvironmentReading): string {
@@ -195,13 +150,15 @@ async function runScene(scene: Scene): Promise<void> {
   if (!scene.enabled) return
   let context: Record<string, unknown> = {}
   if (scene.conditions.requireConfirmedEmpty) {
-    const confirmed = window.confirm('离家场景需要确认家中无人。确认后立即执行。')
+    const confirmed = window.confirm('请确认家中无人。确认后立即执行场景。')
     if (!confirmed) return
     context = { confirmedEmpty: true }
   }
   try {
     const result = await store.execute(scene.id, context)
-    actionMessage.value = `「${scene.name}」执行完成：${statusLabel(result.status)}`
+    actionMessage.value = result.status === 'pending' || result.status === 'running'
+      ? `「${scene.name}」已提交，进度见场景卡片`
+      : `「${scene.name}」执行结果 · ${statusLabel(result.status)}`
     await Promise.all([store.refreshEnvironment(), store.refreshSessions()])
     void deviceStore.load()
   } catch (cause) {
@@ -209,79 +166,33 @@ async function runScene(scene: Scene): Promise<void> {
   }
 }
 
-function strategyValue(action: SceneAction, key: string, fallback: number): number {
-  const strategy = action.parameters.strategy
-  if (strategy && typeof strategy === 'object') {
-    const value = (strategy as Record<string, unknown>)[key]
-    if (typeof value === 'number') return value
-  }
-  return fallback
-}
-
-function startEditing(scene: Scene): void {
-  editingId.value = scene.id
-  draft.value = {
-    enabled: scene.enabled,
-    requireConfirmedEmpty: scene.conditions.requireConfirmedEmpty,
-    requireAnyDeviceOnline: scene.conditions.requireAnyDeviceOnline,
-    actions: scene.actions.map(action => ({
-      position: action.position,
-      delayMs: action.delayMs,
-      coolTargetC: strategyValue(action, 'coolTargetC', 26),
-      heatTargetC: strategyValue(action, 'heatTargetC', 20),
-      freshnessMinutes: strategyValue(action, 'freshnessMinutes', 30),
-      powerOff: action.parameters.powerOff !== false,
-    })),
+async function refreshEditorDevices(): Promise<void> {
+  loadingDevices.value = true
+  try {
+    await deviceStore.load()
+  } finally {
+    loadingDevices.value = false
   }
 }
 
-function cancelEditing(): void {
-  editingId.value = null
-  draft.value = null
+function openEditor(scene: Scene | null = null): void {
+  saveError.value = ''
+  editor.value = { scene }
+  void refreshEditorDevices()
 }
 
-async function saveDraft(scene: Scene): Promise<void> {
-  if (!draft.value) return
-  actionMessage.value = ''
-  actionError.value = ''
+async function saveDraft(payload: CreateScenePayload): Promise<void> {
+  if (!editor.value || saving.value) return
+  const { scene } = editor.value
+  saveError.value = ''
   saving.value = true
   try {
-    const actions = scene.actions.map((action, index) => {
-      const current = draft.value?.actions[index]
-      const parameters: Record<string, unknown> = {}
-      if (action.actionType === 'dynamic_temperature') {
-        parameters.strategy = {
-          coolTargetC: Number(current?.coolTargetC ?? 26),
-          heatTargetC: Number(current?.heatTargetC ?? 20),
-          freshnessMinutes: Number(current?.freshnessMinutes ?? 30),
-        }
-      } else if (action.actionType === 'stop_temperature') {
-        parameters.powerOff = current?.powerOff !== false
-        if (typeof action.parameters.reason === 'string') {
-          parameters.reason = action.parameters.reason
-        }
-      }
-      return {
-        actionType: action.actionType,
-        deviceId: action.deviceId,
-        capability: action.capability,
-        value: action.value,
-        delayMs: Number(current?.delayMs ?? action.delayMs),
-        parameters,
-      }
-    })
-    await store.save(scene.id, {
-      enabled: draft.value.enabled,
-      conditions: {
-        requireConfirmedEmpty: draft.value.requireConfirmedEmpty,
-        requireAnyDeviceOnline: draft.value.requireAnyDeviceOnline,
-      },
-      actions,
-    })
-    actionMessage.value = `「${scene.name}」配置已保存，下一次运行生效`
-    cancelEditing()
+    const saved = scene ? await store.save(scene.id, payload) : await store.create(payload)
+    actionError.value = ''
+    actionMessage.value = `「${saved.name}」${scene ? '已保存' : '已创建'}`
+    editor.value = null
   } catch (cause) {
-    actionError.value = cause instanceof Error ? cause.message : '场景配置保存失败'
+    saveError.value = cause instanceof Error ? cause.message : '场景保存失败'
   } finally {
     saving.value = false
   }
@@ -312,7 +223,7 @@ async function submitEnvironment(): Promise<void> {
         ? injection.season as 'summer' | 'winter' | 'transition'
         : null,
     })
-    actionMessage.value = `已记录 ${reading.roomName} 的环境读数，活动温控会话将按 1°C 滞回重新检查`
+    actionMessage.value = `已更新${reading.roomName}的环境读数`
     await Promise.all([store.refreshEnvironment(), store.refreshSessions()])
   } catch (cause) {
     actionError.value = cause instanceof Error ? cause.message : '环境读数注入失败'
@@ -331,22 +242,20 @@ onUnmounted(() => {
 
 <template>
   <section class="scenes">
-    <header class="scenes__heading">
-      <div>
-        <p class="scenes__context">一键场景与动态温控</p>
-        <h1>场景</h1>
-        <p class="scenes__note">回家、离家、睡眠按顺序执行；温控按季节与环境读数计算目标，并以 1°C 滞回保持开关。</p>
-      </div>
+    <h1 class="visually-hidden">场景</h1>
+    <div class="scenes__toolbar">
       <button class="scenes__refresh" type="button" :disabled="loading" @click="store.load()">
         {{ loading ? '刷新中…' : '刷新数据' }}
       </button>
-    </header>
+      <button class="scenes__create" type="button" @click="openEditor()">新建场景</button>
+    </div>
 
     <p v-if="error" class="scenes__error" role="alert">{{ error }}</p>
     <p v-if="actionError" class="scenes__error" role="alert">{{ actionError }}</p>
     <p v-if="actionMessage" class="scenes__success" role="status">{{ actionMessage }}</p>
 
-    <p v-if="!loaded && loading" class="scenes__state">正在加载场景与环境数据…</p>
+    <p v-if="!loaded && loading" class="scenes__state" role="status">正在加载场景…</p>
+    <p v-else-if="loaded && scenes.length === 0" class="scenes__state">还没有场景，点击「新建场景」开始配置。</p>
 
     <div class="scenes__grid">
       <article
@@ -357,98 +266,38 @@ onUnmounted(() => {
         <header class="scene-card__head">
           <div>
             <h2>{{ scene.name }}</h2>
-            <p class="scene-card__conditions">{{ conditionSummary(scene) }}</p>
+            <p v-if="conditionSummary(scene)" class="scene-card__conditions">{{ conditionSummary(scene) }}</p>
           </div>
           <span :class="['scene-card__badge', scene.enabled ? 'is-on' : 'is-off']">
             {{ scene.enabled ? '已启用' : '已停用' }}
           </span>
         </header>
 
-        <ol class="scene-card__actions">
+        <ol v-if="scene.actions.length > 0" class="scene-card__actions">
           <li v-for="action in scene.actions" :key="action.position">
             <span class="scene-card__index">{{ action.position + 1 }}</span>
             <div>
               <strong>{{ action.deviceName ?? '未知设备' }}</strong>
               <p>{{ actionSummary(action) }}</p>
-              <small v-if="action.delayMs > 0">执行前延时 {{ (action.delayMs / 1000).toFixed(1) }} 秒</small>
+              <small v-if="action.delayMs > 0">执行前延时 {{ secondsFormat.format(action.delayMs / 1000) }} 秒</small>
             </div>
           </li>
-          <li v-if="scene.actions.length === 0" class="scene-card__empty">
-            尚未配置动作，可在配置中为已布放设备添加。
-          </li>
         </ol>
+        <p v-else class="scene-card__empty">添加动作后即可执行。</p>
 
         <div class="scene-card__buttons">
           <button
             type="button"
             class="scene-card__run"
-            :disabled="!scene.enabled || isRunning(scene.id)"
+            :disabled="!scene.enabled || isRunning(scene.id) || scene.actions.length === 0"
             @click="runScene(scene)"
           >
             {{ isRunning(scene.id) ? '执行中…' : '一键执行' }}
           </button>
-          <button type="button" class="scene-card__edit" @click="startEditing(scene)">
-            配置
+          <button type="button" class="scene-card__edit" @click="openEditor(scene)">
+            编辑
           </button>
         </div>
-
-        <form
-          v-if="editingId === scene.id && draft"
-          class="config"
-          @submit.prevent="saveDraft(scene)"
-        >
-          <label class="config__check">
-            <input v-model="draft.enabled" type="checkbox">
-            启用场景
-          </label>
-          <fieldset class="config__group">
-            <legend>运行条件</legend>
-            <label class="config__check">
-              <input v-model="draft.requireConfirmedEmpty" type="checkbox">
-              执行前需确认家中无人
-            </label>
-            <label class="config__check">
-              <input v-model="draft.requireAnyDeviceOnline" type="checkbox">
-              至少一台设备在线
-            </label>
-          </fieldset>
-          <div
-            v-for="(actionDraft, index) in draft.actions"
-            :key="actionDraft.position"
-            class="config__action"
-          >
-            <p><strong>动作 {{ index + 1 }}</strong> {{ actionSummary(scene.actions[index]) }}</p>
-            <label>
-              延时（毫秒）
-              <input v-model.number="actionDraft.delayMs" type="number" min="0" step="100">
-            </label>
-            <template v-if="scene.actions[index].actionType === 'dynamic_temperature'">
-              <label>
-                夏季目标（24～28°C）
-                <input v-model.number="actionDraft.coolTargetC" type="number" min="24" max="28" step="0.5">
-              </label>
-              <label>
-                冬季目标（18～22°C）
-                <input v-model.number="actionDraft.heatTargetC" type="number" min="18" max="22" step="0.5">
-              </label>
-              <label>
-                读数有效期（分钟）
-                <input v-model.number="actionDraft.freshnessMinutes" type="number" min="1" max="1440">
-              </label>
-            </template>
-            <label
-              v-if="scene.actions[index].actionType === 'stop_temperature'"
-              class="config__check"
-            >
-              <input v-model="actionDraft.powerOff" type="checkbox">
-              结束时关闭设备
-            </label>
-          </div>
-          <div class="config__buttons">
-            <button type="submit" :disabled="saving">{{ saving ? '保存中…' : '保存配置' }}</button>
-            <button type="button" class="config__cancel" @click="cancelEditing">取消</button>
-          </div>
-        </form>
 
         <div v-if="latestRun(scene.id)" class="run">
           <header class="run__head">
@@ -496,15 +345,24 @@ onUnmounted(() => {
       </article>
     </div>
 
+    <SceneEditor
+      v-if="editor"
+      :scene="editor.scene"
+      :devices="deviceStore.deviceList"
+      :device-types="deviceStore.deviceTypesById"
+      :room-names="roomNames"
+      :devices-loading="loadingDevices && !deviceStore.loaded"
+      :device-error="deviceStore.error"
+      :saving="saving"
+      :error="saveError"
+      @close="editor = null"
+      @save="saveDraft"
+      @retry-devices="refreshEditorDevices"
+    />
+
     <section class="environment">
       <header class="environment__head">
-        <div>
-          <p class="scenes__context">演示环境输入</p>
-          <h2>环境读数与自动温控</h2>
-        </div>
-        <button type="button" class="scenes__refresh" @click="store.refreshEnvironment(); store.refreshSessions()">
-          刷新环境
-        </button>
+        <h2>环境与温控</h2>
       </header>
 
       <div class="environment__rooms">
@@ -527,51 +385,54 @@ onUnmounted(() => {
               <div><dt>季节</dt><dd>{{ seasonLabel(reading.season) }}</dd></div>
             </dl>
             <p class="env-card__meta">
-              {{ formatTime(reading.observedAt) }} · 来源 {{ reading.source ?? '—' }}
+              {{ formatTime(reading.observedAt) }}{{ reading.source === 'simulation' ? ' · 模拟读数' : '' }}
             </p>
           </template>
-          <p v-else class="env-card__empty">尚无环境读数，自动温控动作会跳过并说明原因。</p>
+          <p v-else class="env-card__empty">暂无环境读数</p>
         </article>
       </div>
 
-      <form class="inject" @submit.prevent="submitEnvironment">
-        <h3>注入演示读数</h3>
-        <div class="inject__fields">
-          <label>
-            房间
-            <select v-model="injection.roomId" required>
-              <option disabled value="">选择房间</option>
-              <option v-for="room in roomOptions" :key="room.roomId" :value="room.roomId">
-                {{ room.roomName }}
-              </option>
-            </select>
-          </label>
-          <label>
-            室内温度 °C
-            <input v-model="injection.indoor" type="number" step="0.1" min="-20" max="60" required>
-          </label>
-          <label>
-            室外温度 °C
-            <input v-model="injection.outdoor" type="number" step="0.1" min="-40" max="60" required>
-          </label>
-          <label>
-            湿度 %
-            <input v-model="injection.humidity" type="number" step="1" min="0" max="100" required>
-          </label>
-          <label>
-            季节
-            <select v-model="injection.season">
-              <option value="">按服务器月份</option>
-              <option value="summer">夏季</option>
-              <option value="winter">冬季</option>
-              <option value="transition">过渡季</option>
-            </select>
-          </label>
-        </div>
-        <button type="submit" :disabled="injecting">
-          {{ injecting ? '注入中…' : '注入并检查温控' }}
-        </button>
-      </form>
+      <details class="inject">
+        <summary>模拟环境</summary>
+        <form v-if="roomOptions.length > 0" @submit.prevent="submitEnvironment">
+          <div class="inject__fields">
+            <label>
+              房间
+              <select v-model="injection.roomId" required>
+                <option disabled value="">选择房间</option>
+                <option v-for="room in roomOptions" :key="room.roomId" :value="room.roomId">
+                  {{ room.roomName }}
+                </option>
+              </select>
+            </label>
+            <label>
+              室内温度 °C
+              <input v-model="injection.indoor" type="number" step="0.1" min="-20" max="60" required>
+            </label>
+            <label>
+              室外温度 °C
+              <input v-model="injection.outdoor" type="number" step="0.1" min="-40" max="60" required>
+            </label>
+            <label>
+              湿度 %
+              <input v-model="injection.humidity" type="number" step="1" min="0" max="100" required>
+            </label>
+            <label>
+              季节
+              <select v-model="injection.season">
+                <option value="">按当前月份</option>
+                <option value="summer">夏季</option>
+                <option value="winter">冬季</option>
+                <option value="transition">过渡季</option>
+              </select>
+            </label>
+          </div>
+          <button type="submit" :disabled="injecting">
+            {{ injecting ? '处理中…' : '更新模拟读数' }}
+          </button>
+        </form>
+        <p v-else class="environment__empty">创建房间后可添加环境读数。</p>
+      </details>
 
       <div v-if="sessions.length > 0" class="sessions">
         <h3>活动温控会话</h3>
@@ -592,7 +453,7 @@ onUnmounted(() => {
         </article>
       </div>
       <p v-else class="environment__empty">
-        当前没有活动的自动温控会话。注入有效环境读数后执行回家场景即可启动会话。
+        当前没有运行中的自动温控。
       </p>
     </section>
   </section>

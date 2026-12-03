@@ -1,4 +1,4 @@
-export type SceneKind = 'home' | 'away' | 'sleep'
+export type SceneKind = 'home' | 'away' | 'sleep' | 'custom'
 export type SceneActionType = 'device_command' | 'dynamic_temperature' | 'stop_temperature'
 export type SceneRunStatus =
   | 'pending'
@@ -57,9 +57,14 @@ export interface SceneActionInput {
 }
 
 export interface SaveScenePayload {
+  name?: string
   enabled: boolean
   conditions: SceneConditions
   actions: SceneActionInput[]
+}
+
+export interface CreateScenePayload extends SaveScenePayload {
+  name: string
 }
 
 export interface SceneRunStep {

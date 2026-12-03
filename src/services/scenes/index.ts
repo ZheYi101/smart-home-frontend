@@ -1,5 +1,6 @@
 import { getJson, sendJson } from '@/services/http/client'
 import type {
+  CreateScenePayload,
   EnvironmentList,
   EnvironmentReading,
   InjectEnvironmentPayload,
@@ -16,6 +17,10 @@ import type {
 export async function fetchScenes(): Promise<Scene[]> {
   const result = await getJson<SceneList>('/api/scenes')
   return result.items
+}
+
+export function createScene(payload: CreateScenePayload): Promise<Scene> {
+  return sendJson<Scene>('POST', '/api/scenes', payload)
 }
 
 export function saveScene(sceneId: string, payload: SaveScenePayload): Promise<Scene> {

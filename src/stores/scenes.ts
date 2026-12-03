@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { useDeviceStore } from '@/stores/devices'
 import {
+  createScene,
   fetchEnvironment,
   fetchSceneRun,
   fetchSceneRuns,
@@ -13,6 +14,7 @@ import {
 } from '@/services/scenes'
 import type { DeviceEvent } from '@/types/device'
 import type {
+  CreateScenePayload,
   EnvironmentReading,
   InjectEnvironmentPayload,
   SaveScenePayload,
@@ -23,6 +25,11 @@ import type {
 } from '@/types/scene'
 
 const TERMINAL = new Set(['succeeded', 'partial', 'failed', 'skipped'])
+
+interface SnapshotLoad {
+  environmentUpdates: Map<string, EnvironmentReading>
+  sessionUpdates: Map<string, TemperatureSessionEvent>
+}
 
 function newRequestId(): string {
   return typeof crypto.randomUUID === 'function'
@@ -45,6 +52,8 @@ export const useSceneStore = defineStore('scenes', () => {
   const error = ref('')
 
   let unsubscribe: (() => void) | undefined
+  let snapshotLoad: SnapshotLoad | undefined
+  let scenesVersion = 0
 
   function ensureSubscribed(): void {
     if (unsubscribe) return
@@ -53,8 +62,13 @@ export const useSceneStore = defineStore('scenes', () => {
 
   function handleEvent(event: DeviceEvent): void {
     if (event.type === 'scene.run') applyRun(event.data)
-    else if (event.type === 'env.updated') applyEnvironment(event.data)
-    else if (event.type === 'temperature.session') applySession(event.data)
+    else if (event.type === 'env.updated') {
+      snapshotLoad?.environmentUpdates.set(event.data.roomId, event.data)
+      applyEnvironment(event.data)
+    } else if (event.type === 'temperature.session') {
+      snapshotLoad?.sessionUpdates.set(event.data.id, event.data)
+      applySession(event.data)
+    }
   }
 
   function applyRun(run: SceneRun): void {
@@ -65,6 +79,8 @@ export const useSceneStore = defineStore('scenes', () => {
 
   function applyEnvironment(reading: EnvironmentReading): void {
     const index = environment.value.findIndex(item => item.roomId === reading.roomId)
+    const current = environment.value[index]
+    if (current?.observedAt && (!reading.observedAt || current.observedAt > reading.observedAt)) return
     if (index === -1) environment.value = [...environment.value, reading]
     else {
       const next = [...environment.value]
@@ -90,6 +106,9 @@ export const useSceneStore = defineStore('scenes', () => {
 
   async function load(): Promise<void> {
     ensureSubscribed()
+    const version = scenesVersion
+    const snapshot: SnapshotLoad = { environmentUpdates: new Map(), sessionUpdates: new Map() }
+    snapshotLoad = snapshot
     loading.value = true
     try {
       const [sceneList, readings, activeSessions] = await Promise.all([
@@ -97,21 +116,30 @@ export const useSceneStore = defineStore('scenes', () => {
         fetchEnvironment(),
         fetchTemperatureSessions(),
       ])
-      scenes.value = sceneList
+      if (snapshotLoad !== snapshot) return
+      if (version === scenesVersion) scenes.value = sceneList
       environment.value = readings
       sessions.value = activeSessions
+      for (const reading of snapshot.environmentUpdates.values()) applyEnvironment(reading)
+      for (const event of snapshot.sessionUpdates.values()) applySession(event)
       const latest = await Promise.all(
         sceneList.map(scene => fetchSceneRuns(scene.id, 1).catch(() => [])),
       )
+      if (snapshotLoad !== snapshot) return
       for (const list of latest) {
         for (const run of list) applyRun(run)
       }
       loaded.value = true
       error.value = ''
     } catch (cause) {
-      error.value = cause instanceof Error ? cause.message : '场景数据加载失败'
+      if (snapshotLoad === snapshot) {
+        error.value = cause instanceof Error ? cause.message : '场景数据加载失败'
+      }
     } finally {
-      loading.value = false
+      if (snapshotLoad === snapshot) {
+        snapshotLoad = undefined
+        loading.value = false
+      }
     }
   }
 
@@ -133,8 +161,16 @@ export const useSceneStore = defineStore('scenes', () => {
 
   async function save(sceneId: string, payload: SaveScenePayload): Promise<Scene> {
     const updated = await saveScene(sceneId, payload)
+    scenesVersion += 1
     scenes.value = scenes.value.map(scene => (scene.id === updated.id ? updated : scene))
     return updated
+  }
+
+  async function create(payload: CreateScenePayload): Promise<Scene> {
+    const created = await createScene(payload)
+    scenesVersion += 1
+    scenes.value = [...scenes.value, created]
+    return created
   }
 
   async function execute(
@@ -165,6 +201,8 @@ export const useSceneStore = defineStore('scenes', () => {
       }
       await delay(500)
     }
+    const current = runs.value[runId]
+    if (current) return current
     throw new Error('等待场景执行结果超时')
   }
 
@@ -206,6 +244,7 @@ export const useSceneStore = defineStore('scenes', () => {
     loaded,
     error,
     load,
+    create,
     save,
     execute,
     inject,
