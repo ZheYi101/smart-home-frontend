@@ -30,6 +30,7 @@ export const useDeviceStore = defineStore('devices', () => {
   let socket: WebSocket | null = null
   let reconnectTimer: number | undefined
   let manualClose = false
+  const listeners = new Set<(event: DeviceEvent) => void>()
 
   const deviceList = computed(() =>
     Object.values(devices.value).sort((left, right) => left.name.localeCompare(right.name)))
@@ -52,6 +53,12 @@ export const useDeviceStore = defineStore('devices', () => {
   function handleEvent(event: DeviceEvent): void {
     if (event.type === 'device.state') applyState(event.data)
     else if (event.type === 'device.command') applyCommand(event.data)
+    for (const listener of listeners) listener(event)
+  }
+
+  function subscribe(listener: (event: DeviceEvent) => void): () => void {
+    listeners.add(listener)
+    return () => listeners.delete(listener)
   }
 
   async function load(): Promise<void> {
@@ -189,5 +196,6 @@ export const useDeviceStore = defineStore('devices', () => {
     sendCommand,
     waitForCommand,
     setOnline,
+    subscribe,
   }
 })
