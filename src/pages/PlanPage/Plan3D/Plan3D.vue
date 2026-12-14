@@ -7,15 +7,23 @@ import { PointerEventTypes } from '@babylonjs/core/Events/pointerEvents'
 import { HemisphericLight } from '@babylonjs/core/Lights/hemisphericLight'
 import { StandardMaterial } from '@babylonjs/core/Materials/standardMaterial'
 import { Color3, Color4 } from '@babylonjs/core/Maths/math.color'
-import { Vector3 } from '@babylonjs/core/Maths/math.vector'
+import { Matrix, Vector3 } from '@babylonjs/core/Maths/math.vector'
 import { CreateBox } from '@babylonjs/core/Meshes/Builders/boxBuilder'
 import type { Mesh } from '@babylonjs/core/Meshes/mesh'
 import { Scene } from '@babylonjs/core/scene'
+import '@babylonjs/core/Culling/ray'
+import AppButton from '@/components/ui/AppButton/AppButton.vue'
+import { deviceSummary } from '@/utils/deviceDisplay'
 import { useDeviceStore } from '@/stores/devices'
 import { useLayoutStore } from '@/stores/layout'
+// 先注册 WebGL 着色器，避免首帧并发创建材质时误向 SPA 地址请求 .fx 文件。
+import '@babylonjs/core/Shaders/default.vertex'
+import '@babylonjs/core/Shaders/default.fragment'
+import '@babylonjs/core/Shaders/outline.vertex'
+import '@babylonjs/core/Shaders/outline.fragment'
 import '@babylonjs/core/Rendering/outlineRenderer'
 import { surface, wallPanels } from '@/utils/sceneGeometry'
-import type { Item, Room, Selection } from '@/types/layout'
+import type { Item, Room, Selection, LayoutElement } from '@/types/layout'
 import { pointOnWall, wallAngleDeg, itemCenter } from '@/utils/geometry'
 
 const colors = {
@@ -32,12 +40,47 @@ const { devices } = storeToRefs(deviceStore)
 
 const canvas = ref<HTMLCanvasElement | null>(null)
 const unavailable = ref(false)
+const annotations = ref(false)
+const overhead = ref(false)
+const tags = ref<Array<{ element: LayoutElement; x: number; y: number; color: string; state: string }>>([])
+let camera: ArcRotateCamera | undefined
+let reproject = true
 let engine: Engine | undefined
 let scene: Scene | undefined
 let rebuildTimer: number | undefined
 let resizeObserver: ResizeObserver | undefined
 const meshes = new Map<string, Mesh>()
 const materials = new Map<string, StandardMaterial>()
+
+function setView(top: boolean) {
+  if (!camera) return
+  const { minX, maxX, minY, maxY } = bounds()
+  camera.setTarget(new Vector3((minX + maxX) / 200, 0.6, (minY + maxY) / 200))
+  const radius = Math.max(maxX - minX, maxY - minY) / 100 * (top ? 1.4 : 1.7)
+  camera.lowerRadiusLimit = Math.min(2, radius * 0.4)
+  camera.upperRadiusLimit = radius * 3
+  camera.radius = radius
+  camera.alpha = top ? -Math.PI / 2 : Math.PI / 4
+  camera.beta = top ? 0.01 : Math.PI / 3.2
+  overhead.value = top
+  reproject = true
+}
+
+function projectTags() {
+  if (!scene || !camera || !reproject || !annotations.value || !canvas.value) return
+  reproject = false
+  const viewport = camera.viewport.toGlobal(canvas.value.clientWidth, canvas.value.clientHeight)
+  const next: typeof tags.value = []
+  for (const element of [...items.value, ...doorways.value, ...windows.value]) {
+    const mesh = meshes.get(element.elementKind + ':' + element.id)
+    if (!mesh?.isEnabled() || !element.deviceId) continue
+    const point = Vector3.Project(mesh.position, Matrix.IdentityReadOnly, scene.getTransformMatrix(), viewport)
+    if (point.z < 0 || point.z > 1 || point.x < 0 || point.y < 0 || point.x > viewport.width || point.y > viewport.height) continue
+    const color = (mesh.material as StandardMaterial).diffuseColor.toHexString()
+    next.push({ element, x: point.x, y: point.y, color, state: deviceSummary(devices.value[element.deviceId]) })
+  }
+  tags.value = next
+}
 
 function bounds() {
   const points = boundary.value.length >= 3
@@ -52,6 +95,7 @@ function materialFor(key: string, color: string): StandardMaterial {
   const current = materials.get(key)
   if (current) return current
   const material = new StandardMaterial(key, scene)
+  material.onError = () => { unavailable.value = true }
   material.diffuseColor = Color3.FromHexString(color)
   materials.set(key, material)
   return material
@@ -119,7 +163,7 @@ function syncScene(): void {
       const mesh = box(id, opening.widthCm, opening.heightCm, wall.thicknessCm * 0.7)
       mesh.position.set(center.xCm / 100, (opening.bottomCm + opening.heightCm / 2) / 100, center.yCm / 100)
       mesh.rotation.y = angle
-      mesh.metadata = { kind: opening.elementKind, id: opening.id }
+      mesh.metadata = { kind: opening.elementKind, id: opening.id, wallId: wall.id }
     }
   }
 
@@ -155,6 +199,7 @@ function syncScene(): void {
 }
 
 function applyDeviceStates(): void {
+  reproject = true
   const used = new Set<string>()
   for (const element of [...items.value, ...doorways.value, ...windows.value]) {
     const mesh = meshes.get(element.elementKind + ':' + element.id)
@@ -195,6 +240,8 @@ function scheduleRebuild(): void {
 
 watch([rooms, walls, doorways, windows, items, boundary], scheduleRebuild, { deep: true })
 watch(selection, applySelection)
+watch(annotations, () => { reproject = true })
+watch(() => store.floor?.id, () => setView(overhead.value))
 watch(devices, applyDeviceStates, { deep: true })
 
 onMounted(() => {
@@ -210,10 +257,11 @@ onMounted(() => {
     const { minX, minY, maxX, maxY } = bounds()
     const center = new Vector3((minX + maxX) / 200, 0.6, (minY + maxY) / 200)
     const radius = Math.max((maxX - minX) / 100, (maxY - minY) / 100) * 1.7
-    const camera = new ArcRotateCamera('orbit', Math.PI / 4, Math.PI / 3.2, radius, center, current)
+    camera = new ArcRotateCamera('orbit', Math.PI / 4, Math.PI / 3.2, radius, center, current)
     camera.attachControl(element, true)
-    camera.lowerRadiusLimit = Math.max(radius * 0.4, 2)
-    camera.upperRadiusLimit = radius * 3
+    setView(false)
+    camera.onViewMatrixChangedObservable.add(() => { reproject = true })
+    current.onAfterRenderObservable.add(projectTags)
     new HemisphericLight('daylight', new Vector3(0, 1, 0), current).intensity = 0.95
 
     syncScene()
@@ -221,12 +269,22 @@ onMounted(() => {
     current.onPointerObservable.add(pointerInfo => {
       if (pointerInfo.type !== PointerEventTypes.POINTERPICK) return
       const pick = current.pick(current.pointerX, current.pointerY)
-      const target = pick?.pickedMesh?.metadata as Selection | undefined
+      let target = pick?.pickedMesh?.metadata as Selection | undefined
+      if (target?.kind === 'wall') {
+        // 俯视时射线先穿过门楣或窗上墙体，只补查本段墙上的开口。
+        const wallId = target.id
+        const opening = current.pick(current.pointerX, current.pointerY,
+          mesh => mesh.isEnabled() && mesh.metadata?.wallId === wallId)
+        target = opening?.pickedMesh?.metadata ?? target
+      }
       if (target) store.select(target.kind, target.id)
       else store.clearSelection()
     })
 
-    resizeObserver = new ResizeObserver(() => renderer.resize())
+    resizeObserver = new ResizeObserver(() => {
+      renderer.resize()
+      reproject = true
+    })
     resizeObserver.observe(element)
     renderer.runRenderLoop(() => current.render())
   } catch {
@@ -251,7 +309,24 @@ onUnmounted(() => {
     <div v-if="unavailable" class="plan-3d__fallback">
       <p>三维视图无法启动，已保留二维编辑能力。</p>
     </div>
-    <p v-else class="plan-3d__label">拖动旋转视角 · 滚轮缩放 · 点选物品</p>
+    <template v-else>
+      <div class="plan-3d__tools">
+        <AppButton size="sm" @click="setView(!overhead)">{{ overhead ? '立体视角' : '俯视' }}</AppButton>
+        <AppButton size="sm" :aria-pressed="annotations" @click="annotations = !annotations">
+          {{ annotations ? '隐藏标注' : '设备标注' }}
+        </AppButton>
+      </div>
+      <template v-if="annotations">
+        <button v-for="tag in tags" :key="tag.element.id" type="button" class="plan-3d__tag"
+          :class="{ 'plan-3d__tag--selected': selection?.id === tag.element.id }"
+          :style="{ left: tag.x + 'px', top: tag.y + 'px' }"
+          @click="store.select(tag.element.elementKind, tag.element.id)">
+          <i :style="{ backgroundColor: tag.color }" aria-hidden="true"></i>
+          {{ tag.element.name }} · {{ tag.state }}
+        </button>
+      </template>
+      <p class="plan-3d__label">拖动旋转视角 · 滚轮缩放 · 点选物品与门窗</p>
+    </template>
   </div>
 </template>
 

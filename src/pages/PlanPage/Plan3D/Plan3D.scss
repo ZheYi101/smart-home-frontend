@@ -13,6 +13,38 @@
     outline: none;
   }
 
+  &__tools {
+    display: flex;
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    gap: 5px;
+    z-index: 2;
+  }
+
+  &__tag {
+    position: absolute;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-width: 170px;
+    transform: translate(-50%, -50%);
+    padding: 5px 8px;
+    border: 1px solid var(--line-strong);
+    border-radius: 9px;
+    background: rgb(255 255 255 / 96%);
+    box-shadow: var(--shadow-card);
+    color: var(--ink);
+    font: inherit;
+    font-size: 11px;
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    i { display: block; flex: none; width: 10px; height: 10px; border: 1px solid #0002; border-radius: 50%; }
+    &:hover, &--selected { z-index: 1; border-color: var(--accent); }
+    &:hover { max-width: none; }
+  }
+
   &__label {
     position: absolute;
     left: 12px;

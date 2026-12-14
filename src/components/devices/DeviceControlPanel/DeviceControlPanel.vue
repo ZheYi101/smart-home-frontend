@@ -115,6 +115,7 @@ function formatTime(value: string): string {
       <span v-if="busy" class="control__pending" role="status">待确认…</span>
     </header>
 
+    <p class="hint">版本 {{ device.version }} · {{ formatTime(device.updatedAt) }}</p>
     <p v-if="!capabilities.length" class="hint">该设备类型没有可控制的能力。</p>
 
     <div v-else class="control__rows">
@@ -136,6 +137,7 @@ function formatTime(value: string): string {
           <select
             v-else-if="capability.valueType === 'enum'"
             class="select control__input"
+            :aria-label="capabilityLabel(capability.key)"
             :value="String(device.values[capability.key] ?? '')"
             :disabled="!device.online || busy"
             @change="onSelect(capability, $event)"
@@ -145,6 +147,7 @@ function formatTime(value: string): string {
           <input
             v-else
             class="input control__input"
+            :aria-label="capabilityLabel(capability.key)"
             type="number" step="any"
             :min="capability.minimum ?? undefined"
             :max="capability.maximum ?? undefined"

@@ -47,7 +47,7 @@ export function nearestWall(
     const projection = projectOnWall(wall, point)
     if (projection.distanceCm > toleranceCm) continue
     if (!best || projection.distanceCm < best.distanceCm) {
-      best = { wall, offsetCm: projection.offsetCm, distanceCm: projection.distanceCm }
+      best = { wall, offsetCm: roundCm(projection.offsetCm), distanceCm: projection.distanceCm }
     }
   }
   return best ? { wall: best.wall, offsetCm: best.offsetCm } : null
