@@ -2,6 +2,7 @@
 import { computed, reactive, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import AppButton from '@/components/ui/AppButton/AppButton.vue'
+import { useSessionStore } from '@/stores/session'
 import { useLayoutStore } from '@/stores/layout'
 import { useSceneStore } from '@/stores/scenes'
 import type { Season } from '@/types/scene'
@@ -9,7 +10,10 @@ import type { Season } from '@/types/scene'
 const sceneStore = useSceneStore()
 const layoutStore = useLayoutStore()
 const { environment } = storeToRefs(sceneStore)
-const { rooms } = storeToRefs(layoutStore)
+const session = useSessionStore()
+const rooms = computed(() => layoutStore.floors.flatMap(floor => floor.rooms.map(room => ({
+  id: room.id, name: layoutStore.floors.length > 1 ? floor.name + ' · ' + room.name : room.name,
+}))))
 
 const form = reactive({
   roomId: '',
@@ -43,7 +47,8 @@ async function submit(): Promise<void> {
   const indoor = Number(form.indoorTemperature)
   const outdoor = Number(form.outdoorTemperature)
   const humidity = Number(form.humidityPercent)
-  if (![indoor, outdoor, humidity].every(value => Number.isFinite(value))) {
+  if ([form.indoorTemperature, form.outdoorTemperature, form.humidityPercent].some(value => value === '')
+    || ![indoor, outdoor, humidity].every(value => Number.isFinite(value)) || humidity < 0 || humidity > 100) {
     notice.value = '温湿度需要填写数字。'
     return
   }
@@ -91,9 +96,9 @@ function fillFromRoom(): void {
         </p>
       </li>
     </ul>
-    <p v-else class="hint">还没有环境读数，可在下方注入一条模拟数据。</p>
+    <p v-else class="hint">还没有环境读数。</p>
 
-    <div class="environment__form">
+    <div v-if="session.admin" class="environment__form">
       <label class="field">
         房间
         <select v-model="form.roomId" class="select" @change="fillFromRoom">

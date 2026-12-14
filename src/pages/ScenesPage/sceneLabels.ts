@@ -14,6 +14,8 @@ const capabilityLabels: Record<string, string> = {
   mode: '工作模式',
   fanSpeed: '风速',
   opening: '开合度',
+  open: '开合',
+  locked: '门窗锁',
 }
 
 export const modeLabels: Record<string, string> = {
@@ -37,6 +39,7 @@ export function capabilityLabel(key: string): string {
 
 export function valueLabel(key: string | null | undefined, value: unknown): string {
   if (value == null) return '—'
+  if (key === 'locked') return value ? '上锁' : '解锁'
   if (typeof value === 'boolean') return value ? '开启' : '关闭'
   if (key === 'brightness' || key === 'opening') return `${value}%`
   if (key === 'colorTemperature') return `${value} K`
@@ -47,7 +50,10 @@ export function valueLabel(key: string | null | undefined, value: unknown): stri
 }
 
 export function actionSummary(action: SceneAction): string {
-  if (action.actionType === 'dynamic_temperature') return sceneActionLabels.dynamic_temperature
+  if (action.actionType === 'dynamic_temperature') {
+    const strategy = action.parameters.strategy as Record<string, number> | undefined
+    return '夏 ' + (strategy?.coolTargetC ?? 26) + '°C · 冬 ' + (strategy?.heatTargetC ?? 20) + '°C'
+  }
   if (action.actionType === 'stop_temperature') {
     return action.parameters.powerOff === false ? '结束自动温控' : '结束温控并关机'
   }

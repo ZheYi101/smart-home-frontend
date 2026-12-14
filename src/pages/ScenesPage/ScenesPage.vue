@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { storeToRefs } from 'pinia'
+import AppDialog from '@/components/ui/AppDialog/AppDialog.vue'
+import { useSessionStore } from '@/stores/session'
 import AppButton from '@/components/ui/AppButton/AppButton.vue'
 import { useCatalogStore } from '@/stores/catalog'
 import { useLayoutStore } from '@/stores/layout'
@@ -11,17 +13,21 @@ import RunTimeline from './RunTimeline/RunTimeline.vue'
 import SceneEditor from './SceneEditor/SceneEditor.vue'
 import { actionSummary, modeLabels, sceneActionLabels } from './sceneLabels'
 
+const session = useSessionStore()
 const sceneStore = useSceneStore()
 const layoutStore = useLayoutStore()
 const catalogStore = useCatalogStore()
 const { scenes, running, loading, error, sessions } = storeToRefs(sceneStore)
-const { rooms } = storeToRefs(layoutStore)
+const rooms = computed(() => layoutStore.floors.flatMap(floor => floor.rooms))
 
 const editing = ref<Scene | null>(null)
 const editorOpen = ref(false)
 const notice = ref('')
 const selectedSceneId = ref<string | null>(null)
-const selectedRun = ref<SceneRun | null>(null)
+const awaitingConfirmation = ref<Scene | null>(null)
+const selectedRun = computed(() => selectedSceneId.value
+  ? sceneStore.latestRunFor(selectedSceneId.value)
+  : Object.values(sceneStore.runs).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] ?? null)
 
 const kindLabels: Record<SceneKind, string> = {
   home: '回家',
@@ -86,13 +92,35 @@ async function toggleEnabled(scene: Scene, event: Event): Promise<void> {
   }
 }
 
-async function execute(scene: Scene): Promise<void> {
+function requestRun(scene: Scene) {
+  if (scene.conditions.requireConfirmedEmpty) {
+    awaitingConfirmation.value = scene
+  } else {
+    void execute(scene, {})
+  }
+}
+
+function confirmEmpty() {
+  const choice = awaitingConfirmation.value
+  awaitingConfirmation.value = null
+  const current = scenes.value.find(entry => entry.id === choice?.id)
+  if (!choice || !current || current.updatedAt !== choice.updatedAt || !current.enabled) {
+    notice.value = '场景已更新，请核对最新动作后重新执行。'
+    return
+  }
+  void execute(current, { confirmedEmpty: true })
+}
+
+function inProgress(scene: Scene) {
+  const status = lastRun(scene)?.status
+  return running.value[scene.id] || status === 'pending' || status === 'running'
+}
+
+async function execute(scene: Scene, context: Record<string, unknown>) {
   notice.value = ''
   selectedSceneId.value = scene.id
   try {
-    const run = await sceneStore.execute(scene.id)
-    selectedRun.value = run
-    notice.value = `${scene.name}：${runStatusLabels[run.status] ?? run.status}`
+    await sceneStore.execute(scene.id, context)
   } catch (cause) {
     notice.value = cause instanceof Error ? cause.message : '执行失败'
   }
@@ -116,7 +144,6 @@ function onSaved(scene: Scene): void {
 
 function showRun(scene: Scene): void {
   selectedSceneId.value = scene.id
-  selectedRun.value = lastRun(scene)
 }
 
 function sessionMode(session: { mode: 'cool' | 'heat' }): string {
@@ -141,7 +168,7 @@ onMounted(() => {
     <header class="scenes__bar">
       <span class="hint">预设场景由服务端按当前设备生成动作，可在此调整并启用。</span>
       <AppButton size="sm" variant="secondary" @click="sceneStore.load()">刷新</AppButton>
-      <AppButton size="sm" variant="primary" @click="openCreate">新增场景</AppButton>
+      <AppButton v-if="session.admin" size="sm" variant="primary" @click="openCreate">新增场景</AppButton>
     </header>
 
     <p v-if="error" class="notice notice--error" role="alert">{{ error }}</p>
@@ -152,7 +179,7 @@ onMounted(() => {
       <section class="scenes__cards" aria-label="场景列表">
         <p v-if="!scenes.length && !loading" class="empty">
           还没有场景。
-          <AppButton size="sm" variant="secondary" @click="openCreate">新增场景</AppButton>
+          <AppButton v-if="session.admin" size="sm" variant="secondary" @click="openCreate">新增场景</AppButton>
         </p>
         <article
           v-for="scene in orderedScenes"
@@ -166,7 +193,7 @@ onMounted(() => {
               <p class="hint">{{ kindLabels[scene.kind] }} · {{ scene.actions.length }} 个动作</p>
             </div>
             <label class="scenes__switch" :title="scene.enabled ? '已启用' : '已停用'">
-              <input type="checkbox" :checked="scene.enabled" @click.stop @change="toggleEnabled(scene, $event)" />
+              <input v-if="session.admin" type="checkbox" :checked="scene.enabled" @click.stop @change="toggleEnabled(scene, $event)" />
               <span>{{ scene.enabled ? '启用' : '停用' }}</span>
             </label>
           </header>
@@ -189,17 +216,17 @@ onMounted(() => {
 
           <footer class="scenes__card-foot">
             <span v-if="lastRun(scene)" :class="runPill(lastRun(scene))">
-              上次：{{ runLabel(lastRun(scene)) }}
+              {{ runLabel(lastRun(scene)) }}
             </span>
             <span v-else class="hint">尚未运行</span>
             <div class="scenes__card-actions">
-              <AppButton size="sm" variant="ghost" @click.stop="openEdit(scene)">编辑</AppButton>
+              <AppButton v-if="session.admin" size="sm" variant="ghost" @click.stop="openEdit(scene)">编辑</AppButton>
               <AppButton
                 size="sm"
                 variant="primary"
-                :disabled="!scene.enabled || running[scene.id]"
-                :loading="running[scene.id]"
-                @click.stop="execute(scene)"
+                :disabled="!scene.enabled || inProgress(scene)"
+                :loading="inProgress(scene)"
+                @click.stop="requestRun(scene)"
               >
                 执行
               </AppButton>
@@ -241,12 +268,21 @@ onMounted(() => {
                 <strong>{{ session.deviceName }}</strong>
                 <span class="pill">{{ sessionMode(session) }} {{ session.targetC }}°C</span>
                 <span class="hint">{{ session.roomName }} · 开始于 {{ formatTime(session.startedAt) }}</span>
+                <span v-if="session.lastDecision?.reason" class="hint">{{ session.lastDecision.reason }}</span>
               </li>
             </ul>
           </div>
         </section>
       </aside>
     </div>
+
+    <AppDialog v-if="awaitingConfirmation" title="确认家中无人" size="compact" @close="awaitingConfirmation = null">
+      <p>“{{ awaitingConfirmation.name }}”将执行 {{ awaitingConfirmation.actions.length }} 个动作。请确认所有房间都已无人。</p>
+      <template #footer>
+        <AppButton @click="awaitingConfirmation = null">取消</AppButton>
+        <AppButton variant="primary" @click="confirmEmpty">确认无人并执行</AppButton>
+      </template>
+    </AppDialog>
 
     <SceneEditor
       v-if="editorOpen"

@@ -37,10 +37,26 @@ function stepStatusClass(status: string): string {
 }
 
 function detailText(details: Record<string, unknown>): string {
-  const entries = Object.entries(details ?? {})
-    .filter(([, value]) => value !== null && value !== undefined && value !== '')
-  if (!entries.length) return ''
-  return entries.map(([key, value]) => `${key}: ${typeof value === 'object' ? JSON.stringify(value) : String(value)}`).join(' · ')
+  const calculation = details?.calculation as Record<string, unknown> | undefined
+  const decision = details?.decision as Record<string, unknown> | undefined
+  const lines: string[] = []
+  if (calculation) {
+    const strategy = calculation.strategy as Record<string, unknown> | undefined
+    const values = [
+      ['indoorTemperature', '室内', '°C'], ['outdoorTemperature', '室外', '°C'],
+      ['humidityPercent', '湿度', '%'], ['targetC', '目标', '°C'],
+    ]
+    for (const [key, label, unit] of values) {
+      if (calculation[key] != null) lines.push(label + ' ' + calculation[key] + unit)
+    }
+    if (strategy?.freshnessMinutes) lines.push('有效期 ' + strategy.freshnessMinutes + ' 分钟')
+    if (Array.isArray(calculation.reasons)) lines.push(...calculation.reasons)
+  }
+  if (decision?.reason) lines.push(String(decision.reason))
+  if (details?.reason) lines.push(String(details.reason))
+  if (details?.poweredOff) lines.push('已关机')
+  if (details?.commandStatus) lines.push('设备命令' + (statusLabels[String(details.commandStatus)] ?? '状态待确认'))
+  return lines.join(' · ')
 }
 </script>
 
@@ -56,6 +72,10 @@ function detailText(details: Record<string, unknown>): string {
         <span :class="statusClass">{{ statusLabels[run.status] ?? run.status }}</span>
       </header>
 
+      <p class="hint" role="status">
+        已结束 {{ run.steps.filter(step => !['pending', 'running'].includes(step.status)).length }} / {{ run.steps.length }} 步
+        <template v-if="run.context.confirmedEmpty === true"> · 已确认无人</template>
+      </p>
       <p v-if="run.reason" class="notice notice--warn">{{ run.reason }}</p>
 
       <ol class="timeline__steps">
