@@ -6,14 +6,15 @@ import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData'
 /** 统一中心与单位包围盒。各零件合并成一个可点选网格，同款设备只共享几何。 */
 export function modelData(key: string): VertexData {
   const parts: VertexData[] = []
-  function add(data: VertexData, shade: number, x: number, y: number, z: number) {
+  function add(data: VertexData, shade: number | [number, number, number], x: number, y: number, z: number) {
     data.transform(Matrix.Translation(x, y, z))
     const colors: number[] = []
-    for (let i = 0; i < (data.positions?.length ?? 0); i += 3) colors.push(shade, shade, shade, 1)
+    const rgb = typeof shade === 'number' ? [shade, shade, shade] : shade
+    for (let i = 0; i < (data.positions?.length ?? 0); i += 3) colors.push(...rgb, 1)
     data.colors = colors
     parts.push(data)
   }
-  function block(w: number, h: number, d: number, x = 0, y = 0, z = 0, shade = 1) {
+  function block(w: number, h: number, d: number, x = 0, y = 0, z = 0, shade: number | [number, number, number] = 1) {
     add(CreateBoxVertexData({ width: w, height: h, depth: d }), shade, x, y, z)
   }
   function cylinder(base: number, top: number, height: number, y: number, shade = 1) {
@@ -33,6 +34,8 @@ export function modelData(key: string): VertexData {
       for (const side of [-1, 1]) {
         block(.12, .39, .82, side * .44, .065, .09, .87)
         block(.37, .175, .79, side * .19, -.045, .09)
+        block(.353, .49, .18, side * .186, .286, -.245, 1.08)
+        block(.15, .31, .159, side * .29, .195, -.078, side === 1 ? [1.2, .8, .6] : [1.1, 1.05, .87])
         for (const end of [-1, 1]) block(.08, .08, .12, side * .435, -.46, end * .4, .46)
       }
       break
@@ -40,11 +43,16 @@ export function modelData(key: string): VertexData {
       block(1, .34, 1, 0, -.33, 0, .57)
       block(1, .66, .055, 0, .17, -.4725, .72)
       block(.98, .29, .93, 0, -.015, .025)
-      block(.99, .1, .59, 0, .18, .2, .76)
+      block(.99, .1, .59, 0, .18, .2, [.59, .78, .82])
+      block(.996, .132, .16, 0, .196, -.015, [.75, .915, .96])
+      block(.992, .116, .11, 0, .192, .36, [.93, .69, .5])
       for (const side of [-1, 1]) block(.39, .15, .205, side * .218, .205, -.304, 1.2)
       break
     case 'builtin.dining-table':
       block(1, .12, 1, 0, .44, 0)
+      for (const edge of [-1, 1]) for (const side of [-1, 1]) {
+        block(.24, .016, .28, edge * .235, .498, side * .258, [1.2, 1.31, 1.44])
+      }
       for (const x of [-.43, .43]) for (const z of [-.4, .4]) block(.06, .88, .09, x, -.06, z, .67)
       break
     case 'builtin.air-conditioner':

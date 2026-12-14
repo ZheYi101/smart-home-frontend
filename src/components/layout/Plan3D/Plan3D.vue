@@ -1,0 +1,548 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { storeToRefs } from 'pinia'
+import { Camera } from '@babylonjs/core/Cameras/camera'
+import { ArcRotateCamera } from '@babylonjs/core/Cameras/arcRotateCamera'
+import { Engine } from '@babylonjs/core/Engines/engine'
+import { PointerEventTypes } from '@babylonjs/core/Events/pointerEvents'
+import { HemisphericLight } from '@babylonjs/core/Lights/hemisphericLight'
+import { StandardMaterial } from '@babylonjs/core/Materials/standardMaterial'
+import { Color3, Color4 } from '@babylonjs/core/Maths/math.color'
+import { Matrix, Vector3 } from '@babylonjs/core/Maths/math.vector'
+import { Mesh } from '@babylonjs/core/Meshes/mesh'
+import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData'
+import { modelData } from './models'
+import { slabGeometry, placeTags } from '@/utils/planProjection'
+import { useCatalogStore } from '@/stores/catalog'
+import { Scene } from '@babylonjs/core/scene'
+import '@babylonjs/core/Culling/ray'
+import AppButton from '@/components/ui/AppButton/AppButton.vue'
+import { deviceSummary } from '@/utils/deviceDisplay'
+import { useDeviceStore } from '@/stores/devices'
+import AppIcon from '@/components/ui/AppIcon/AppIcon.vue'
+import { levelsOf, sceneFrame, selectionFor } from '@/utils/panorama'
+import { floorFinish, floorTexture, softPatch } from './materials'
+// 先注册 WebGL 着色器，避免首帧并发创建材质时误向 SPA 地址请求 .fx 文件。
+import '@babylonjs/core/Shaders/default.vertex'
+import '@babylonjs/core/Shaders/default.fragment'
+import '@babylonjs/core/Shaders/outline.vertex'
+import '@babylonjs/core/Shaders/outline.fragment'
+import '@babylonjs/core/Rendering/outlineRenderer'
+import { surface, wallPanels } from '@/utils/sceneGeometry'
+import type { Item, Room, Selection, LayoutElement, Point, FloorView } from '@/types/layout'
+import { pointOnWall, wallAngleDeg, itemCenter } from '@/utils/geometry'
+
+const colors = {
+  canvas: '#F4F1EBFF',
+  floor: '#D7C6B4',
+  wall: '#E1D3C3',
+  selected: '#A74424',
+}
+
+const props = defineProps<{
+  floors: FloorView[]
+  selection?: Selection | null
+  panorama?: boolean
+  quiet?: boolean
+  preview?: boolean
+}>()
+const emit = defineEmits<{ pick: [target: Selection | null]; floor: [id: string]; unavailable: [] }>()
+const apart = ref(true)
+const levels = computed(() => levelsOf(props.floors, apart.value))
+const elements = computed(() => levels.value.flatMap(entry => entry.elements))
+const stacked = computed(() => levels.value.length > 1)
+const footprintKey = computed(() => JSON.stringify(levels.value.map(({ floor, lift }) =>
+  [floor.id, floor.boundary, lift, floor.heightCm])))
+const selection = computed(() => props.selection)
+const deviceStore = useDeviceStore()
+const catalog = useCatalogStore()
+const { devices } = storeToRefs(deviceStore)
+
+const canvas = ref<HTMLCanvasElement | null>(null)
+const unavailable = ref(false)
+const annotations = ref(!!props.panorama && !props.preview)
+const floorTags = ref<{ id: string; name: string; x: number; y: number }[]>([])
+const textures = new Map<boolean, ReturnType<typeof floorTexture>>()
+const showTags = computed(() => annotations.value && !props.quiet && !props.preview)
+const overhead = ref(false)
+type DeviceTag = { element: LayoutElement; x: number; y: number; color: string; label: string }
+const tags = ref<Array<DeviceTag & { anchorX: number; anchorY: number }>>([])
+const cutaway = ref(true)
+const models = new Map<string, VertexData>()
+const profiles = new Map<string, string>()
+let camera: ArcRotateCamera | undefined
+let reproject = true
+let engine: Engine | undefined
+let scene: Scene | undefined
+let rebuildTimer: number | undefined
+let resizeObserver: ResizeObserver | undefined
+const meshes = new Map<string, Mesh>()
+const materials = new Map<string, StandardMaterial>()
+
+function fitProjection() {
+  if (!camera || !canvas.value || !overhead.value) return
+  const half = camera.radius * 0.4
+  const aspect = canvas.value.clientWidth / Math.max(1, canvas.value.clientHeight)
+  camera.orthoTop = half
+  camera.orthoBottom = -half
+  camera.orthoLeft = -half * aspect
+  camera.orthoRight = half * aspect
+}
+
+function setView(top: boolean) {
+  if (!camera) return
+  const frame = sceneFrame(levels.value, canvas.value?.clientWidth || 1, canvas.value?.clientHeight || 1,
+    top, cutaway.value)
+  camera.setTarget(new Vector3(frame.x, frame.y, frame.z))
+  camera.lowerRadiusLimit = Math.min(2, frame.radius * .38)
+  camera.upperRadiusLimit = frame.radius * 3
+  camera.radius = frame.radius
+  camera.minZ = .04
+  camera.maxZ = Math.max(200, frame.radius * 5)
+  camera.wheelDeltaPercentage = .035
+  camera.panningSensibility = 0
+  camera.inertialAlphaOffset = camera.inertialBetaOffset = camera.inertialRadiusOffset = 0
+  camera.lowerAlphaLimit = camera.upperAlphaLimit = top ? Math.PI / 2 : null
+  camera.lowerBetaLimit = top ? .001 : .08
+  camera.upperBetaLimit = top ? .001 : Math.PI / 2.1
+  camera.alpha = frame.alpha
+  camera.beta = frame.beta
+  camera.mode = top ? Camera.ORTHOGRAPHIC_CAMERA : Camera.PERSPECTIVE_CAMERA
+  overhead.value = top
+  fitProjection()
+  reproject = true
+}
+
+function zoomBy(scale: number) {
+  if (!camera) return
+  camera.radius = Math.max(camera.lowerRadiusLimit ?? 1, Math.min(camera.upperRadiusLimit ?? Infinity, camera.radius * scale))
+  fitProjection()
+  reproject = true
+}
+
+function pickElement(target?: Selection | null) {
+  if (props.preview) return
+  if (!props.panorama) { emit('pick', target ?? null); return }
+  const element = elements.value.find(item => item.id === target?.id && item.elementKind === target.kind)
+  emit('pick', element ? selectionFor(element) : null)
+}
+
+function projectTags() {
+  if (!scene || !camera || !reproject || !showTags.value || !canvas.value) return
+  reproject = false
+  const viewport = camera.viewport.toGlobal(canvas.value.clientWidth, canvas.value.clientHeight)
+  const matrix = scene.getTransformMatrix()
+  const project = (v: Vector3) => Vector3.Project(v, Matrix.IdentityReadOnly, matrix, viewport)
+  const next: DeviceTag[] = []
+  const floors: typeof floorTags.value = []
+  for (const { floor, lift, elements: group } of levels.value) {
+    if (stacked.value) {
+      const positions = floor.boundary.map(p => project(new Vector3(p.xCm / 100, lift / 100, p.yCm / 100)))
+      const left = positions.reduce((a, b) => a.x < b.x ? a : b)
+      if (left.y >= 0 && left.y < viewport.height && left.x >= 0) {
+        floors.push({ id: floor.id, name: floor.name, x: Math.max(36, left.x - 40), y: left.y })
+      }
+    }
+    for (const element of group) {
+      const mesh = meshes.get(element.elementKind + ':' + element.id)
+      if (!mesh?.isEnabled() || !element.deviceId || !mesh.material) continue
+      const point = project(mesh.position)
+      if (point.z < 0 || point.z > 1 || point.x < 0 || point.y < 0 || point.x > viewport.width || point.y > viewport.height) continue
+      const color = (mesh.material as StandardMaterial).diffuseColor.toHexString()
+      const state = deviceSummary(devices.value[element.deviceId])
+      const label = (stacked.value ? floor.name + ' · ' : '') + element.name + ' · ' + state
+      next.push({ element, x: point.x, y: point.y, color, label })
+    }
+  }
+  floorTags.value = floors
+  tags.value = placeTags(next, viewport.width, viewport.height)
+}
+
+function materialFor(key: string, color: string): StandardMaterial {
+  const current = materials.get(key)
+  if (current) return current
+  const material = new StandardMaterial(key, scene)
+  material.onError = () => { unavailable.value = true }
+  material.diffuseColor = Color3.FromHexString(color)
+  material.specularColor = Color3.Black()
+  materials.set(key, material)
+  return material
+}
+
+function elevationOf(item: Item, room?: Room): number {
+  const floorOffset = room?.floorOffsetCm ?? 0
+  if (item.anchorType === 'ceiling') {
+    const offset = (item.position as { offsetFromCeilingCm: number }).offsetFromCeilingCm
+    return floorOffset + (room?.ceilingHeightCm ?? 260) - offset
+  }
+  return floorOffset + (item.position as { zCm: number }).zCm
+}
+
+function disposeMesh(id: string): void {
+  meshes.get(id)?.dispose()
+  meshes.delete(id)
+  profiles.delete(id)
+}
+
+function model(id: string, width: number, height: number, depth: number, key = 'wall'): Mesh {
+  let mesh = meshes.get(id)
+  if (!mesh || profiles.get(id) !== key) {
+    disposeMesh(id)
+    mesh = new Mesh(id, scene)
+    const data = models.get(key) ?? (key === 'soft-patch' ? softPatch() : modelData(key))
+    models.set(key, data)
+    data.applyToMesh(mesh)
+    meshes.set(id, mesh)
+    profiles.set(id, key)
+  }
+  mesh.scaling.set(width / 100, height / 100, depth / 100)
+  return mesh
+}
+
+function slab(id: string, points: Point[], bottomCm: number, topCm: number, color: string, tile?: boolean) {
+  const signature = JSON.stringify([points, bottomCm, topCm, color, tile])
+  if (profiles.get(id) === signature) return
+  disposeMesh(id)
+  if (points.length < 3) return
+  const geometry = slabGeometry(points, bottomCm, topCm)
+  if (!geometry.indices.length) return
+  const mesh = new Mesh(id, scene)
+  const vertices = new VertexData()
+  Object.assign(vertices, geometry)
+  const material = materialFor('slab:' + color, color)
+  if (tile !== undefined && scene) {
+    if (!textures.has(tile)) textures.set(tile, floorTexture(scene, tile))
+    material.diffuseTexture = textures.get(tile)!
+    const uv: number[] = []
+    for (let p = 0; p < geometry.positions.length; p += 3) {
+      uv.push(geometry.positions[p] / 2.88, geometry.positions[p + 2] / 2.88)
+    }
+    vertices.uvs = uv
+  }
+  vertices.applyToMesh(mesh)
+  mesh.material = material
+  material.backFaceCulling = false
+  mesh.isPickable = false
+  meshes.set(id, mesh)
+  profiles.set(id, signature)
+}
+
+function renderKey(element: LayoutElement) {
+  return catalog.itemTypesById.get(element.itemTypeId)?.renderKey || element.itemTypeId
+}
+
+function patch(keep: Set<string>, id: string, x: number, y: number, z: number, width: number, depth: number, angle = 0, lit = false) {
+  keep.add(id)
+  const mesh = model(id, width, 1, depth, 'soft-patch')
+  mesh.isPickable = false
+  mesh.hasVertexAlpha = true
+  mesh.position.set(x, y, z)
+  mesh.rotation.y = angle
+  const mat = materialFor(lit ? 'pool' : 'shade', lit ? '#FFCC59' : '#422C19')
+  mat.disableLighting = true
+  mat.emissiveColor = mat.diffuseColor
+  mat.backFaceCulling = false
+  mat.alpha = lit ? .46 : .31
+  mesh.material = mat
+  return mesh
+}
+
+function syncLevel(keep: Set<string>, floor: FloorView, lift: number) {
+  const base = 'floor:' + floor.id
+  keep.add(base)
+  slab(base, floor.boundary, lift - 15, lift - .5, colors.floor)
+  if (props.panorama) {
+    const width = floor.boundary.map(p => p.xCm)
+    const depth = floor.boundary.map(p => p.yCm)
+    const w = Math.max(...width) - Math.min(...width)
+    const d = Math.max(...depth) - Math.min(...depth)
+    if (!stacked.value || floor.id === levels.value[0].floor.id) {
+      patch(keep, 'shadow:' + floor.id, (Math.min(...width) + w * .51) / 100, (lift - 18) / 100,
+        (Math.min(...depth) + d * .55) / 100, w * 1.6, d * 1.75)
+    }
+  }
+  for (const room of floor.rooms) {
+    const id = 'room:' + room.id
+    keep.add(id)
+    const { color, tile } = floorFinish(room)
+    slab(id, room.vertices, lift - .5, lift + room.floorOffsetCm, color, tile)
+  }
+  const openings = [...floor.doorways, ...floor.windows]
+  for (const wall of floor.walls) {
+    const holes = openings.filter(entry => entry.wallId === wall.id)
+    const angle = -wallAngleDeg(wall) * Math.PI / 180
+    const blocks = wallPanels(wall, holes)
+    for (const [index, block] of blocks.entries()) {
+      const id = 'wall:' + JSON.stringify([floor.id, wall.id, index])
+      keep.add(id)
+      const top = cutaway.value ? Math.min(block.top, 92) : block.top
+      if (top <= block.bottom) {
+        disposeMesh(id)
+        continue
+      }
+      const mesh = model(id, block.end - block.start, top - block.bottom, wall.thicknessCm)
+      const center = pointOnWall(wall, (block.start + block.end) / 2)
+      mesh.position.set(center.xCm / 100, lift / 100 + (top + block.bottom) / 200, center.yCm / 100)
+      mesh.rotation.y = angle
+      mesh.material = materialFor('wall', colors.wall)
+      mesh.metadata = { kind: 'wall', id: wall.id, floorId: floor.id }
+      const capId = 'cap:' + id
+      keep.add(capId)
+      const cap = model(capId, block.end - block.start, 2.6, wall.thicknessCm + .5)
+      cap.position.set(center.xCm / 100, (lift + top - 1.2) / 100, center.yCm / 100)
+      cap.rotation.y = angle
+      cap.material = cutaway.value ? materialFor('cap-cut', '#AC9380') : materialFor('cap', '#F4EADC')
+      cap.isPickable = false
+    }
+    for (const opening of holes) {
+      const id = opening.elementKind + ':' + opening.id
+      keep.add(id)
+      const center = pointOnWall(wall, opening.offsetCm)
+      const mesh = model(id, opening.widthCm, opening.heightCm, wall.thicknessCm * 0.9, renderKey(opening))
+      mesh.position.set(center.xCm / 100, (lift + opening.bottomCm + opening.heightCm / 2) / 100, center.yCm / 100)
+      mesh.rotation.y = angle
+      mesh.metadata = { kind: opening.elementKind, id: opening.id, wallId: wall.id, floorId: floor.id }
+    }
+  }
+
+  for (const item of floor.items) {
+    const room = floor.rooms.find(candidate => candidate.id === item.roomId)
+    const id = `item:${item.id}`
+    keep.add(id)
+    const mesh = model(id, item.dimensions.widthCm, item.dimensions.heightCm, item.dimensions.depthCm, renderKey(item))
+    mesh.metadata = { kind: 'item', id: item.id }
+    if (item.anchorType === 'wall') {
+      const wall = floor.walls.find(candidate => candidate.id === item.wallId)
+      if (!wall) {
+        mesh.setEnabled(false)
+        continue
+      }
+      mesh.setEnabled(true)
+      const center = itemCenter(item, wall, room)
+      mesh.position.set(center.xCm / 100, (lift + elevationOf(item, room)) / 100, center.yCm / 100)
+      mesh.rotation.y = -wallAngleDeg(wall) * Math.PI / 180
+    } else {
+      mesh.setEnabled(true)
+      const position = item.position as { xCm: number; yCm: number }
+      mesh.position.set(position.xCm / 100, (lift + elevationOf(item, room)) / 100, position.yCm / 100)
+      mesh.rotation.y = -item.rotationDeg * Math.PI / 180
+    }
+    const floorY = (lift + (room?.floorOffsetCm ?? 0) + .4) / 100
+    if (item.anchorType === 'floor') {
+      patch(keep, 'contact:' + item.id, mesh.position.x + .04, floorY, mesh.position.z + .045,
+        item.dimensions.widthCm * 1.63, item.dimensions.depthCm * 1.68, mesh.rotation.y)
+    }
+    if (item.deviceId && renderKey(item) === 'builtin.lamp') {
+      patch(keep, 'light:' + item.id, mesh.position.x, floorY + .004, mesh.position.z, 145, 145, 0, true)
+    }
+  }
+}
+
+function syncScene(): void {
+  if (!scene) return
+  const keep = new Set<string>()
+  for (const { floor, lift } of levels.value) syncLevel(keep, floor, lift)
+  for (const id of [...meshes.keys()]) {
+    if (!keep.has(id)) disposeMesh(id)
+  }
+
+  applyDeviceStates()
+  applySelection()
+}
+
+function applyDeviceStates(): void {
+  reproject = true
+  const used = new Set<string>()
+  for (const element of elements.value) {
+    const mesh = meshes.get(element.elementKind + ':' + element.id)
+    if (!mesh) continue
+    const state = element.deviceId ? devices.value[element.deviceId] : undefined
+    const { key, color, glow } = surface(element, state)
+    meshes.get('light:' + element.id)?.setEnabled(glow > 0)
+    used.add(key)
+    const material = materialFor(key, color)
+    material.diffuseColor = Color3.FromHexString(color)
+    material.emissiveColor = material.diffuseColor.scale(glow)
+    mesh.material = material
+  }
+  for (const [key, material] of materials) {
+    if ((key.startsWith('device:') || key.startsWith('static:')) && !used.has(key)) {
+      material.dispose()
+      materials.delete(key)
+    }
+  }
+}
+
+function applySelection(): void {
+  for (const mesh of meshes.values()) {
+    const target = mesh.metadata as Selection | undefined
+    const selected = !!target && selection.value?.kind === target.kind && selection.value.id === target.id
+    mesh.renderOutline = selected
+    mesh.outlineColor = Color3.FromHexString(colors.selected)
+    mesh.outlineWidth = 0.04
+  }
+}
+
+function scheduleRebuild(): void {
+  if (rebuildTimer) window.clearTimeout(rebuildTimer)
+  rebuildTimer = window.setTimeout(() => {
+    rebuildTimer = undefined
+    syncScene()
+  }, 80)
+}
+
+watch(levels, scheduleRebuild, { deep: true })
+watch(selection, applySelection)
+watch(cutaway, () => { syncScene(); setView(overhead.value) })
+watch(() => catalog.itemTypes, scheduleRebuild)
+watch(showTags, () => { reproject = true })
+watch(footprintKey, () => {
+  tags.value = []
+  floorTags.value = []
+  syncScene()
+  setView(stacked.value ? false : overhead.value)
+})
+watch(unavailable, value => { if (value) emit('unavailable') })
+watch(devices, applyDeviceStates, { deep: true })
+
+onMounted(() => {
+  if (!canvas.value) return
+  try {
+    const element = canvas.value
+    const renderer = new Engine(element, true, { alpha: true, stencil: true })
+    engine = renderer
+    const current = new Scene(renderer)
+    scene = current
+    // 右手系俯视下 +X 向右、+Z 向下，与平面坐标及顺时针旋转一致。
+    current.useRightHandedSystem = true
+    current.clearColor = props.panorama ? new Color4(0, 0, 0, 0) : Color4.FromHexString(colors.canvas)
+    camera = new ArcRotateCamera('orbit', Math.PI / 4, Math.PI / 3.2, 12, Vector3.Zero(), current)
+    camera.attachControl(element, true)
+    setView(false)
+    camera.onViewMatrixChangedObservable.add(() => { fitProjection(); reproject = true })
+    current.onAfterRenderObservable.add(projectTags)
+    const daylight = new HemisphericLight('daylight', new Vector3(-.38, 1, .21), current)
+    daylight.intensity = 0.99
+    daylight.groundColor = new Color3(.38, .35, .33)
+
+    syncScene()
+
+    // 引擎会把短时间内的两次点选归为双击。独立跟踪每次按下与抬起，旋转和捏合不改变选中项。
+    let start: { id: number; x: number; y: number } | null = null
+    current.onPointerObservable.add(pointerInfo => {
+      const event = pointerInfo.event
+      if (!(event instanceof PointerEvent)) return
+      if (pointerInfo.type === PointerEventTypes.POINTERDOWN) {
+        start = !start && event.button === 0
+          ? { id: event.pointerId, x: event.clientX, y: event.clientY } : null
+        return
+      }
+      if (!start || start.id !== event.pointerId) return
+      if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 5) {
+        start = null
+        return
+      }
+      if (pointerInfo.type !== PointerEventTypes.POINTERUP) return
+      start = null
+      const pick = current.pick(current.pointerX, current.pointerY)
+      let target = pick?.pickedMesh?.metadata as (Selection & { floorId?: string }) | undefined
+      if (target?.kind === 'wall') {
+        // 俯视时射线先穿过门楣或窗上墙体，只补查本段墙上的开口。
+        const wallId = target.id
+        const floorId = target.floorId
+        const opening = current.pick(current.pointerX, current.pointerY,
+          mesh => mesh.isEnabled() && mesh.metadata?.wallId === wallId && mesh.metadata?.floorId === floorId)
+        target = opening?.pickedMesh?.metadata ?? target
+      }
+      pickElement(target)
+    })
+
+    let aspect = element.clientWidth / (element.clientHeight || 1)
+    resizeObserver = new ResizeObserver(() => {
+      renderer.resize()
+      const next = element.clientWidth / (element.clientHeight || 1)
+      if (Math.abs(next - aspect) > .03) setView(overhead.value)
+      aspect = next
+      fitProjection()
+      reproject = true
+    })
+    resizeObserver.observe(element)
+    renderer.runRenderLoop(() => {
+      if (!document.hidden && !unavailable.value) current.render()
+    })
+  } catch {
+    unavailable.value = true
+  }
+})
+
+onUnmounted(() => {
+  resizeObserver?.disconnect()
+  if (rebuildTimer) window.clearTimeout(rebuildTimer)
+  for (const material of materials.values()) material.dispose()
+  materials.clear()
+  for (const texture of textures.values()) texture.dispose()
+  textures.clear()
+  meshes.clear()
+  profiles.clear()
+  models.clear()
+  scene?.dispose()
+  engine?.dispose()
+})
+</script>
+
+<template>
+  <div :class="['plan-3d', { 'plan-3d--panorama': panorama }]">
+    <canvas ref="canvas" aria-label="户型三维视图"></canvas>
+    <div v-if="unavailable" class="plan-3d__fallback">
+      <slot name="fallback"><p>三维视图暂时不可用，仍可切回二维视图。</p></slot>
+    </div>
+    <template v-else>
+      <div v-if="panorama && !quiet" class="plan-3d__rail" role="group" aria-label="全景视角">
+        <AppButton size="icon" variant="ghost" title="还原视角" aria-label="还原视角" @click="setView(false)"><AppIcon name="reset" /></AppButton>
+        <AppButton v-if="!stacked" size="icon" variant="ghost" :title="overhead ? '立体视角' : '俯视'"
+          :aria-label="overhead ? '立体视角' : '俯视'" :aria-pressed="overhead" @click="setView(!overhead)">
+          <AppIcon :name="overhead ? 'box' : 'top'" />
+        </AppButton>
+        <AppButton v-else size="icon" variant="ghost" :title="apart ? '合拢楼层' : '分开展示'"
+          :aria-label="apart ? '合拢楼层' : '分开展示'" :aria-pressed="apart" @click="apart = !apart">
+          <AppIcon name="layers" />
+        </AppButton>
+        <AppButton size="icon" variant="ghost" :title="cutaway ? '完整墙体' : '低墙预览'" :aria-pressed="!cutaway"
+          :aria-label="cutaway ? '完整墙体' : '低墙预览'" @click="cutaway = !cutaway"><AppIcon name="wall" /></AppButton>
+        <AppButton v-if="!preview" size="icon" variant="ghost" :title="annotations ? '隐藏标注' : '显示标注'"
+          :aria-label="annotations ? '隐藏标注' : '显示标注'" :aria-pressed="annotations" @click="annotations = !annotations">
+          <AppIcon name="pin" />
+        </AppButton>
+        <span aria-hidden="true"></span>
+        <AppButton size="icon" variant="ghost" aria-label="放大" title="放大" @click="zoomBy(.81)"><AppIcon name="plus" /></AppButton>
+        <AppButton size="icon" variant="ghost" aria-label="缩小" title="缩小" @click="zoomBy(1/.81)"><AppIcon name="minus" /></AppButton>
+      </div>
+      <div v-else-if="!panorama" class="plan-3d__tools">
+        <AppButton size="sm" @click="setView(!overhead)">{{ overhead ? '立体视角' : '俯视' }}</AppButton>
+        <AppButton size="sm" :aria-pressed="!cutaway" @click="cutaway = !cutaway">
+          {{ cutaway ? '完整墙体' : '低墙预览' }}
+        </AppButton>
+        <AppButton size="sm" :aria-pressed="annotations" @click="annotations = !annotations">
+          {{ annotations ? '隐藏标注' : '设备标注' }}
+        </AppButton>
+      </div>
+      <template v-if="showTags">
+        <button v-for="level in floorTags" :key="level.id" type="button" class="plan-3d__level" :title="level.name"
+          :style="{ left: level.x + 'px', top: level.y + 'px' }" @click="emit('floor', level.id)">{{ level.name }}</button>
+        <svg class="plan-3d__leaders" aria-hidden="true">
+          <line v-for="tag in tags" :key="tag.element.id" :x1="tag.anchorX" :y1="tag.anchorY" :x2="tag.x" :y2="tag.y" />
+        </svg>
+        <button v-for="tag in tags" :key="tag.element.id" type="button" class="plan-3d__tag"
+          :class="{ 'plan-3d__tag--selected': selection?.id === tag.element.id }"
+          :style="{ left: tag.x + 'px', top: tag.y + 'px' }"
+          :title="tag.label" :aria-label="tag.label" @click="pickElement(selectionFor(tag.element))">
+          <i :style="{ backgroundColor: tag.color }" aria-hidden="true"></i>
+          {{ tag.label }}
+        </button>
+      </template>
+      <p v-if="!panorama" class="plan-3d__label">{{ overhead ? '俯视' : '拖动旋转视角' }} · 滚轮缩放 · 点选物品与门窗</p>
+    </template>
+  </div>
+</template>
+
+<style scoped lang="scss" src="./Plan3D.scss"></style>

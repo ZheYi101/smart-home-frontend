@@ -20,6 +20,10 @@ const { houseInput, settingsFor } = await moduleFor('utils/house')
 const { copyItem, readItems, importProblem } = await moduleFor('utils/itemTransfer')
 const { parseCommand } = await moduleFor('utils/voiceCommand')
 const { HttpError } = await moduleFor('services/http/client')
+const { drawingSnap, missingWallParts, pointIssue, rectangle, roomIssue, roomsOverlap, wallIssue } = await moduleFor('utils/drawing')
+const { detectClosedRooms, filterNewRooms } = await moduleFor('utils/roomDetection')
+const { polygonArea } = await moduleFor('utils/geometry')
+const { levelsOf, locationLabel, sceneFrame } = await moduleFor('utils/panorama')
 
 const nativeFetch = globalThis.fetch
 const previousWindow = globalThis.window
@@ -348,9 +352,6 @@ test('门锁和开门指令标记为二次确认，未授权的能力不可下�
   assert.throws(() => parse('解锁智能门'))
 })
 
-const { drawingSnap, missingWallParts, pointIssue, rectangle, roomIssue, roomsOverlap, wallIssue } = await moduleFor('utils/drawing')
-const { detectClosedRooms, filterNewRooms } = await moduleFor('utils/roomDetection')
-const { polygonArea } = await moduleFor('utils/geometry')
 
 function emptyFloor() {
   house = home({ ...floor(), walls: [], rooms: [] })
@@ -489,4 +490,20 @@ test('拖动房间顶点同步相邻墙角，拒绝越界和交叉，丁字端�
   assert.equal(store.rooms[2].name, '房间 3')
   store.moveVertex(pt(400, 250), pt(500, 260))
   assert.deepEqual(store.walls.at(-1).start, pt(400, 260))
+})
+
+test('全屋使用每层真实标高，分层间距只改变预览，俯视切回单层不叠影', () => {
+  const lower = floor()
+  const upper = { ...floor(), id: 'attic', level: 1, elevationCm: 280, name: '阁楼',
+    rooms: [room('书房', 0, 600)], items: [lamp] }
+  const snapshot = JSON.stringify([lower, upper])
+  const combined = levelsOf([lower, upper], false)
+  const apart = levelsOf([lower, upper], true)
+  assert.deepEqual(combined.map(layer => layer.lift), [0, 280])
+  assert.ok(apart[1].lift > combined[1].lift)
+  assert.equal(levelsOf([upper], true)[0].lift, 0)
+  assert.equal(locationLabel([lower, upper], { floorId: 'attic', roomId: '书房' }), '阁楼 · 书房')
+  assert.equal(sceneFrame(apart, 1340, 640, false, true).x, 4)
+  assert.ok(sceneFrame(apart, 320, 640, false, true).radius > sceneFrame(apart, 1340, 640, false, true).radius)
+  assert.equal(JSON.stringify([lower, upper]), snapshot)
 })

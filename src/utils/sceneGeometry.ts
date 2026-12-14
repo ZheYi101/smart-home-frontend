@@ -33,6 +33,10 @@ const defaults = { item: '#B7A491', doorway: '#B48863', window: '#A3C7DD' }
 export function surface(element: LayoutElement, state?: DeviceSnapshot) {
   const custom = element.properties.color
   let color = typeof custom === 'string' && /^#[0-9a-f]{6}$/i.test(custom) ? custom : defaults[element.elementKind]
+  if (element.itemTypeId === 'builtin.bed') color = '#F6ECD8'
+  if (element.itemTypeId === 'builtin.dining-table') color = '#BF936C'
+  if (element.itemTypeId === 'builtin.air-conditioner') color = '#D2D9DF'
+  if (element.itemTypeId === 'builtin.curtain') color = '#A8C7C4'
   const key = element.deviceId ? 'device:' + element.deviceId : 'static:' + color
   let glow = 0
   if (state && !state.online) color = '#8B847B'

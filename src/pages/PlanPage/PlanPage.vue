@@ -15,7 +15,7 @@ import Plan2D from './Plan2D/Plan2D.vue'
 import type { EditorTool, ViewMode } from './types'
 
 const Plan3D = defineAsyncComponent({
-  loader: () => import('./Plan3D/Plan3D.vue'),
+  loader: () => import('@/components/layout/Plan3D/Plan3D.vue'),
   timeout: 15000,
   delay: 0,
   loadingComponent: () => h('p', { class: 'plan__loading', role: 'status' }, '正在加载三维视图…'),
@@ -35,6 +35,7 @@ const tools: { value: EditorTool; label: string; hint: string }[] = [
 const session = useSessionStore()
 const store = useLayoutStore()
 const { floor, floors, status, error, dirty, canUndo, canRedo, selection, saving } = storeToRefs(store)
+const previewFloors = computed(() => floor.value && store.draft ? [{ ...floor.value, ...store.draft }] : [])
 const mode = ref<ViewMode>('2d')
 const tool = ref<EditorTool>('select')
 const canvas = ref<InstanceType<typeof Plan2D> | null>(null)
@@ -380,7 +381,8 @@ onUnmounted(() => {
           :snap-enabled="snapEnabled"
           @status="showStatus"
         />
-        <Plan3D v-if="mode !== '2d'" />
+        <Plan3D v-if="mode !== '2d'" :floors="previewFloors" :selection="selection"
+          @pick="target => target ? store.select(target.kind, target.id) : store.clearSelection()" />
       </div>
       <InspectorPanel />
     </div>
