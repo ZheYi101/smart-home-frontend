@@ -12,6 +12,7 @@ const moduleFor = name => vite.ssrLoadModule('/src/' + name + '.ts')
 const { useSessionStore } = await moduleFor('stores/session')
 const { inventoryFloors, inventoryRows, matchesRow } = await moduleFor('utils/inventory')
 const { starterPlan } = await moduleFor('utils/starterPlan')
+const { useDrawing } = await moduleFor('pages/PlanPage/Plan2D/useDrawing')
 const { useSceneControls } = await moduleFor('components/scenes/useSceneControls')
 const { useLayoutStore } = await moduleFor('stores/layout')
 const { useDeviceStore } = await moduleFor('stores/devices')
@@ -619,4 +620,72 @@ test('清单只合入当前编辑楼层草稿，控制设备与三维首页保�
   assert.equal(projected[1], upper)
   assert.equal(lower.items.length, 0)
   assert.equal(inventoryFloors([lower, upper], lower, null)[0], lower)
+})
+
+function pointerDrawing(tool, withWalls = true) {
+  let now = 100
+  const status = []
+  const draw = useDrawing({ tool, withWalls, snapEnabled: true }, () => 1, msg => status.push(msg), () => {})
+  function gesture(a, b = a, key = {}) {
+    const pointer = (at, type) => ({ pointerId: 1, isPrimary: true, clientX: at.xCm, clientY: at.yCm,
+      timeStamp: now += 50, type, ...key })
+    draw.begin(pointer(a, 'pointerdown'), a)
+    draw.move(pointer(b, 'pointermove'), b)
+    draw.release(pointer(b, 'pointerup'), b)
+  }
+  return { draw, status, gesture }
+}
+
+test('连续拖两道平行墙不串线，连续点击才续接，混合拖动独立撤销', async () => {
+  house = home({ ...floor(), rooms: [], walls: [] })
+  await store.initialize(true)
+  store.addOuterWalls()
+  const { gesture, draw, status } = pointerDrawing('wall')
+  gesture(pt(240, 0), pt(240, 600))
+  gesture(pt(560, 0), pt(560, 600))
+  assert.deepEqual(store.walls.slice(4).map(({ start, end }) => [start, end]), [
+    [pt(240, 0), pt(240, 600)], [pt(560, 0), pt(560, 600)],
+  ])
+  assert.equal(draw.path.value.length, 0)
+  gesture(pt(560, 600), pt(560, 0))
+  assert.match(status.at(-1), /已有墙/)
+  assert.equal(store.walls.length, 6)
+  gesture(pt(0, 200))
+  gesture(pt(240, 200))
+  gesture(pt(560, 200))
+  assert.equal(draw.path.value.length, 3)
+  gesture(pt(0, 400), pt(800, 400))
+  assert.equal(draw.path.value.length, 0)
+  assert.deepEqual(store.walls.at(-1).start, pt(0, 400))
+  store.undo()
+  assert.equal(store.walls.length, 8)
+  assert.deepEqual(store.walls.at(-1).end, pt(560, 200))
+})
+
+test('拖房、重复闭合与退点不误开下一间，自交和越界不添加墙体', async () => {
+  house = home({ ...floor(), rooms: [], walls: [] })
+  await store.initialize(true)
+  const { gesture, draw, status } = pointerDrawing('room')
+  gesture(pt(0, 0), pt(400, 600))
+  gesture(pt(80, 80), pt(600, 240))
+  assert.match(status.at(-1), /重叠/)
+  assert.equal(store.walls.length, 4)
+  gesture(pt(400, 0))
+  gesture(pt(800, 600))
+  gesture(pt(800, 0))
+  gesture(pt(400, 600))
+  assert.match(status.at(-1), /相交/)
+  assert.equal(draw.path.value.length, 3)
+  draw.back()
+  draw.back()
+  gesture(pt(840, 0))
+  assert.match(status.at(-1), /轮廓/)
+  gesture(pt(800, 0))
+  gesture(pt(800, 600))
+  gesture(pt(400, 600))
+  gesture(pt(400, 0))
+  gesture(pt(400, 0))
+  assert.equal(draw.path.value.length, 0)
+  assert.equal(store.rooms.length, 2)
+  assert.equal(store.walls.length, 7)
 })

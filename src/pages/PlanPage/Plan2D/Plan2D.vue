@@ -72,7 +72,7 @@ const svg = ref<SVGSVGElement | null>(null)
 const viewBox = ref<ViewBox>({ x: -100, y: -100, width: 1000, height: 800 })
 const cursor = ref<Point | null>(null)
 const drawing = useDrawing(props, cmPerPixel, message => emit('status', message), () => emit('finish'))
-const { path, future, active, unfinished, point, tip, sketch, draggingBox, closed, warning, measure, previewIssue } = drawing
+const { path, future, active, unfinished, point, tip, sketch, draggingBox, draggingWall, closed, warning, measure, previewIssue } = drawing
 const drag = ref<DragState | null>(null)
 
 const viewBoxAttr = computed(() =>
@@ -755,9 +755,9 @@ defineExpose({ fitView, zoom, unfinished, hasPath: computed(() => path.value.len
         </template>
         <polygon v-if="tool === 'room' && sketch.length >= 3" :points="polygonPoints(sketch)" />
         <polyline v-if="sketch.length > 1" :points="polygonPoints(sketch)" :class="{ 'plan2d__box': draggingBox }" />
-        <circle v-for="(p, index) in path" :key="index" :cx="p.xCm" :cy="p.yCm"
+        <circle v-for="(p, index) in draggingWall ? [] : path" :key="index" :cx="p.xCm" :cy="p.yCm"
           :r="textSize * (index ? .34 : .63)" :class="{ 'plan2d__start': index === 0 }" />
-        <circle v-if="path.length >= 3" :cx="path[0].xCm" :cy="path[0].yCm"
+        <circle v-if="!draggingWall && path.length >= 3" :cx="path[0].xCm" :cy="path[0].yCm"
           :r="textSize * (closed ? 1.15 : .94)" class="plan2d__ring" />
       </g>
 
@@ -782,7 +782,7 @@ defineExpose({ fitView, zoom, unfinished, hasPath: computed(() => path.value.len
       </template>
       <template v-else-if="tool === 'wall'">
         <AppButton size="sm" variant="ghost" @click="emit('outerWalls')">沿轮廓建墙</AppButton>
-        <span>点两端或拖动画墙</span>
+        <span>单拖一段，点选连画</span>
       </template>
       <span v-else>拖出矩形，或逐点绘制后点起点闭合</span>
     </div>

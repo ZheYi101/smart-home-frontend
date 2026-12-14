@@ -10,6 +10,7 @@ interface Press {
   x: number
   y: number
   start: Point
+  tap: Point
   dragging: boolean
 }
 
@@ -27,22 +28,26 @@ export function useDrawing(
   const shift = ref(false)
   const free = ref(false)
   const warning = ref('')
-  let previousClick = 0
+  let previousClick = -Infinity
+  let justClosed: { at: number; end: Point } | null = null
   const room = computed(() => props.tool === 'room')
   const active = computed(() => props.tool !== 'select')
   const unfinished = computed(() => room.value && path.value.length > 0)
-  const start = computed(() => path.value.at(-1) ?? (press.value?.dragging ? press.value.start : undefined))
+  const draggingWall = computed(() => !room.value && !!press.value?.dragging)
+  const start = computed(() => draggingWall.value ? press.value!.start :
+    path.value.at(-1) ?? (press.value?.dragging ? press.value.start : undefined))
   const draggingBox = computed(() => room.value && !path.value.length && !!press.value?.dragging)
-  const snap = (raw: Point, origin?: Point) => drawingSnap(raw, {
+  const snap = (raw: Point, origin?: Point, independent = false) => drawingSnap(raw, {
     walls: layout.walls, rooms: layout.rooms, boundary: layout.boundary,
-    origin, first: path.value.length >= 3 ? path.value[0] : undefined,
+    origin, first: !independent && !draggingWall.value && path.value.length >= 3 ? path.value[0] : undefined,
     tolerance: 11 * units(), grid: props.snapEnabled,
     lockAxis: shift.value && !draggingBox.value, free: free.value,
   })
   const tip = computed(() => hover.value && snap(hover.value, start.value))
   const point = computed(() => tip.value?.point)
-  const closed = computed(() => !!point.value && path.value.length >= 3 && samePoint(path.value[0], point.value))
+  const closed = computed(() => !draggingWall.value && !!point.value && path.value.length >= 3 && samePoint(path.value[0], point.value))
   const sketch = computed(() => {
+    if (draggingWall.value && start.value && point.value) return [start.value, point.value]
     if (draggingBox.value && start.value && point.value) return rectangle(start.value, point.value)
     if (start.value && point.value && !samePoint(start.value, point.value)) {
       return [...(path.value.length ? path.value : [start.value]), point.value]
@@ -73,6 +78,8 @@ export function useDrawing(
   function reset() {
     path.value = []
     future.value = []
+    justClosed = null
+    previousClick = -Infinity
     press.value = null
     warning.value = ''
     hover.value = null
@@ -140,7 +147,7 @@ export function useDrawing(
     move(event, world)
     press.value = {
       pointerId: event.pointerId, x: event.clientX, y: event.clientY, dragging: false,
-      start: snap(world, start.value).point,
+      start: snap(world, undefined, true).point, tap: snap(world, start.value).point,
     }
   }
 
@@ -149,22 +156,31 @@ export function useDrawing(
     if (!down || down.pointerId !== event.pointerId) return
     if (event.type !== 'pointerup') { press.value = null; return }
     move(event, world)
-    const end = down.dragging && point.value ? point.value : down.start
+    const end = down.dragging && point.value ? point.value : down.tap
     const box = draggingBox.value
     press.value = null
     if (box) return closeRoom(rectangle(down.start, end))
-    if (down.dragging && !path.value.length) {
+    if (down.dragging && !room.value) {
+      // 一次拖动是一道独立的墙。只有单击时才延用上一段的终点。
+      reset()
       const issue = wallIssue(down.start, end, layout.boundary, layout.walls)
       if (issue) return reject(issue)
-      put(down.start)
+      const added = layout.addWall(down.start, end)
+      if (!added) return reject('墙体无法添加，请重新选择终点。')
+      layout.select('wall', added.id)
+      status('已建墙，可继续拖出新的墙段。')
+      return
     }
-    // 双击最后一点闭合，第二次点击不再增加顶点。
+    if (justClosed && event.timeStamp - justClosed.at < 420 && samePoint(justClosed.end, end)) return
+    justClosed = null
+    // 双击最后一点闭合，连点起点也不会误开第二个房间。
     const double = event.timeStamp - previousClick < 420
     previousClick = event.timeStamp
-    if (room.value && double && path.value.length >= 3 && samePoint(path.value.at(-1)!, end)) {
-      return closeRoom()
-    }
-    put(end)
+    const atEnd = room.value && double && path.value.length >= 3 && samePoint(path.value.at(-1)!, end)
+    const closes = path.value.length >= 3 && (atEnd || samePoint(path.value[0], end))
+    if (atEnd) closeRoom()
+    else put(end)
+    if (closes && !path.value.length) justClosed = { at: event.timeStamp, end }
   }
 
   function back() {
@@ -202,6 +218,6 @@ export function useDrawing(
   watch([() => props.tool, () => layout.floor?.id], reset)
   watch(() => layout.saving, busy => { if (busy && !room.value) reset() })
   return { path, future, active, unfinished, start, point, tip, sketch, draggingBox, warning, closed,
-    measure, previewIssue, begin, move, release, reset, cancel, back, forward, done, handleKey,
+    draggingWall, measure, previewIssue, begin, move, release, reset, cancel, back, forward, done, handleKey,
     leave: () => { if (!press.value) hover.value = null } }
 }
