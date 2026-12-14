@@ -42,6 +42,15 @@ function same(a?: Entity, b?: Entity) {
   return a === b || (!!a && !!b && canonical(content(a)) === canonical(content(b)))
 }
 
+/** 比较真正需要提交的内容，忽略服务端分配的设备编号及等价的空墙引用。 */
+export function sameFloorContents(a: FloorContents, b: FloorContents): boolean {
+  return (Object.keys(labels) as Section[]).every(section => {
+    const left = a[section]
+    const right = b[section]
+    return left === right || (left.length === right.length && left.every((entity, i) => same(entity, right[i])))
+  })
+}
+
 function describe(base: Entity | undefined, edited?: Entity): string {
   if (!edited) return '已删除'
   const before = content(base)

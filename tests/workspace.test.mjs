@@ -139,9 +139,33 @@ test('保存响应不会清除在途编辑，补回设备编号且能撤销到�
   assert.equal(store.items[0].deviceId, 'assigned')
   assert.equal(store.dirty, true)
   store.undo()
+  assert.equal(store.dirty, false)
   assert.equal(store.rooms[0].name, 'A1')
   store.redo()
+  assert.equal(store.dirty, true)
   assert.equal(store.rooms[0].name, 'A2')
+})
+
+test('撤销到服务器内容、改回原值和接受冲突远端项后不再误报待保存', async () => {
+  store.updateRoom('甲', { name: '临时' })
+  assert.equal(store.dirty, true)
+  store.undo()
+  assert.equal(store.dirty, false)
+  store.redo()
+  assert.equal(store.dirty, true)
+  store.updateRoom('甲', { name: '甲' })
+  assert.equal(store.dirty, false)
+  store.updateRoom('甲', { name: '临时' })
+  house.floors[0].rooms[0].name = '线上'
+  house.floors[0].revision = 2
+  house.floors[0].homeRevision = 2
+  house.revision = 2
+  request = () => response({ code: 'REVISION_CONFLICT' }, 409)
+  assert.equal(await store.save(), false)
+  assert.ok(store.combineChanges({ 'rooms/甲': 'remote' }))
+  assert.equal(store.rooms[0].name, '线上')
+  assert.equal(store.dirty, false)
+  assert.equal(store.canUndo, false)
 })
 
 test('远端布局刷新不得覆盖本地未保存草稿', async () => {

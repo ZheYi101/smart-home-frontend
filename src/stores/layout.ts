@@ -1,8 +1,8 @@
 import { useSessionStore } from '@/stores/session'
 import { useDeviceStore } from '@/stores/devices'
-import { bindDevices, mergeFloor, type ConflictState, type Resolution } from '@/utils/layoutMerge'
+import { bindDevices, mergeFloor, sameFloorContents, type ConflictState, type Resolution } from '@/utils/layoutMerge'
 import { defineStore } from 'pinia'
-import { computed, ref } from 'vue'
+import { computed, ref, toRaw } from 'vue'
 import { HttpError } from '@/services/http/client'
 import {
   createHome,
@@ -170,6 +170,11 @@ export const useLayoutStore = defineStore('layout', () => {
     gestureStarted = false
   }
 
+  function updateDirty(): void {
+    dirty.value = !!floor.value && !!draft.value && !sameFloorContents(toRaw(draft.value), toRaw(floor.value))
+    error.value = ''
+  }
+
   function apply(mutate: (contents: FloorContents) => void, history = true): void {
     if (!draft.value || loading.value || conflict.value) return
     if (history || gestureStarted) pushHistory()
@@ -177,8 +182,7 @@ export const useLayoutStore = defineStore('layout', () => {
     const next = cloneContents(draft.value)
     mutate(next)
     draft.value = next
-    dirty.value = true
-    error.value = ''
+    updateDirty()
   }
 
   function ensureSelectionExists(): void {
@@ -295,11 +299,10 @@ export const useLayoutStore = defineStore('layout', () => {
     }
     rememberFloor(latest)
     draft.value = merged
-    past.value = [cloneContents(contentsOf(latest))]
+    updateDirty()
+    past.value = dirty.value ? [cloneContents(contentsOf(latest))] : []
     future.value = []
-    dirty.value = true
     conflict.value = null
-    error.value = ''
     ensureSelectionExists()
     return true
   }
@@ -333,7 +336,7 @@ export const useLayoutStore = defineStore('layout', () => {
         homeRevision: base.homeRevision,
         ...sent,
       })
-      const pending = draft.value !== sent
+      const pending = draft.value !== sent && !sameFloorContents(toRaw(draft.value), saved)
       rememberFloor(saved)
       if (pending) {
         draft.value = bindDevices(draft.value, saved)
@@ -414,7 +417,7 @@ export const useLayoutStore = defineStore('layout', () => {
     future.value = [cloneContents(draft.value), ...future.value].slice(0, MAX_HISTORY)
     past.value = past.value.slice(0, -1)
     draft.value = cloneContents(previous)
-    dirty.value = true
+    updateDirty()
     ensureSelectionExists()
   }
 
@@ -424,7 +427,7 @@ export const useLayoutStore = defineStore('layout', () => {
     past.value = [...past.value, cloneContents(draft.value)].slice(-MAX_HISTORY)
     future.value = future.value.slice(1)
     draft.value = cloneContents(next)
-    dirty.value = true
+    updateDirty()
     ensureSelectionExists()
   }
 
