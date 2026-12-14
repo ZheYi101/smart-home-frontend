@@ -1,3 +1,4 @@
+import LoginPage from '@/pages/LoginPage/LoginPage.vue'
 import { createRouter, createWebHistory } from 'vue-router'
 
 export const router = createRouter({
@@ -13,7 +14,7 @@ export const router = createRouter({
         { path: 'catalog', name: 'catalog', component: () => import('@/pages/CatalogPage/CatalogPage.vue') },
         { path: 'devices', name: 'devices', component: () => import('@/pages/DevicesPage/DevicesPage.vue') },
         { path: 'scenes', name: 'scenes', component: () => import('@/pages/ScenesPage/ScenesPage.vue') },
-        { path: 'login', name: 'login', component: () => import('@/pages/LoginPage/LoginPage.vue') },
+        { path: 'login', name: 'login', component: LoginPage },
       ],
     },
     { path: '/:pathMatch(.*)*', redirect: '/plan' },

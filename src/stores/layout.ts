@@ -8,6 +8,8 @@ import {
   createHome,
   fetchHome,
   importFloorItems,
+  saveHome,
+  type SaveHomeInput,
   saveFloorLayout,
 } from '@/services/layout'
 import type {
@@ -367,6 +369,21 @@ export const useLayoutStore = defineStore('layout', () => {
     } finally {
       status.value = 'ready'
       saving.value = false
+    }
+  }
+
+  async function updateHouse(input: SaveHomeInput) {
+    if (!floor.value || dirty.value || loading.value || saving.value) throw new Error('请先保存当前楼层。')
+    if (home.value?.revision !== input.revision) throw new Error('整屋已更新，请关闭设置后重新核对。')
+    ++readSequence
+    status.value = 'loading'
+    try {
+      const saved = await saveHome(input)
+      const target = saved.floors.find(entry => entry.id === floor.value?.id) ?? saved.floors[0]
+      activate(saved, target)
+      await useDeviceStore().load()
+    } finally {
+      status.value = 'ready'
     }
   }
 
@@ -777,6 +794,7 @@ export const useLayoutStore = defineStore('layout', () => {
     save,
     acceptServerVersion,
     appendItems,
+    updateHouse,
     combineChanges,
     syncHome,
     beginGesture,

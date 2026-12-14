@@ -8,6 +8,7 @@ import LibraryPanel from '@/components/layout/LibraryPanel/LibraryPanel.vue'
 import { useSessionStore } from '@/stores/session'
 import { useLayoutStore } from '@/stores/layout'
 import type { CeilingPosition, FloorPosition, ItemType, WallPosition } from '@/types/layout'
+import HomeSettings from './HomeSettings/HomeSettings.vue'
 import Plan2D from './Plan2D/Plan2D.vue'
 import type { EditorTool, ViewMode } from './types'
 
@@ -37,6 +38,7 @@ const tool = ref<EditorTool>('select')
 const snapEnabled = ref(true)
 const armedType = ref<ItemType | null>(null)
 const notice = ref('')
+const settingsOpen = ref(false)
 const pendingFloor = ref<string | null>(null)
 let noticeTimer: number | undefined
 
@@ -224,6 +226,11 @@ onUnmounted(() => {
         20cm 网格吸附
       </label>
 
+      <AppButton v-if="session.admin" size="sm" :disabled="!store.home || dirty || saving || store.loading"
+        :title="dirty ? '请先保存布局' : '编辑房屋轮廓、楼层与高度'" @click="settingsOpen = true">
+        房屋设置
+      </AppButton>
+
       <label v-if="floors.length > 1" class="plan__floor">
         楼层
         <select :disabled="saving || store.loading" :value="floor?.id" @change="changeFloor">
@@ -276,6 +283,9 @@ onUnmounted(() => {
       <span class="plan__status-text" role="status">{{ notice || (session.admin ? toolHint : '点选设备查看状态或操作，户型由管理员维护。') }}</span>
       <span v-if="session.admin" class="hint">滚轮缩放 · 中键平移 · Ctrl+S 保存 · Ctrl+Z 撤销</span>
     </footer>
+
+    <HomeSettings v-if="settingsOpen && store.home" :home="store.home" @close="settingsOpen = false"
+      @saved="settingsOpen = false; showStatus('房屋与楼层已保存。')" />
 
     <AppDialog
       v-if="pendingFloor"

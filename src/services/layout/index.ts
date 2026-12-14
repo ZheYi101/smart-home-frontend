@@ -8,6 +8,8 @@ import type {
   ElementKind,
   FloorView,
   HomeView,
+  FloorContents,
+  Point,
   Item,
   ItemType,
   Room,
@@ -54,6 +56,27 @@ export async function fetchFloors(): Promise<FloorView[]> {
 
 export function fetchFloorLayout(floorId: string): Promise<FloorView> {
   return getJson<FloorView>(`/api/floors/${encodeURIComponent(floorId)}/layout`)
+}
+
+export interface HomeFloorInput extends FloorContents {
+  id: string
+  name: string
+  revision?: number
+  heightCm: number
+  boundary: Point[]
+}
+
+export interface SaveHomeInput {
+  name: string
+  revision: number
+  boundary: Point[]
+  defaultFloorHeightCm: number
+  targetTotalHeightCm?: number
+  floors: HomeFloorInput[]
+}
+
+export function saveHome(input: SaveHomeInput): Promise<HomeView> {
+  return sendJson<HomeView>('PUT', '/api/home', input)
 }
 
 export interface SaveFloorInput {

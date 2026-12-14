@@ -1,0 +1,19 @@
+.house {
+  display: grid;
+  gap: 14px;
+  font-size: 13px;
+  &__fields, &__layout, &__point { display: grid; gap: 10px; }
+  &__fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  &__layout { grid-template-columns: minmax(134px, 1fr) minmax(0, 3fr); }
+  &__levels, &__floor { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  &__levels { padding-right: 10px; border-right: 1px solid var(--line); }
+  &__point { grid-template-columns: 20px 1fr 1fr auto auto; align-items: end; gap: 6px; }
+  &__point span { align-self: center; }
+  svg { width: 100%; height: 130px; background: var(--surface); border-radius: 10px; }
+  polygon { fill: var(--accent-wash); stroke: var(--accent); stroke-width: 2; }
+  circle { fill: var(--accent); }
+}
+@media (max-width: 620px) {
+  .house__layout, .house__fields { grid-template-columns: 1fr; }
+  .house__levels { flex-direction: row; flex-wrap: wrap; border: 0; }
+}
