@@ -2,7 +2,7 @@
 
 [文档索引](../README.md) · [UI 风格](ui-style.md)
 
-前端采用 Vue 3、TypeScript、Vite、Vue Router 和 Pinia。SVG 负责绘制和编辑二维户型，Babylon.js 负责三维预览。两种视图共用同一份户型与设备信息。首版面向一个家庭、一个楼层，覆盖家居物品管理、家具库、户型绘制、设备控制及一键场景。环境自适应与机器人轨迹作为后续提高项。
+前端采用 Vue 3、TypeScript、Vite、Vue Router 和 Pinia。SVG 负责绘制和编辑二维户型，Babylon.js 负责三维预览。两种视图共用同一份户型与设备信息。当前版本面向一个家庭、多个楼层，覆盖家居物品管理、家具库、户型绘制、设备控制及一键场景。按需选择单次环境联动，设备页可用本地中文规则控制一台设备。
 
 ## 1 页面与导航
 
@@ -124,7 +124,7 @@ flowchart LR
 - SVG 将尺寸和指针事件转换到世界坐标后再吸附。缩放和平移只改变视口。网格间距默认 20 cm，可切换吸附开关。端点捕捉范围按屏幕像素计算。
 - Babylon.js 将平面点 `(x,y)` 转成地面点 `(x/100,0,y/100)`，高度沿三维 Y 轴。用中心和同一物品的正方向点求 mesh 朝向。3D 资源局部坐标、尺寸和模型朝向由投影模块统一归一化。
 - 墙挂物品沿墙偏移后向所属房间平移半墙厚加半物深。地面与墙挂物品的 `zCm` 相对房间地面。吊顶偏移相对天花板向下。拖动墙段时共线顶点联动，门窗与挂件沿用墙段编号和局部坐标。
-- 三维墙按门窗宽度切分，保留开口上、下的实体。物品与门窗按元素 ID 选择，设备材质按 `deviceId` 分配，互不覆盖。无 WebGL 时保留二维入口。
+- 三维采用右手坐标系，俯视时 +X 向右，+Z 向下。地板按楼层和房间的实际多边形铺设，按房间地面偏移抬高。低墙预览只影响显示，不改变保存的层高和墙高。切到完整墙体后按门窗全宽保留开口上、下的实体。物品与门窗按元素 ID 选择，设备材质按 `deviceId` 分配，互不覆盖。无 WebGL 时保留二维入口。
 - 仅在进入三维预览时加载引擎和模型。离开页面时释放场景、渲染循环和事件监听。首屏从二维加载。正式演示所用图标、示意图和模型随部署提供。
 
 固定一个位于 `(300,160)` cm、朝右的非对称图元。2D 中顺时针旋转 90° 后应朝屏幕下方，3D 中方向应从 +X 转向 +Z。加载同一个对象时以这个案例检查轴、角度、前向和比例。确认项目数据经过接口保存后，刷新并重开 2D、3D 验证位置与朝向。
@@ -146,8 +146,9 @@ flowchart LR
 | `POST /api/devices/{deviceId}/commands`、`GET /api/devices/{deviceId}/commands/{requestId}` | 提交 `{requestId, capability, value}`，接受后显示等待，断线时查询命令结果 |
 | `GET /api/scenes`、`POST /api/scenes`、`PUT /api/scenes/{sceneId}`、`POST /api/scenes/{sceneId}/run` | 查询、新建、配置和执行场景。新建场景提交名称、启用状态、条件和动作。运行提交 `{requestId}` 并记录返回的 `runId`。手动确认无人时额外提交 `context.confirmedEmpty` |
 | `GET /api/scene-runs/{runId}`、`GET /api/scenes/{sceneId}/runs`、`GET /api/env/latest`、`GET /api/temperature/sessions` | 补查运行进度、最近运行、环境输入和活动温控会话；场景页据此显示步骤结果、温控依据和滞回决策 |
+| `GET/POST /api/simulation/devices/{deviceId}/fault` | 管理员查询与设置模拟延迟和单次失败。模拟器消耗单次失败后，面板依据 `simulation.changed` 回读实际值，未提交的参数独立保留 |
 | `POST /api/simulation/environment` | 管理员在场景页的演示面板录入指定房间的室内外温度、湿度和可选季节，用于验收动态温控 |
-| `/ws/state` | 接收 `device.state`、`device.command`、`scene.run`、`env.updated`、`temperature.session` 和 `workspace.changed`。WebSocket 不通时用 REST 补查 |
+| `/ws/state` | 接收 `device.state`、`device.command`、`scene.run`、`env.updated`、`temperature.session`、`simulation.changed` 和 `workspace.changed`。WebSocket 不通时用 REST 补查 |
 
 ### 保存及批量操作
 
