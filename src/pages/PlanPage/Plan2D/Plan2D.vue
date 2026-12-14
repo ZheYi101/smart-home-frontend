@@ -523,7 +523,7 @@ function onDrop(event: DragEvent): void {
 }
 
 const openingShapes = computed(() => {
-  const shapes: { id: string; kind: 'doorway' | 'window'; points: string; label: string; center: Point }[] = []
+  const shapes: { id: string; kind: 'doorway' | 'window'; points: string; label: string; center: Point; angle: number }[] = []
   for (const doorway of doorways.value) {
     const wall = store.wallById(doorway.wallId)
     if (!wall) continue
@@ -533,7 +533,7 @@ const openingShapes = computed(() => {
       kind: 'doorway',
       points: polygonPoints(boxFootprint(center, doorway.widthCm, wall.thicknessCm, wallAngleDeg(wall))),
       label: doorway.deviceId ? '门 · ' + deviceSummary(deviceStore.devices[doorway.deviceId]) : '门',
-      center,
+      center, angle: wallAngleDeg(wall),
     })
   }
   for (const window of windows.value) {
@@ -545,7 +545,7 @@ const openingShapes = computed(() => {
       kind: 'window',
       points: polygonPoints(boxFootprint(center, window.widthCm, wall.thicknessCm, wallAngleDeg(wall))),
       label: window.deviceId ? '窗 · ' + deviceSummary(deviceStore.devices[window.deviceId]) : '窗',
-      center,
+      center, angle: wallAngleDeg(wall),
     })
   }
   return shapes
@@ -596,6 +596,16 @@ const roomCenters = computed(() => {
   }
   return centers
 })
+
+const itemLabels = computed(() => itemShapes.value.flatMap(({ item, center }) => {
+  if (!center) return []
+  const stacked = item.anchorType !== 'ceiling' && itemShapes.value.some(other =>
+    other.item.anchorType === 'ceiling' && other.center &&
+    Math.abs(other.center.xCm - center.xCm) < textSize.value * 3 &&
+    Math.abs(other.center.yCm - center.yCm) < textSize.value * 2)
+  const offset = item.anchorType === 'ceiling' ? -2.2 : (item.deviceId || stacked ? 1 : 0)
+  return [{ item, x: center.xCm, y: center.yCm + offset * textSize.value }]
+}))
 
 const selectedWall = computed<Wall | null>(() =>
   selection.value?.kind === 'wall'
@@ -747,21 +757,21 @@ defineExpose({ fitView, zoom })
             r="4"
             :class="['plan2d__device-dot', { 'plan2d__device-dot--offline': deviceOnline(shape.item) === false }]"
           />
-          <text
-            class="plan2d__item-name"
-            :style="{ fontSize: textSize + 'px' }"
-            :transform="`translate(${shape.center!.xCm}, ${shape.center!.yCm + (shape.item.anchorType === 'ceiling' ? -textSize * 2.2 : deviceOnline(shape.item) !== null ? textSize : 0)})`"
-          >
-            {{ shape.item.name }}
-            <tspan v-if="shape.item.deviceId" x="0" dy="1.15em">{{ deviceSummary(deviceStore.devices[shape.item.deviceId]) }}</tspan>
-          </text>
         </template>
       </g>
 
+      <text v-for="entry in itemLabels" :key="'label:' + entry.item.id"
+        class="plan2d__item-name"
+        :style="{ fontSize: textSize + 'px' }"
+        :transform="`translate(${entry.x}, ${entry.y})`"
+      >
+        {{ entry.item.name }}
+        <tspan v-if="entry.item.deviceId" x="0" dy="1.15em">{{ deviceSummary(deviceStore.devices[entry.item.deviceId]) }}</tspan>
+      </text>
       <text v-for="shape in openingShapes" :key="'note:' + shape.id"
         class="plan2d__opening-label"
         :style="{ fontSize: textSize + 'px' }"
-        :transform="`translate(${shape.center.xCm}, ${shape.center.yCm})`"
+        :transform="`translate(${shape.center.xCm}, ${shape.center.yCm}) rotate(${canvasSize.width < 540 ? (shape.angle + 270) % 180 - 90 : 0})`"
       >
         {{ shape.label }}
       </text>
