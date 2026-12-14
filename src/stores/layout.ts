@@ -1,9 +1,11 @@
+import { useSessionStore } from '@/stores/session'
+import { useDeviceStore } from '@/stores/devices'
+import { bindDevices, mergeFloor, type ConflictState, type Resolution } from '@/utils/layoutMerge'
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { HttpError } from '@/services/http/client'
 import {
   createHome,
-  fetchFloorLayout,
   fetchHome,
   saveFloorLayout,
 } from '@/services/layout'
@@ -38,10 +40,6 @@ import {
 import { detectClosedRooms, filterNewRooms } from '@/utils/roomDetection'
 
 type Status = 'idle' | 'loading' | 'ready' | 'saving' | 'error'
-
-export interface ConflictState {
-  currentRevision: number
-}
 
 export interface PlaceResult<T> {
   value?: T
@@ -163,7 +161,7 @@ export const useLayoutStore = defineStore('layout', () => {
   }
 
   function apply(mutate: (contents: FloorContents) => void, history = true): void {
-    if (!draft.value) return
+    if (!draft.value || loading.value || conflict.value) return
     if (history) pushHistory()
     const next = cloneContents(draft.value)
     mutate(next)
@@ -184,124 +182,165 @@ export const useLayoutStore = defineStore('layout', () => {
     selection.value = null
   }
 
+  let readSequence = 0
+
+  function activate(house: HomeView, target: FloorView) {
+    home.value = house
+    floor.value = target
+    draft.value = contentsOf(target)
+    past.value = []
+    future.value = []
+    dirty.value = false
+    conflict.value = null
+    selection.value = null
+    error.value = ''
+    status.value = 'ready'
+  }
+
   async function initialize(force = false): Promise<void> {
-    if (status.value === 'loading') return
-    if (!force && floor.value && draft.value) return
+    if (loading.value || saving.value || (!force && floor.value && draft.value)) return
+    const seq = ++readSequence
     status.value = 'loading'
     error.value = ''
     try {
       let house = await fetchHome()
-      if (!house) house = await createHome()
-      home.value = house
-      const target = house.floors.find(candidate => candidate.id === floor.value?.id)
-        ?? house.floors[0]
-      if (!target) throw new Error('房屋没有可用楼层')
-      const view = await fetchFloorLayout(target.id)
-      floor.value = view
-      draft.value = contentsOf(view)
-      past.value = []
-      future.value = []
-      dirty.value = false
-      conflict.value = null
-      selection.value = null
-      status.value = 'ready'
+      if (!house) {
+        if (useSessionStore().user?.role === 'member') throw new Error('请等待管理员创建户型。')
+        try {
+          house = await createHome()
+        } catch (cause) {
+          if (!(cause instanceof HttpError) || cause.status !== 409) throw cause
+          house = await fetchHome()
+        }
+      }
+      if (!house?.floors.length) throw new Error('房屋没有可用楼层')
+      if (seq !== readSequence) return
+      const target = house.floors.find(candidate => candidate.id === floor.value?.id) ?? house.floors[0]
+      activate(house, target)
     } catch (cause) {
+      if (seq !== readSequence) return
       error.value = describeError(cause)
       status.value = 'error'
     }
   }
 
   async function reload(): Promise<void> {
-    if (!floor.value) {
-      await initialize(true)
-      return
-    }
-    status.value = 'loading'
-    error.value = ''
+    await initialize(true)
+    await useDeviceStore().load()
+  }
+
+  async function syncHome(): Promise<void> {
+    const current = floor.value
+    if (!current || saving.value || loading.value || dirty.value) return
+    const seq = ++readSequence
     try {
-      const view = await fetchFloorLayout(floor.value.id)
-      floor.value = view
-      draft.value = contentsOf(view)
-      past.value = []
-      future.value = []
-      dirty.value = false
-      conflict.value = null
-      selection.value = null
-      status.value = 'ready'
+      const updated = await fetchHome()
+      if (!updated || seq !== readSequence || dirty.value || saving.value || current !== floor.value
+          || updated.revision <= current.homeRevision) return
+      const next = updated.floors.find(entry => entry.id === current.id)
+      if (!next) return
+      const oldSelection = selection.value
+      activate(updated, next)
+      selection.value = oldSelection
+      ensureSelectionExists()
     } catch (cause) {
-      error.value = describeError(cause)
-      status.value = 'error'
+      if (seq === readSequence) error.value = describeError(cause)
     }
   }
 
   async function setFloor(floorId: string): Promise<boolean> {
-    if (!home.value || floor.value?.id === floorId) return false
+    if (saving.value || loading.value || !home.value || floor.value?.id === floorId) return false
+    const seq = ++readSequence
     status.value = 'loading'
     try {
-      const view = await fetchFloorLayout(floorId)
-      floor.value = view
-      draft.value = contentsOf(view)
-      past.value = []
-      future.value = []
-      dirty.value = false
-      conflict.value = null
-      selection.value = null
-      status.value = 'ready'
+      const house = await fetchHome()
+      if (seq !== readSequence) return false
+      const view = house?.floors.find(entry => entry.id === floorId)
+      if (!house || !view) throw new Error('目标楼层不存在')
+      activate(house, view)
       return true
     } catch (cause) {
       error.value = describeError(cause)
-      status.value = 'error'
+      status.value = 'ready'
       return false
     }
   }
 
-  async function keepLocalDraft(): Promise<void> {
-    if (!floor.value) return
-    try {
-      const latest = await fetchFloorLayout(floor.value.id)
-      floor.value = latest
-      conflict.value = null
-      error.value = ''
-    } catch (cause) {
-      error.value = describeError(cause)
+  function rememberFloor(view: FloorView) {
+    floor.value = view
+    if (home.value) {
+      home.value.revision = view.homeRevision
+      home.value.floors = home.value.floors.map(entry => entry.id === view.id ? view : entry)
     }
   }
 
+  function combineChanges(choices: Record<string, Resolution> = {}): boolean {
+    if (!conflict.value || !floor.value || !draft.value) return false
+    const { latest } = conflict.value
+    const { merged, collisions } = mergeFloor(contentsOf(floor.value), draft.value, latest, choices)
+    if (collisions.length) {
+      conflict.value = { latest, collisions }
+      return false
+    }
+    rememberFloor(latest)
+    draft.value = merged
+    past.value = [cloneContents(contentsOf(latest))]
+    future.value = []
+    dirty.value = true
+    conflict.value = null
+    error.value = ''
+    ensureSelectionExists()
+    return true
+  }
+
   async function save(): Promise<boolean> {
-    if (!floor.value || !draft.value || saving.value) return false
+    if (!floor.value || !draft.value || saving.value || loading.value || conflict.value) return false
+    ++readSequence
+    const base = floor.value
+    const sent = draft.value
     saving.value = true
     status.value = 'saving'
     error.value = ''
     try {
-      const saved = await saveFloorLayout(floor.value.id, {
-        revision: floor.value.revision,
-        homeRevision: floor.value.homeRevision,
-        ...draft.value,
+      const saved = await saveFloorLayout(base.id, {
+        revision: base.revision,
+        homeRevision: base.homeRevision,
+        ...sent,
       })
-      floor.value = saved
-      draft.value = contentsOf(saved)
-      home.value = home.value
-        ? {
-            ...home.value,
-            revision: saved.homeRevision,
-            floors: home.value.floors.map(entry => (entry.id === saved.id ? saved : entry)),
-          }
-        : home.value
-      dirty.value = false
+      const pending = draft.value !== sent
+      rememberFloor(saved)
+      if (pending) {
+        draft.value = bindDevices(draft.value, saved)
+        past.value = [cloneContents(contentsOf(saved))]
+        future.value = future.value.map(entry => bindDevices(entry, saved))
+      } else {
+        draft.value = contentsOf(saved)
+        past.value = []
+        future.value = []
+      }
+      dirty.value = pending
       conflict.value = null
-      past.value = []
-      future.value = []
-      status.value = 'ready'
+      ensureSelectionExists()
+      await useDeviceStore().load()
       return true
     } catch (cause) {
-      if (cause instanceof HttpError && cause.code === 'REVISION_CONFLICT') {
-        const details = cause.details as { currentRevision?: number } | undefined
-        conflict.value = { currentRevision: details?.currentRevision ?? floor.value.revision + 1 }
-      }
       error.value = describeError(cause)
-      status.value = 'ready'
+      if (cause instanceof HttpError && cause.code === 'REVISION_CONFLICT') {
+        try {
+          const latestHome = await fetchHome()
+          const latest = latestHome?.floors.find(entry => entry.id === base.id)
+          if (latest && latestHome) {
+            home.value = latestHome
+            const { collisions } = mergeFloor(contentsOf(base), draft.value, latest)
+            conflict.value = { latest, collisions }
+          }
+        } catch (reason) {
+          error.value = describeError(reason)
+        }
+      }
       return false
     } finally {
+      status.value = 'ready'
       saving.value = false
     }
   }
@@ -312,7 +351,7 @@ export const useLayoutStore = defineStore('layout', () => {
 
   function undo(): void {
     const previous = past.value[past.value.length - 1]
-    if (!previous || !draft.value) return
+    if (!previous || !draft.value || loading.value || conflict.value) return
     future.value = [cloneContents(draft.value), ...future.value].slice(0, MAX_HISTORY)
     past.value = past.value.slice(0, -1)
     draft.value = cloneContents(previous)
@@ -322,7 +361,7 @@ export const useLayoutStore = defineStore('layout', () => {
 
   function redo(): void {
     const next = future.value[0]
-    if (!next || !draft.value) return
+    if (!next || !draft.value || loading.value || conflict.value) return
     past.value = [...past.value, cloneContents(draft.value)].slice(-MAX_HISTORY)
     future.value = future.value.slice(1)
     draft.value = cloneContents(next)
@@ -694,7 +733,8 @@ export const useLayoutStore = defineStore('layout', () => {
     setFloor,
     save,
     acceptServerVersion,
-    keepLocalDraft,
+    combineChanges,
+    syncHome,
     beginGesture,
     undo,
     redo,

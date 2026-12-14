@@ -52,6 +52,7 @@ export interface DeviceCommandMessage {
 }
 
 export type DeviceEvent =
+  | { type: 'workspace.changed'; data: { scope: 'layout' | 'catalog' | 'scenes' } }
   | DeviceStateMessage
   | DeviceCommandMessage
   | SceneRunMessage

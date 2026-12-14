@@ -47,7 +47,12 @@ async function request<T>(
     body: body === undefined ? undefined : JSON.stringify(body),
     signal,
   })
-  if (!response.ok) throw await errorFrom(response)
+  if (!response.ok) {
+    if (response.status === 401 && !path.startsWith('/api/auth/')) {
+      window.dispatchEvent(new Event('session-expired'))
+    }
+    throw await errorFrom(response)
+  }
   if (response.status === 204) return undefined as T
   return response.json() as Promise<T>
 }

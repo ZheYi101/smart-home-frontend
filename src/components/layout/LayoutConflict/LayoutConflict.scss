@@ -1,0 +1,10 @@
+.change {
+  margin: 14px 0;
+  padding: 10px 14px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  legend { font-weight: 600; }
+  label { display: block; padding: 6px 0; overflow-wrap: anywhere; }
+  input { accent-color: var(--accent); }
+}

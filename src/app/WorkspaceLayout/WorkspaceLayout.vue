@@ -1,9 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import AppButton from '@/components/ui/AppButton/AppButton.vue'
 import { checkBackend } from '@/services/system/health'
 import { useCatalogStore } from '@/stores/catalog'
+import LayoutConflict from '@/components/layout/LayoutConflict/LayoutConflict.vue'
+import { useLayoutStore } from '@/stores/layout'
+import { useSceneStore } from '@/stores/scenes'
+import { useSessionStore } from '@/stores/session'
 import { useDeviceStore } from '@/stores/devices'
 
 const navigation = [
@@ -15,6 +19,9 @@ const navigation = [
 ]
 const backendStatus = ref<'pending' | 'ready' | 'unavailable'>('pending')
 const labels = { pending: '检查后端', ready: '后端已连接', unavailable: '后端连接失败' }
+const session = useSessionStore()
+const layout = useLayoutStore()
+const scenes = useSceneStore()
 const deviceStore = useDeviceStore()
 const catalogStore = useCatalogStore()
 const { connection: realtimeConnection } = storeToRefs(deviceStore)
@@ -42,14 +49,41 @@ async function refreshStatus() {
     if (!current.signal.aborted) backendStatus.value = 'unavailable'
   }
 }
+function warnUnsaved(event: BeforeUnloadEvent) {
+  if (!layout.dirty && !layout.saving) return
+  event.preventDefault()
+  event.returnValue = true
+}
+
+const unsubscribe = deviceStore.subscribe(event => {
+  if (event.type !== 'workspace.changed') return
+  const { scope } = event.data
+  if (scope === 'layout') void layout.syncHome()
+  if (scope === 'catalog') void catalogStore.load(true)
+  if (scope !== 'scenes') void deviceStore.load()
+  if (scenes.loaded || scenes.loading) void scenes.load()
+})
+
+watch(realtimeConnection, state => {
+  if (state !== 'open') return
+  void session.check()
+  void layout.syncHome()
+  void catalogStore.load(true)
+  if (scenes.loaded || scenes.loading) void scenes.load()
+})
+
 onMounted(() => {
+  window.addEventListener('beforeunload', warnUnsaved)
   void refreshStatus()
   deviceStore.connect()
   void deviceStore.load()
   void catalogStore.load()
 })
 onUnmounted(() => {
+  window.removeEventListener('beforeunload', warnUnsaved)
   request?.abort()
+  unsubscribe()
+  scenes.dispose()
   deviceStore.disconnect()
 })
 </script>
@@ -75,12 +109,13 @@ onUnmounted(() => {
           <span :class="['workspace__dot', backendStatus]" aria-hidden="true"></span>
           <span role="status">{{ labels[backendStatus] }}</span>
         </AppButton>
-        <RouterLink to="/login" class="workspace__account">账户</RouterLink>
+        <RouterLink to="/login" class="workspace__account">{{ session.admin ? '管理员' : '成员' }}账户</RouterLink>
       </div>
     </header>
     <main class="workspace__main">
       <RouterView />
     </main>
+    <LayoutConflict v-if="layout.conflict" />
   </div>
 </template>
 

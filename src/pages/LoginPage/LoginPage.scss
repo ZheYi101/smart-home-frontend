@@ -1,0 +1,20 @@
+.account {
+  display: grid;
+  place-items: start center;
+  flex: 1;
+  padding: clamp(24px, 6vh, 64px) 18px;
+
+  &--start {
+    min-height: 100dvh;
+    align-items: center;
+    background: radial-gradient(ellipse at 50% 36%, #fffcf8, var(--canvas) 70%);
+  }
+
+  &__mark { width: 42px; fill: var(--accent-wash); stroke: var(--accent); stroke-width: 3; stroke-linejoin: round; }
+  h1 { font-size: 24px; overflow-wrap: anywhere; }
+  &__panel { width: min(100%, 400px); display: grid; gap: 16px; padding: clamp(20px, 4vw, 34px); }
+  &__identity { display: flex; justify-content: space-between; align-items: center; }
+  &__fields { display: grid; gap: 14px; }
+  .input { min-height: 42px; font-size: 15px; }
+  a { font-size: 14px; }
+}

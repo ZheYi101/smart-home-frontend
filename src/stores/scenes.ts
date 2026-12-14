@@ -169,7 +169,7 @@ export const useSceneStore = defineStore('scenes', () => {
   async function create(payload: CreateScenePayload): Promise<Scene> {
     const created = await createScene(payload)
     scenesVersion += 1
-    scenes.value = [...scenes.value, created]
+    scenes.value = [...scenes.value.filter(item => item.id !== created.id), created]
     return created
   }
 

@@ -1,3 +1,4 @@
+import { useDeviceStore } from './devices'
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import {
@@ -25,25 +26,28 @@ export const useCatalogStore = defineStore('catalog', () => {
   const itemTypesById = computed(() => new Map(itemTypes.value.map(type => [type.id, type])))
   const deviceTypesById = computed(() => new Map(deviceTypes.value.map(type => [type.id, type])))
 
+  let request = 0
   async function load(force = false): Promise<void> {
-    if (loading.value || (loaded.value && !force)) return
+    if ((loading.value || loaded.value) && !force) return
+    const version = ++request
     loading.value = true
     try {
       const [items, devices] = await Promise.all([fetchItemTypes(), fetchDeviceTypes()])
+      if (version !== request) return
       itemTypes.value = items
       deviceTypes.value = devices
       loaded.value = true
       error.value = ''
     } catch (cause) {
-      error.value = describeError(cause)
+      if (version === request) error.value = describeError(cause)
     } finally {
-      loading.value = false
+      if (version === request) loading.value = false
     }
   }
 
   async function addItemType(input: CreateItemTypeInput): Promise<ItemType> {
     const created = await createItemType(input)
-    itemTypes.value = [...itemTypes.value, created]
+    itemTypes.value = [...itemTypes.value.filter(item => item.id !== created.id), created]
     return created
   }
 
@@ -56,12 +60,13 @@ export const useCatalogStore = defineStore('catalog', () => {
 
   async function addDeviceType(input: CreateDeviceTypeInput): Promise<DeviceType> {
     const created = await createDeviceType(input)
-    deviceTypes.value = [...deviceTypes.value, created]
+    deviceTypes.value = [...deviceTypes.value.filter(item => item.id !== created.id), created]
     return created
   }
 
   async function editDeviceType(typeId: string, input: SaveDeviceTypeInput): Promise<DeviceType> {
     const updated = await updateDeviceType(typeId, input)
+    await useDeviceStore().load()
     deviceTypes.value = deviceTypes.value.map(type => (type.id === updated.id ? updated : type))
     return updated
   }

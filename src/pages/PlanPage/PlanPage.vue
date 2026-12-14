@@ -5,6 +5,7 @@ import AppButton from '@/components/ui/AppButton/AppButton.vue'
 import AppDialog from '@/components/ui/AppDialog/AppDialog.vue'
 import InspectorPanel from '@/components/layout/InspectorPanel/InspectorPanel.vue'
 import LibraryPanel from '@/components/layout/LibraryPanel/LibraryPanel.vue'
+import { useSessionStore } from '@/stores/session'
 import { useLayoutStore } from '@/stores/layout'
 import type { CeilingPosition, FloorPosition, ItemType, WallPosition } from '@/types/layout'
 import Plan2D from './Plan2D/Plan2D.vue'
@@ -28,8 +29,9 @@ const tools: { value: EditorTool; label: string; hint: string }[] = [
   { value: 'room', label: '画房间', hint: '逐个添加顶点，回到起点或按 Enter 闭合，Esc 取消。' },
 ]
 
+const session = useSessionStore()
 const store = useLayoutStore()
-const { floor, floors, status, error, dirty, canUndo, canRedo, conflict, selection, saving } = storeToRefs(store)
+const { floor, floors, status, error, dirty, canUndo, canRedo, selection, saving } = storeToRefs(store)
 const mode = ref<ViewMode>('2d')
 const tool = ref<EditorTool>('select')
 const snapEnabled = ref(true)
@@ -40,7 +42,7 @@ let noticeTimer: number | undefined
 
 const toolHint = computed(() => tools.find(choice => choice.value === tool.value)?.hint ?? '')
 const saveLabel = computed(() => (saving.value ? '保存中…' : '保存'))
-const canSave = computed(() => dirty.value && !saving.value)
+const canSave = computed(() => session.admin && dirty.value && !saving.value && !store.loading)
 const saveState = computed(() => {
   if (saving.value) return '正在保存'
   if (dirty.value) return '有未保存改动'
@@ -75,7 +77,7 @@ async function detectRooms(): Promise<void> {
 
 async function save(): Promise<void> {
   const ok = await store.save()
-  if (ok) showStatus('布局已保存。')
+  if (ok) showStatus(dirty.value ? '上一版已保存，后续改动仍在草稿中。' : '布局已保存。')
 }
 
 function removeSelected(): void {
@@ -112,6 +114,7 @@ function nudgeSelected(dx: number, dy: number): void {
 }
 
 function onKeyDown(event: KeyboardEvent): void {
+  if (!session.admin || document.querySelector('dialog[open]')) return
   const target = event.target as HTMLElement | null
   if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
   const modifier = event.ctrlKey || event.metaKey
@@ -187,7 +190,7 @@ onUnmounted(() => {
 <template>
   <section class="plan">
     <header class="plan__toolbar">
-      <div class="plan__group" role="group" aria-label="编辑工具">
+      <div v-if="session.admin" class="plan__group" role="group" aria-label="编辑工具">
         <AppButton
           v-for="choice in tools"
           :key="choice.value"
@@ -199,7 +202,7 @@ onUnmounted(() => {
           {{ choice.label }}
         </AppButton>
       </div>
-      <AppButton size="sm" variant="secondary" :disabled="!store.walls.length" @click="detectRooms">
+      <AppButton v-if="session.admin" size="sm" variant="secondary" :disabled="!store.walls.length" @click="detectRooms">
         识别房间
       </AppButton>
 
@@ -216,26 +219,26 @@ onUnmounted(() => {
         </AppButton>
       </div>
 
-      <label class="plan__snap">
+      <label v-if="session.admin" class="plan__snap">
         <input v-model="snapEnabled" type="checkbox" />
         20cm 网格吸附
       </label>
 
       <label v-if="floors.length > 1" class="plan__floor">
         楼层
-        <select :value="floor?.id" @change="changeFloor">
+        <select :disabled="saving || store.loading" :value="floor?.id" @change="changeFloor">
           <option v-for="entry in floors" :key="entry.id" :value="entry.id">{{ entry.name }}</option>
         </select>
       </label>
 
-      <div class="plan__group plan__group--end" role="group" aria-label="历史操作">
+      <div v-if="session.admin" class="plan__group plan__group--end" role="group" aria-label="历史操作">
         <AppButton size="sm" variant="ghost" :disabled="!canUndo" @click="store.undo()">撤销</AppButton>
         <AppButton size="sm" variant="ghost" :disabled="!canRedo" @click="store.redo()">重做</AppButton>
       </div>
-      <span :class="['plan__save-state', { 'plan__save-state--dirty': dirty }]" role="status">
+      <span v-if="session.admin" :class="['plan__save-state', { 'plan__save-state--dirty': dirty }]" role="status">
         {{ saveState }}
       </span>
-      <AppButton size="sm" variant="primary" :disabled="!canSave" :loading="saving" @click="save">
+      <AppButton v-if="session.admin" size="sm" variant="primary" :disabled="!canSave" :loading="saving" @click="save">
         {{ saveLabel }}
       </AppButton>
     </header>
@@ -255,7 +258,7 @@ onUnmounted(() => {
     </div>
 
     <div v-else class="plan__body">
-      <LibraryPanel @pick="armType" />
+      <LibraryPanel v-if="session.admin" @pick="armType" />
       <div :class="['plan__views', { 'plan__views--split': mode === 'split' }]">
         <Plan2D
           v-show="mode !== '3d'"
@@ -270,26 +273,9 @@ onUnmounted(() => {
     </div>
 
     <footer class="plan__statusbar">
-      <span class="plan__status-text" role="status">{{ notice || toolHint }}</span>
-      <span class="hint">滚轮缩放 · 中键平移 · Ctrl+S 保存 · Ctrl+Z 撤销</span>
+      <span class="plan__status-text" role="status">{{ notice || (session.admin ? toolHint : '点选设备查看状态或操作，户型由管理员维护。') }}</span>
+      <span v-if="session.admin" class="hint">滚轮缩放 · 中键平移 · Ctrl+S 保存 · Ctrl+Z 撤销</span>
     </footer>
-
-    <AppDialog
-      v-if="conflict"
-      title="布局版本冲突"
-      size="compact"
-      @close="conflict = null"
-    >
-      <p class="hint">
-        服务器上的布局已被其他操作更新（当前版本 {{ conflict.currentRevision }}）。
-        你可以载入服务器版本，或保留本地草稿后再次保存。
-      </p>
-      <template #footer>
-        <AppButton size="sm" variant="ghost" @click="conflict = null">稍后处理</AppButton>
-        <AppButton size="sm" variant="secondary" @click="store.acceptServerVersion()">载入服务器版本</AppButton>
-        <AppButton size="sm" variant="primary" @click="store.keepLocalDraft()">保留本地草稿</AppButton>
-      </template>
-    </AppDialog>
 
     <AppDialog
       v-if="pendingFloor"
