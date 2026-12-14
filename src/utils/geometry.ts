@@ -164,7 +164,7 @@ function segmentsCross(start: Point, end: Point, otherStart: Point, otherEnd: Po
     && orientation(otherStart, otherEnd, start) * orientation(otherStart, otherEnd, end) < 0
 }
 
-function segmentsIntersect(start: Point, end: Point, otherStart: Point, otherEnd: Point): boolean {
+export function segmentsIntersect(start: Point, end: Point, otherStart: Point, otherEnd: Point): boolean {
   return pointOnSegment(otherStart, start, end) || pointOnSegment(otherEnd, start, end)
     || pointOnSegment(start, otherStart, otherEnd) || pointOnSegment(end, otherStart, otherEnd)
     || segmentsCross(start, end, otherStart, otherEnd)
@@ -192,7 +192,7 @@ export function polygonCoversPoint(polygon: readonly Point[], point: Point): boo
 }
 
 // 边界上的点也属于房间。严格相交意味着越界，经过多边形顶点的情况分段检查。
-function coversSegment(outer: readonly Point[], start: Point, end: Point) {
+export function coversSegment(outer: readonly Point[], start: Point, end: Point) {
   if (!polygonCoversPoint(outer, start) || !polygonCoversPoint(outer, end)
     || outer.some((point, edge) => segmentsCross(start, end, point, outer[(edge + 1) % outer.length]))) {
     return false

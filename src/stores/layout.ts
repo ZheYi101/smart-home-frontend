@@ -42,7 +42,8 @@ import {
   wallItemRooms,
   wallLength,
 } from '@/utils/geometry'
-import { detectClosedRooms, filterNewRooms } from '@/utils/roomDetection'
+import { recognizeRooms, type Detection } from '@/utils/roomDetection'
+import { edges, geometryIssue, missingWallParts, moveCorner, roomIssue, wallIssue } from '@/utils/drawing'
 
 type Status = 'idle' | 'loading' | 'ready' | 'saving' | 'error'
 
@@ -85,7 +86,7 @@ function describeError(cause: unknown): string {
     if (cause.code === 'REVISION_CONFLICT') return '布局已被其他操作更新，请重新载入后再保存。'
     return cause.message
   }
-  if (cause instanceof TypeError) return '无法连接后端，请确认服务已启动。'
+  if (cause instanceof TypeError) return '暂时无法连接，请检查网络后重试。'
   return cause instanceof Error ? cause.message : '请求失败，请稍后重试'
 }
 
@@ -375,14 +376,14 @@ export const useLayoutStore = defineStore('layout', () => {
     }
   }
 
-  async function updateHouse(input: SaveHomeInput) {
+  async function updateHouse(input: SaveHomeInput, targetId?: string) {
     if (!floor.value || dirty.value || loading.value || saving.value) throw new Error('请先保存当前楼层。')
     if (home.value?.revision !== input.revision) throw new Error('整屋已更新，请关闭设置后重新核对。')
     ++readSequence
     status.value = 'loading'
     try {
       const saved = await saveHome(input)
-      const target = saved.floors.find(entry => entry.id === floor.value?.id) ?? saved.floors[0]
+      const target = saved.floors.find(entry => entry.id === (targetId ?? floor.value?.id)) ?? saved.floors[0]
       activate(saved, target)
       await useDeviceStore().load()
     } finally {
@@ -431,22 +432,45 @@ export const useLayoutStore = defineStore('layout', () => {
     ensureSelectionExists()
   }
 
+  function newWall(start: Point, end: Point): Wall {
+    return { id: createId('wall'), start: { ...start }, end: { ...end },
+      thicknessCm: DEFAULT_WALL_THICKNESS, heightCm: floorHeightCm.value }
+  }
+
   function addWall(start: Point, end: Point): Wall | null {
-    if (!draft.value) return null
-    if (Math.hypot(end.xCm - start.xCm, end.yCm - start.yCm) < 10) return null
-    const wall: Wall = {
-      id: createId('wall'),
-      start: { ...start },
-      end: { ...end },
-      thicknessCm: DEFAULT_WALL_THICKNESS,
-      heightCm: floorHeightCm.value,
-    }
-    apply(contents => { contents.walls.push(wall) })
-    return wall
+    if (!draft.value || loading.value || conflict.value || wallIssue(start, end, boundary.value, walls.value)) return null
+    const parts = missingWallParts(start, end, walls.value).map(part => newWall(part.start, part.end))
+    apply(contents => { contents.walls.push(...parts) })
+    return parts[parts.length - 1]
+  }
+
+  function wallsFor(vertices: Point[]) {
+    return edges(vertices).flatMap(({ start, end }) => missingWallParts(start, end, walls.value))
+      .map(part => newWall(part.start, part.end))
+  }
+
+  function addOuterWalls() {
+    const added = wallsFor(boundary.value)
+    if (added.length) apply(contents => { contents.walls.push(...added) })
+    return added.length
+  }
+
+  function editGeometry(mutate: (contents: FloorContents) => void, history: boolean) {
+    if (!draft.value || loading.value || conflict.value) return
+    const next = cloneContents(draft.value)
+    mutate(next)
+    const issue = geometryIssue(draft.value, next, boundary.value)
+    if (issue) { error.value = issue; return }
+    if (sameFloorContents(toRaw(draft.value), next)) { error.value = ''; return }
+    apply(contents => Object.assign(contents, next), history)
   }
 
   function updateWall(wallId: string, changes: Partial<Wall>, history = true): void {
-    apply(contents => reshapeWall(contents, wallId, changes), history)
+    editGeometry(contents => reshapeWall(contents, wallId, changes), history)
+  }
+
+  function moveVertex(previous: Point, next: Point) {
+    editGeometry(contents => moveCorner(contents, previous, next), false)
   }
 
   function removeWall(wallId: string): void {
@@ -459,17 +483,23 @@ export const useLayoutStore = defineStore('layout', () => {
     ensureSelectionExists()
   }
 
-  function addRoom(vertices: Point[], name?: string): Room | null {
-    if (!draft.value || vertices.length < 3) return null
-    const room: Room = {
-      id: createId('room'),
-      name: name ?? uniqueRoomName(draft.value.rooms),
-      roomType: 'other',
-      floorOffsetCm: 0,
-      ceilingHeightCm: floorHeightCm.value,
-      vertices: vertices.map(point => ({ ...point })),
+  function newRoom(vertices: Point[], existing: Room[]): Room {
+    return {
+      id: createId('room'), name: uniqueRoomName(existing), roomType: 'other',
+      floorOffsetCm: 0, ceilingHeightCm: floorHeightCm.value,
+      vertices: vertices.map(({ xCm, yCm }) => ({ xCm, yCm })),
     }
-    apply(contents => { contents.rooms.push(room) })
+  }
+
+  function addRoom(vertices: Point[], name?: string, withWalls = false): Room | null {
+    if (!draft.value || loading.value || conflict.value || roomIssue(vertices, boundary.value, rooms.value)) return null
+    const room = newRoom(vertices, draft.value.rooms)
+    if (name) room.name = name
+    const added = withWalls ? wallsFor(vertices) : []
+    apply(contents => {
+      contents.rooms.push(room)
+      contents.walls.push(...added)
+    })
     return room
   }
 
@@ -491,24 +521,14 @@ export const useLayoutStore = defineStore('layout', () => {
     ensureSelectionExists()
   }
 
-  function detectRooms(): number {
-    if (!draft.value) return 0
-    const candidates = detectClosedRooms(draft.value.walls)
-    const fresh = filterNewRooms(candidates, draft.value.rooms)
-    if (fresh.length === 0) return 0
-    apply(contents => {
-      for (const vertices of fresh) {
-        contents.rooms.push({
-          id: createId('room'),
-          name: uniqueRoomName(contents.rooms),
-          roomType: 'other',
-          floorOffsetCm: 0,
-          ceilingHeightCm: floorHeightCm.value,
-          vertices,
-        })
-      }
-    })
-    return fresh.length
+  function detectRooms(): Detection | null {
+    if (!draft.value || loading.value || conflict.value) return null
+    const result = recognizeRooms(draft.value, boundary.value, newRoom)
+    if (result.added) {
+      apply(contents => Object.assign(contents, result.next))
+      ensureSelectionExists()
+    }
+    return result
   }
 
   function itemRoomFor(candidate: Item): Room | undefined {
@@ -807,7 +827,9 @@ export const useLayoutStore = defineStore('layout', () => {
     select,
     clearSelection,
     addWall,
+    addOuterWalls,
     updateWall,
+    moveVertex,
     removeWall,
     addRoom,
     updateRoom,

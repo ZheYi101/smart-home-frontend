@@ -1,5 +1,6 @@
 .plan2d {
   position: relative;
+  container-type: inline-size;
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -11,7 +12,8 @@
     width: 100%;
     height: 100%;
     touch-action: none;
-    cursor: crosshair;
+    cursor: default;
+    &--draw, &--draw * { cursor: crosshair !important; }
   }
 
   &__grid-line { fill: none; stroke: #ded4c6; stroke-width: .6; vector-effect: non-scaling-stroke; opacity: .55; }
@@ -26,7 +28,7 @@
   }
 
   &__room {
-    fill: #f3ece1;
+    fill: rgb(240 230 215 / 72%);
     stroke: #d8c8b4;
     stroke-width: 1;
     vector-effect: non-scaling-stroke;
@@ -120,10 +122,55 @@
   }
 
   &__draft {
+    color: var(--accent);
     pointer-events: none;
-
-    line, polyline { stroke: var(--accent); stroke-dasharray: 6 4; vector-effect: non-scaling-stroke; }
-    circle { fill: var(--accent); }
+    &--bad { color: var(--danger); }
+    path, polygon, polyline, circle {
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 2;
+      vector-effect: non-scaling-stroke;
+    }
+    path { stroke-width: 1; stroke-dasharray: 3 5; opacity: .38; }
+    polygon { fill: currentColor; fill-opacity: .12; stroke-dasharray: 6 4; stroke-width: 1.5; }
+    polyline { stroke-width: 2.4; }
+    .plan2d__box { stroke: transparent; }
+    circle { fill: var(--paper); }
+    .plan2d__start { fill: currentColor; stroke: #fff; }
+    .plan2d__target { fill: currentColor; fill-opacity: .25; }
+    .plan2d__ring { fill: none; stroke-width: 1.5; }
+  }
+  &__meter, &__draft-actions {
+    display: flex;
+    position: absolute;
+    align-items: center;
+    gap: 7px;
+    padding: 4px;
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    background: rgb(255 255 255 / 96%);
+    box-shadow: 0 3px 14px #47322412;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  &__draft-actions {
+    left: 12px;
+    bottom: 12px;
+    max-width: calc(100% - 24px);
+    flex-wrap: wrap;
+    span { padding: 4px 6px; color: var(--muted); }
+  }
+  &__meter {
+    left: 50%;
+    top: 9px;
+    transform: translateX(-50%);
+    padding: 6px 11px;
+    width: max-content;
+    max-width: calc(100% - 20px);
+    pointer-events: none;
+    color: var(--accent);
+    span + span, strong + span { padding-left: 9px; border-left: 1px solid var(--line); }
+    &--invalid { color: var(--danger); border-color: #efd2d2; }
   }
 
   &__preview {
@@ -161,6 +208,12 @@
 
       &:hover { background: var(--surface); }
     }
+  }
+
+  @container (max-width: 462px) {
+    &__draft-actions ~ &__zoom { bottom: 65px; right: 6px; }
+    &__draft-actions { bottom: 6px; left: 6px; max-width: calc(100% - 12px); gap: 2px; }
+    &__draft-actions span { padding: 3px; }
   }
 
   &__fit { padding-inline: 8px; font-size: 12px !important; }

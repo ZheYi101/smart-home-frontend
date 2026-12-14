@@ -1,6 +1,22 @@
 .plan {
   display: flex;
-  height: calc(100dvh - 68px);
+  position: relative;
+  height: calc(100dvh - var(--workspace-header, 68px));
+  &__toast {
+    position: absolute;
+    bottom: 78px;
+    left: 50%;
+    z-index: 3;
+    pointer-events: none;
+    background: #382f27f2;
+    color: white;
+    border-radius: 12px;
+    padding: 9px 14px;
+    font-size: 13px;
+    width: max-content;
+    max-width: 90%;
+    transform: translateX(-50%);
+  }
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
@@ -10,8 +26,9 @@
     flex: none;
     flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
-    padding: 8px 12px;
+    gap: 6px;
+    padding: 7px 12px;
+    :deep(.app-button) { padding-inline: 9px; }
     border-bottom: 1px solid var(--line);
     background: var(--paper);
   }
@@ -36,7 +53,8 @@
     white-space: nowrap;
 
     select {
-      min-height: 30px;
+      max-width: 118px;
+      min-height: 32px;
       padding: 3px 8px;
       border: 1px solid var(--line);
       border-radius: 7px;
@@ -67,7 +85,15 @@
   }
 
   &__error {
-    flex: none;
+    position: absolute;
+    top: 60px;
+    left: 50%;
+    z-index: 3;
+    transform: translateX(-50%);
+    max-width: 90%;
+    width: max-content;
+    border-radius: 10px;
+    pointer-events: none;
     padding: 8px 12px;
     border-bottom: 1px solid #f0c9c7;
     background: var(--danger-wash);
@@ -123,7 +149,7 @@
   }
 }
 
-@media (max-width: 1180px) {
+@media (max-width: 1020px) {
   .plan__body {
     flex-direction: column;
     overflow: auto;
@@ -135,7 +161,10 @@
     &--split { flex-direction: column; min-height: 670px; }
     &--split > * + * { border-left: 0; border-top: 1px solid var(--line); }
   }
-  .plan__toolbar { gap: 5px; }
+  .plan__toolbar { gap: 4px; padding: 6px; }
+  .plan__toolbar :deep(.app-button) { min-height: 31px; padding-inline: 7px; }
+  .plan__toast { bottom: 34px; }
+  .plan { min-height: 470px; }
   .plan__statusbar > :last-child:not(:first-child) { display: none; }
   .plan__body :deep(.library),
   .plan__body :deep(.inspector) {

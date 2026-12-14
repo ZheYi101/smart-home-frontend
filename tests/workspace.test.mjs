@@ -347,3 +347,146 @@ test('门锁和开门指令标记为二次确认，未授权的能力不可下�
   caps[0].writable = false
   assert.throws(() => parse('解锁智能门'))
 })
+
+const { drawingSnap, missingWallParts, pointIssue, rectangle, roomIssue, roomsOverlap, wallIssue } = await moduleFor('utils/drawing')
+const { detectClosedRooms, filterNewRooms } = await moduleFor('utils/roomDetection')
+const { polygonArea } = await moduleFor('utils/geometry')
+
+function emptyFloor() {
+  house = home({ ...floor(), walls: [], rooms: [] })
+  return store.reload()
+}
+
+test('拖出相邻矩形自动复用共墙，各房间与新增墙体一次撤销', async () => {
+  await emptyFloor()
+  store.addRoom(rect(0, 400), '客厅', true)
+  const ids = store.walls.map(w => w.id)
+  store.addRoom(rect(400, 800).reverse(), '卧室', true)
+  assert.equal(store.walls.length, 7)
+  assert.equal(store.detectRooms().added, 0)
+  assert.equal(store.rooms.length, 2)
+  store.undo()
+  assert.deepEqual(store.walls.map(w => w.id), ids)
+  assert.equal(store.rooms.length, 1)
+  store.redo()
+  assert.equal(store.walls.length, 7)
+  assert.equal(store.addRoom(rect(400, 800), '重叠', true), null)
+  assert.equal(store.walls.length, 7)
+})
+
+test('局部共墙只补空段，反向重复、零长度与穿出凹形楼层的墙被拒绝', () => {
+  const middle = { ...wall('p', 100), start: pt(100, 300), end: pt(100, 150) }
+  assert.deepEqual(missingWallParts(pt(100, 0), pt(100, 600), [middle]),
+    [{ start: pt(100, 0), end: pt(100, 150) }, { start: pt(100, 300), end: pt(100, 600) }])
+  assert.match(wallIssue(middle.end, middle.start, rect(0, 800), [middle]), /已有/)
+  assert.match(wallIssue(middle.end, middle.end, rect(0, 800), []), /10 cm/)
+  const concave = [pt(0, 0), pt(800, 0), pt(800, 600), pt(600, 600), pt(600, 300), pt(400, 300), pt(400, 600), pt(0, 600)]
+  assert.match(wallIssue(pt(100, 500), pt(700, 500), concave, []), /轮廓/)
+  assert.match(pointIssue([pt(100, 500)], pt(700, 500), concave), /穿出/)
+})
+
+test('楼层边界、起点、水平约束和非网格墙中点均可吸附', () => {
+  const opts = { walls: [wall('off', 305)], rooms: [], boundary: rect(0, 800), tolerance: 12, grid: true }
+  assert.deepEqual(drawingSnap(pt(300, 211), opts).point, pt(305, 220))
+  assert.deepEqual(drawingSnap(pt(199, -3), opts).point, pt(200, 0))
+  assert.deepEqual(drawingSnap(pt(108, 129), { ...opts, first: pt(104, 134) }).point, pt(104, 134))
+  assert.deepEqual(drawingSnap(pt(448, 341), { ...opts, origin: pt(200, 303), lockAxis: true }).point, pt(440, 303))
+  assert.deepEqual(drawingSnap(pt(298, 211), { ...opts, free: true }).point, pt(298, 211))
+})
+
+test('点绘防止自交、轮廓重叠与顶点重复，允许同边和凹口内独立房间', () => {
+  const around = [pt(0, 0), pt(700, 0), pt(700, 600), pt(580, 600), pt(580, 90), pt(120, 90), pt(120, 600), pt(0, 600)]
+  const inside = rectangle(pt(120, 90), pt(580, 600))
+  assert.equal(roomsOverlap(around, inside), false)
+  assert.equal(filterNewRooms([inside, around], []).length, 2)
+  assert.equal(roomsOverlap(around, rect(100, 130)), true)
+  assert.equal(roomsOverlap(inside, [...inside].reverse()), true)
+  assert.equal(roomsOverlap(rect(40, 200), rect(180, 350)), true)
+  assert.equal(roomsOverlap(rect(40, 200), rect(200, 350)), false)
+  const path = [pt(0, 0), pt(200, 200), pt(200, 0)]
+  assert.match(pointIssue(path, pt(0, 200), rect(0, 800)), /相交/)
+  assert.match(pointIssue(path, pt(200, 0), rect(0, 800)), /已经/)
+  assert.match(roomIssue([...path, pt(0, 200)], rect(0, 800), []), /交叉/)
+  assert.match(roomIssue(rect(398, 500), rect(0, 800), [floor().rooms[0]]), /甲/)
+})
+
+test('外墙和十字隔墙识别四室，悬空支线不丢面，重复识别无副作用', async () => {
+  await emptyFloor()
+  assert.equal(store.addOuterWalls(), 4)
+  assert.equal(store.addOuterWalls(), 0)
+  store.addWall(pt(400, 600), pt(400, 0))
+  store.addWall(pt(800, 300), pt(0, 300))
+  store.addWall(pt(120, 120), pt(120, 300))
+  const faces = detectClosedRooms([...store.walls].reverse())
+  assert.equal(faces.length, 4)
+  assert.equal(faces.reduce((total, p) => total + polygonArea(p), 0), 480000)
+  assert.equal(store.detectRooms().added, 4)
+  assert.equal(store.detectRooms().added, 0)
+  store.undo()
+  assert.equal(store.rooms.length, 0)
+  assert.equal(store.walls.length, 7)
+})
+
+test('隔墙分间保留大房间编号并调整物品归属，穿过家具时保留原房间', async () => {
+  await emptyFloor()
+  const original = store.addRoom(rect(0, 800), '起居室', true)
+  const item = store.addItem(type('floor'), { point: pt(690, 250) }).value
+  store.addWall(pt(500, 0), pt(500, 600))
+  const split = store.detectRooms()
+  assert.deepEqual(split.divided, ['起居室'])
+  assert.equal(store.rooms[0].id, original.id)
+  assert.equal(store.rooms[1].id, store.items[0].roomId)
+  assert.equal(store.items[0].id, item.id)
+  store.undo()
+  assert.equal(store.items[0].roomId, original.id)
+  store.undo()
+  store.addWall(pt(690, 0), pt(690, 600))
+  const blocked = store.detectRooms()
+  assert.equal(blocked.added, 0)
+  assert.match(blocked.blocked[0], /测试物品/)
+  assert.equal(store.rooms.length, 1)
+  assert.equal(store.items[0].roomId, original.id)
+})
+
+test('多层新建直接进入新楼层，保留底层和各层真实标高', async () => {
+  const settings = settingsFor(house)
+  settings.levels.push({ id: 'upper', name: '阁楼', heightCm: 250, inherit: true, boundary: [] })
+  const input = houseInput(house, settings)
+  request = (path, method, body) => {
+    assert.equal(path, '/api/home')
+    assert.equal(method, 'PUT')
+    house = { ...house, revision: 2, floors: body.floors.map((f, i) => ({
+      ...f, level: i, elevationCm: i ? 280 : 0, revision: i ? 0 : 2, homeRevision: 2,
+    })) }
+    return response(house)
+  }
+  await store.updateHouse(input, 'upper')
+  assert.equal(store.floor.id, 'upper')
+  assert.equal(store.floor.elevationCm, 280)
+  assert.equal(store.floorHeightCm, 250)
+  assert.equal(store.rooms.length, 0)
+  assert.equal(await store.setFloor('f'), true)
+  assert.equal(store.rooms.length, 2)
+})
+
+test('拖动房间顶点同步相邻墙角，拒绝越界和交叉，丁字端点沿长墙滑动', async () => {
+  await emptyFloor()
+  store.addRoom(rect(0, 400), '客厅', true)
+  store.addRoom(rect(400, 800), '卧室', true)
+  store.beginGesture()
+  store.moveVertex(pt(400, 0), pt(500, 0))
+  assert.deepEqual(store.rooms[0].vertices[1], pt(500, 0))
+  assert.deepEqual(store.rooms[1].vertices[0], pt(500, 0))
+  assert.equal(store.walls.filter(w => w.start.xCm === 500 || w.end.xCm === 500).length, 3)
+  store.moveVertex(pt(500, 0), pt(500, -100))
+  assert.equal(store.rooms[0].vertices[1].yCm, 0)
+  assert.match(store.error, /超出/)
+  store.endGesture()
+  store.undo()
+  assert.deepEqual(store.rooms[0].vertices[1], pt(400, 0))
+  store.addWall(pt(400, 250), pt(800, 250))
+  store.detectRooms()
+  assert.equal(store.rooms[2].name, '房间 3')
+  store.moveVertex(pt(400, 250), pt(500, 260))
+  assert.deepEqual(store.walls.at(-1).start, pt(400, 260))
+})

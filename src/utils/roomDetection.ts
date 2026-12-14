@@ -1,5 +1,6 @@
-import type { Point, Room, Wall } from '../types/layout'
-import { pointInPolygon, polygonCenter } from './geometry'
+import type { FloorContents, Point, Room, Wall } from '../types/layout'
+import { doorwayRoomPair, findItemRoom, isSimplePolygon, openingRoomId, polygonArea, polygonCoversPolygon } from './geometry'
+import { roomsOverlap } from './drawing'
 
 const MERGE_TOLERANCE_CM = 1
 const MIN_ROOM_AREA_CM2 = 5000
@@ -161,6 +162,18 @@ export function detectClosedRooms(walls: readonly Wall[]): Point[][] {
       - Math.atan2(nodes[right].yCm - origin.yCm, nodes[right].xCm - origin.xCm))
   }
 
+  // 先剥掉悬空枝条。否则从未闭合的支线出发时，会把相连的闭合面一起截掉。
+  const leaves = [...adjacency.keys()].filter(id => adjacency.get(id)?.length === 1)
+  while (leaves.length) {
+    const id = leaves.pop()!
+    const [other] = adjacency.get(id) ?? []
+    if (other === undefined) continue
+    adjacency.set(id, [])
+    const rest = adjacency.get(other)!.filter(next => next !== id)
+    adjacency.set(other, rest)
+    if (rest.length === 1) leaves.push(other)
+  }
+
   const visited = new Set<string>()
   const seenFaces = new Set<string>()
   const faces: Point[][] = []
@@ -189,7 +202,7 @@ export function detectClosedRooms(walls: readonly Wall[]): Point[][] {
       if (simplified.length < 3) continue
 
       const boundary = simplified.map(id => ({ xCm: nodes[id].xCm, yCm: nodes[id].yCm }))
-      if (signedArea(boundary) <= MIN_ROOM_AREA_CM2) continue
+      if (signedArea(boundary) < MIN_ROOM_AREA_CM2 || !isSimplePolygon(boundary)) continue
       const key = boundary
         .map(point => `${Math.round(point.xCm)},${Math.round(point.yCm)}`)
         .sort()
@@ -204,14 +217,72 @@ export function detectClosedRooms(walls: readonly Wall[]): Point[][] {
 }
 
 export function filterNewRooms(candidates: readonly Point[][], existing: readonly Room[]): Point[][] {
-  return candidates.filter((candidate, index) => {
-    const center = polygonCenter(candidate)
-    const containsOtherCandidate = candidates.some((other, otherIndex) =>
-      otherIndex !== index && pointInPolygon(polygonCenter(other), candidate))
-    if (containsOtherCandidate) return false
-    return !existing.some(room => {
-      const roomCenter = polygonCenter(room.vertices)
-      return pointInPolygon(center, room.vertices) || pointInPolygon(roomCenter, candidate)
+  const result: Point[][] = []
+  // 嵌套闭环无法表示为带洞房间，只取内圈。凹多边形的质心可能落到邻室。
+  for (const candidate of [...candidates].sort((a, b) => polygonArea(a) - polygonArea(b))) {
+    if (existing.some(room => roomsOverlap(room.vertices, candidate))) continue
+    if (result.some(other => roomsOverlap(other, candidate))) continue
+    result.push(candidate)
+  }
+  return result
+}
+
+export interface Detection {
+  next: FloorContents
+  added: number
+  divided: string[]
+  blocked: string[]
+}
+
+/** 只分割完整铺满原房间的闭合面。在副本中同步归属，物品跨隔墙时不改变房间。 */
+export function recognizeRooms(
+  source: FloorContents, boundary: Point[], makeRoom: (vertices: Point[], existing: Room[]) => Room,
+): Detection {
+  const next: FloorContents = JSON.parse(JSON.stringify(source))
+  const candidates = filterNewRooms(detectClosedRooms(next.walls)
+    .filter(vertices => polygonCoversPolygon(boundary, vertices)), [])
+  const divided: string[] = []
+  const blocked: string[] = []
+  const spaces = filterNewRooms(candidates, source.rooms)
+  for (const vertices of spaces) next.rooms.push(makeRoom(vertices, next.rooms))
+  for (const room of source.rooms) {
+    const parts = candidates.filter(vertices => polygonCoversPolygon(room.vertices, vertices))
+      .sort((a, b) => polygonArea(b) - polygonArea(a))
+    if (parts.length < 2) continue
+    const total = parts.reduce((sum, vertices) => sum + polygonArea(vertices), 0)
+    if (Math.abs(total - polygonArea(room.vertices)) > .01) {
+      blocked.push('“' + room.name + '”内的隔墙没有完整连接到边界。')
+      continue
+    }
+    const children: Room[] = [{ ...room, vertices: parts[0] }]
+    for (const vertices of parts.slice(1)) {
+      const child = makeRoom(vertices, [...next.rooms, ...children.slice(1)])
+      children.push({ ...child, floorOffsetCm: room.floorOffsetCm, ceilingHeightCm: room.ceilingHeightCm })
+    }
+    const all = next.rooms.flatMap(existing => existing.id === room.id ? children : [existing])
+    const wall = (id?: string | null) => next.walls.find(entry => entry.id === id)
+    const moves = next.items.filter(item => item.roomId === room.id).map(item => ({
+      item, to: findItemRoom(children, item, wall(item.wallId)),
+    }))
+    const doors = next.doorways.filter(door => door.roomIds.includes(room.id)).map(door => {
+      const edge = wall(door.wallId)
+      return { door, pair: edge && doorwayRoomPair(all, edge, door.offsetCm, door.widthCm) }
     })
-  })
+    const windows = next.windows.filter(win => win.roomId === room.id).map(win => {
+      const edge = wall(win.wallId)
+      return { win, id: edge && openingRoomId(children, edge, win.offsetCm, win.widthCm) }
+    })
+    const crossed = moves.find(move => !move.to)?.item ?? doors.find(move => !move.pair)?.door ??
+      windows.find(move => !move.id)?.win
+    if (crossed) {
+      blocked.push('隔墙经过“' + crossed.name + '”，请先移动它，再识别“' + room.name + '”。')
+      continue
+    }
+    next.rooms = all
+    moves.forEach(({ item, to }) => { item.roomId = to!.id })
+    doors.forEach(({ door, pair }) => { door.roomIds = pair! })
+    windows.forEach(({ win, id }) => { win.roomId = id! })
+    divided.push(room.name)
+  }
+  return { next, added: next.rooms.length - source.rooms.length, divided, blocked }
 }

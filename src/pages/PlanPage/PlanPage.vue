@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, h, onMounted, onUnmounted, ref } from 'vue'
+import { computed, defineAsyncComponent, h, onMounted, onUnmounted, ref, watch } from 'vue'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
+import { useCatalogStore } from '@/stores/catalog'
 import { storeToRefs } from 'pinia'
 import AppButton from '@/components/ui/AppButton/AppButton.vue'
 import AppDialog from '@/components/ui/AppDialog/AppDialog.vue'
@@ -25,9 +27,9 @@ const modes: { value: ViewMode; label: string }[] = [
   { value: '3d', label: '三维' },
 ]
 const tools: { value: EditorTool; label: string; hint: string }[] = [
-  { value: 'select', label: '选择', hint: '点选房间、墙体、门窗或物品；拖动可移动，Delete 删除。' },
-  { value: 'wall', label: '画墙', hint: '连续点击确定墙段，Esc 结束；墙高与厚度可在检查器修改。' },
-  { value: 'room', label: '画房间', hint: '逐个添加顶点，回到起点或按 Enter 闭合，Esc 取消。' },
+  { value: 'select', label: '选择', hint: '选择房间、墙体、门窗或物品，拖动可移动。' },
+  { value: 'wall', label: '画墙', hint: '点两端或拖动建墙，Shift 锁定方向，Esc 结束，闭合后可识别房间。' },
+  { value: 'room', label: '画房间', hint: '拖出矩形或逐点画房间，Enter 闭合，退格撤回一点，Esc 取消。' },
 ]
 
 const session = useSessionStore()
@@ -35,6 +37,36 @@ const store = useLayoutStore()
 const { floor, floors, status, error, dirty, canUndo, canRedo, selection, saving } = storeToRefs(store)
 const mode = ref<ViewMode>('2d')
 const tool = ref<EditorTool>('select')
+const canvas = ref<InstanceType<typeof Plan2D> | null>(null)
+const withWalls = ref(true)
+const unfinished = computed(() => !!canvas.value?.unfinished)
+const addLevel = ref(false)
+const route = useRoute()
+const router = useRouter()
+const catalog = useCatalogStore()
+const leaving = ref(false)
+let resume: ((answer: boolean) => void) | undefined
+
+// 轮廓闭合前还没有写入楼层草稿，不能随路由或工具切换默默丢弃。
+onBeforeRouteLeave(() => {
+  if (!unfinished.value) return true
+  resume?.(false)
+  leaving.value = true
+  return new Promise<boolean>(resolve => { resume = resolve })
+})
+function resolveLeave(allow: boolean) {
+  leaving.value = false
+  resume?.(allow)
+  resume = undefined
+}
+function warnDrawing(event: BeforeUnloadEvent) {
+  if (unfinished.value) { event.preventDefault(); event.returnValue = true }
+}
+function drawingHeld() {
+  if (!unfinished.value) return false
+  showStatus('请先完成房间，或取消当前轮廓。')
+  return true
+}
 const snapEnabled = ref(true)
 const armedType = ref<ItemType | null>(null)
 const notice = ref('')
@@ -44,8 +76,9 @@ let noticeTimer: number | undefined
 
 const toolHint = computed(() => tools.find(choice => choice.value === tool.value)?.hint ?? '')
 const saveLabel = computed(() => (saving.value ? '保存中…' : '保存'))
-const canSave = computed(() => session.admin && dirty.value && !saving.value && !store.loading)
+const canSave = computed(() => session.admin && dirty.value && !saving.value && !store.loading && !unfinished.value)
 const saveState = computed(() => {
+  if (unfinished.value) return '轮廓待闭合'
   if (saving.value) return '正在保存'
   if (dirty.value) return '有未保存改动'
   return '已保存'
@@ -58,9 +91,11 @@ function showStatus(message: string): void {
 }
 
 function armType(type: ItemType): void {
+  if (drawingHeld()) return
+  selectTool('select')
   armedType.value = type
   mode.value = '2d'
-  showStatus(`已选中“${type.name}”，在画布上点击落位，按 Esc 取消。`)
+  showStatus(`已选中“${type.name}”，点击画布放置，按住 Shift 连续放置。`)
 }
 
 function disarm(): void {
@@ -68,13 +103,50 @@ function disarm(): void {
 }
 
 function selectTool(value: EditorTool): void {
+  if (tool.value !== value && drawingHeld()) return
+  if (value !== 'select' && mode.value === '3d') mode.value = '2d'
+  if (value !== 'select') store.clearSelection()
   tool.value = value
   armedType.value = null
+  showStatus('')
 }
 
-async function detectRooms(): Promise<void> {
-  const count = store.detectRooms()
-  showStatus(count ? `已识别并创建 ${count} 个房间。` : '没有发现新的闭合房间。')
+function setMode(value: ViewMode) {
+  if (value === '3d') {
+    if (drawingHeld()) return
+    selectTool('select')
+  }
+  mode.value = value
+}
+
+function outerWalls() {
+  if (drawingHeld()) return
+  canvas.value?.resetDrawing()
+  const count = store.addOuterWalls()
+  showStatus(count ? '沿楼层轮廓补了 ' + count + ' 段墙。可以继续添加隔墙。' : '楼层外墙已完整。')
+}
+
+function detectRooms() {
+  if (drawingHeld()) return
+  canvas.value?.resetDrawing()
+  const result = store.detectRooms()
+  if (!result) return
+  const info = result.divided.length ? '已分隔' + result.divided.join('、') + '。' : ''
+  const message = result.added ? info + '新增 ' + result.added + ' 个房间。'
+    : result.blocked.length ? '' : '没有新的闭合区域，请检查墙体端点是否相接。'
+  if (result.added) selectTool('select')
+  showStatus(message + result.blocked.join(' '))
+}
+
+function undo() {
+  showStatus('')
+  if (canvas.value?.hasPath) canvas.value.undoPoint()
+  else store.undo()
+}
+function redo() {
+  showStatus('')
+  if (canvas.value?.hasRedo) canvas.value.redoPoint()
+  else store.redo()
 }
 
 async function save(): Promise<void> {
@@ -120,9 +192,11 @@ function onKeyDown(event: KeyboardEvent): void {
   const target = event.target as HTMLElement | null
   if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
   const modifier = event.ctrlKey || event.metaKey
+  if (event.key === 'Enter' && target?.closest('button,a') && !canvas.value?.hasPath) return
+  if (canvas.value?.handleKey(event)) return
   if (modifier && event.key.toLowerCase() === 's') {
     event.preventDefault()
-    if (canSave.value) void save()
+    if (!drawingHeld() && canSave.value) void save()
     return
   }
   if (modifier && event.key.toLowerCase() === 'z') {
@@ -140,6 +214,7 @@ function onKeyDown(event: KeyboardEvent): void {
     armedType.value = null
     return
   }
+  if (armedType.value) return
   if (event.key === 'Delete' || event.key === 'Backspace') {
     if (!selection.value) return
     event.preventDefault()
@@ -162,8 +237,8 @@ async function changeFloor(event: Event): Promise<void> {
   const select = event.target as HTMLSelectElement
   const id = select.value
   if (!id || id === floor.value?.id) return
-  if (dirty.value) {
-    pendingFloor.value = id
+  if (drawingHeld() || dirty.value) {
+    if (!unfinished.value) pendingFloor.value = id
     select.value = floor.value?.id ?? ''
     return
   }
@@ -171,20 +246,46 @@ async function changeFloor(event: Event): Promise<void> {
   armedType.value = null
 }
 
-async function confirmFloorSwitch(): Promise<void> {
+async function confirmFloorSwitch(saveFirst = false): Promise<void> {
   if (!pendingFloor.value) return
   const target = pendingFloor.value
   pendingFloor.value = null
+  if (saveFirst && (!(await store.save()) || dirty.value)) return
   await store.setFloor(target)
   armedType.value = null
 }
 
+function openSettings(add: boolean) {
+  if (drawingHeld()) return
+  if (dirty.value) {
+    showStatus('请先保存当前楼层，再修改房屋或添加楼层。')
+    return
+  }
+  addLevel.value = add
+  settingsOpen.value = true
+}
+
+watch(() => store.floor?.id, (id, previous) => {
+  if (previous && id !== previous) { selectTool('select'); canvas.value?.resetDrawing() }
+})
+
+watch([() => route.query.place, () => catalog.itemTypes, () => store.floor?.id], ([typeId]) => {
+  if (!session.admin || !store.floor || typeof typeId !== 'string' || !catalog.itemTypes.length) return
+  const type = catalog.itemTypesById.get(typeId)
+  if (type) armType(type)
+  else showStatus('该模板已不可用，请重新选择。')
+  void router.replace({ name: 'plan' })
+}, { immediate: true })
+
 onMounted(() => {
   void store.initialize()
+  window.addEventListener('beforeunload', warnDrawing)
   window.addEventListener('keydown', onKeyDown)
 })
 onUnmounted(() => {
   window.removeEventListener('keydown', onKeyDown)
+  window.removeEventListener('beforeunload', warnDrawing)
+  resolveLeave(false)
   if (noticeTimer) window.clearTimeout(noticeTimer)
 })
 </script>
@@ -192,6 +293,16 @@ onUnmounted(() => {
 <template>
   <section class="plan">
     <header class="plan__toolbar">
+      <label class="plan__floor">
+        <span class="visually-hidden">编辑楼层</span>
+        <select aria-label="编辑楼层" :disabled="saving || store.loading || !floor" :value="floor?.id" @change="changeFloor">
+          <option v-for="entry in floors" :key="entry.id" :value="entry.id">{{ entry.name }}</option>
+        </select>
+      </label>
+      <AppButton v-if="session.admin" size="sm" :disabled="!store.home || saving || store.loading || floors.length >= 100"
+        @click="openSettings(true)">＋ 新增楼层</AppButton>
+      <AppButton v-if="session.admin" size="sm" variant="ghost" :disabled="!store.home || saving || store.loading"
+        @click="openSettings(false)">房屋设置</AppButton>
       <div v-if="session.admin" class="plan__group" role="group" aria-label="编辑工具">
         <AppButton
           v-for="choice in tools"
@@ -215,32 +326,22 @@ onUnmounted(() => {
           size="sm"
           :variant="mode === choice.value ? 'soft' : 'ghost'"
           :aria-pressed="mode === choice.value"
-          @click="mode = choice.value"
+          @click="setMode(choice.value)"
         >
           {{ choice.label }}
         </AppButton>
       </div>
 
-      <label v-if="session.admin" class="plan__snap">
-        <input v-model="snapEnabled" type="checkbox" />
-        20cm 网格吸附
+      <label v-if="session.admin && mode !== '3d'" class="plan__snap">
+        <input v-model="snapEnabled" type="checkbox" />吸附网格
       </label>
-
-      <AppButton v-if="session.admin" size="sm" :disabled="!store.home || dirty || saving || store.loading"
-        :title="dirty ? '请先保存布局' : '编辑房屋轮廓、楼层与高度'" @click="settingsOpen = true">
-        房屋设置
-      </AppButton>
-
-      <label v-if="floors.length > 1" class="plan__floor">
-        楼层
-        <select :disabled="saving || store.loading" :value="floor?.id" @change="changeFloor">
-          <option v-for="entry in floors" :key="entry.id" :value="entry.id">{{ entry.name }}</option>
-        </select>
+      <label v-if="tool === 'room'" class="plan__snap">
+        <input v-model="withWalls" type="checkbox" />同步建墙
       </label>
 
       <div v-if="session.admin" class="plan__group plan__group--end" role="group" aria-label="历史操作">
-        <AppButton size="sm" variant="ghost" :disabled="!canUndo" @click="store.undo()">撤销</AppButton>
-        <AppButton size="sm" variant="ghost" :disabled="!canRedo" @click="store.redo()">重做</AppButton>
+        <AppButton size="sm" variant="ghost" :disabled="!canUndo && !canvas?.hasPath" @click="undo">撤销</AppButton>
+        <AppButton size="sm" variant="ghost" :disabled="!canRedo && !canvas?.hasRedo" @click="redo">重做</AppButton>
       </div>
       <span v-if="session.admin" :class="['plan__save-state', { 'plan__save-state--dirty': dirty }]" role="status">
         {{ saveState }}
@@ -268,6 +369,11 @@ onUnmounted(() => {
       <LibraryPanel v-if="session.admin" @pick="armType" />
       <div :class="['plan__views', { 'plan__views--split': mode === 'split' }]">
         <Plan2D
+          ref="canvas"
+          :with-walls="withWalls"
+          @finish="selectTool('select')"
+          @outer-walls="outerWalls"
+          @placing="disarm(); tool = 'select'"
           v-show="mode !== '3d'"
           :tool="tool"
           :armed-type="armedType"
@@ -279,12 +385,21 @@ onUnmounted(() => {
       <InspectorPanel />
     </div>
 
+    <div v-if="notice" class="plan__toast" role="status">{{ notice }}</div>
     <footer class="plan__statusbar">
-      <span class="plan__status-text" role="status">{{ notice || (session.admin ? toolHint : '点选设备查看状态或操作，户型由管理员维护。') }}</span>
+      <span class="plan__status-text" role="status">{{ toolHint }}</span>
       <span v-if="session.admin" class="hint">滚轮缩放 · 中键平移 · Ctrl+S 保存 · Ctrl+Z 撤销</span>
     </footer>
 
-    <HomeSettings v-if="settingsOpen && store.home" :home="store.home" @close="settingsOpen = false"
+    <AppDialog v-if="leaving" title="房间轮廓还未闭合" size="compact" @close="resolveLeave(false)">
+      <p>离开后会取消还没完成的轮廓，画好的墙和房间会留在草稿中。</p>
+      <template #footer>
+        <AppButton @click="resolveLeave(false)">继续画</AppButton>
+        <AppButton variant="danger" @click="resolveLeave(true)">放弃轮廓并离开</AppButton>
+      </template>
+    </AppDialog>
+
+    <HomeSettings v-if="settingsOpen && store.home" :home="store.home" :add-level="addLevel" @close="settingsOpen = false"
       @saved="settingsOpen = false; showStatus('房屋与楼层已保存。')" />
 
     <AppDialog
@@ -293,10 +408,11 @@ onUnmounted(() => {
       size="compact"
       @close="pendingFloor = null"
     >
-      <p class="hint">当前楼层有未保存改动，切换后将丢失这些改动。</p>
+      <p class="hint">“{{ floor?.name }}”还有未保存的改动。要先保存再切换吗？</p>
       <template #footer>
         <AppButton size="sm" variant="ghost" @click="pendingFloor = null">留在本层</AppButton>
-        <AppButton size="sm" variant="primary" @click="confirmFloorSwitch">切换并放弃改动</AppButton>
+        <AppButton size="sm" variant="danger" @click="confirmFloorSwitch()">放弃改动</AppButton>
+        <AppButton size="sm" variant="primary" @click="confirmFloorSwitch(true)">保存并切换</AppButton>
       </template>
     </AppDialog>
   </section>

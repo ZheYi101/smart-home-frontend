@@ -8,7 +8,7 @@ import type { HomeView } from '@/types/layout'
 import { distribution, houseInput, settingsFor } from '@/utils/house'
 import { polygonArea } from '@/utils/geometry'
 
-const props = defineProps<{ home: HomeView }>()
+const props = defineProps<{ home: HomeView; addLevel?: boolean }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
 const layout = useLayoutStore()
 // 整屋保存基于打开对话框时的快照，其他窗口的推送不得悄悄替换提交版本。
@@ -38,6 +38,8 @@ function addLevel() {
   index.value = settings.levels.length - 1
 }
 
+if (props.addLevel && settings.levels.length < 100) addLevel()
+
 function insertAfter(i: number) {
   const start = points.value[i]
   const end = points.value[(i + 1) % points.value.length]
@@ -53,7 +55,8 @@ async function submit() {
   error.value = ''
   busy.value = true
   try {
-    await layout.updateHouse(houseInput(source, settings))
+    const newFloor = index.value >= source.floors.length ? current.value?.id : undefined
+    await layout.updateHouse(houseInput(source, settings), newFloor)
     emit('saved')
   } catch (e) {
     error.value = formError(e, '整屋保存失败。')
@@ -68,7 +71,7 @@ async function submit() {
 </script>
 
 <template>
-  <AppDialog title="房屋设置" size="wide" :busy="busy" @close="emit('close')">
+  <AppDialog :title="props.addLevel ? '新增楼层' : '房屋设置'" size="wide" :busy="busy" @close="emit('close')">
     <div class="house">
       <div class="house__fields">
         <label class="field">房屋名称<input v-model="settings.name" class="input" required /></label>
@@ -117,7 +120,7 @@ async function submit() {
     <p v-if="error" role="alert" class="notice notice--error">{{ error }}</p>
     <template #footer>
       <AppButton :disabled="busy" @click="emit('close')">取消</AppButton>
-      <AppButton variant="primary" :loading="busy" @click="submit">保存整屋</AppButton>
+      <AppButton variant="primary" :loading="busy" @click="submit">{{ index >= source.floors.length ? '保存并进入新楼层' : '保存整屋' }}</AppButton>
     </template>
   </AppDialog>
 </template>
