@@ -129,7 +129,14 @@
     overflow: auto;
   }
 
-  .plan__views { min-height: 460px; }
+  .plan__views {
+    order: -1;
+    min-height: 410px;
+    &--split { flex-direction: column; min-height: 670px; }
+    &--split > * + * { border-left: 0; border-top: 1px solid var(--line); }
+  }
+  .plan__toolbar { gap: 5px; }
+  .plan__statusbar > :last-child:not(:first-child) { display: none; }
   .plan__body :deep(.library),
   .plan__body :deep(.inspector) {
     width: auto;

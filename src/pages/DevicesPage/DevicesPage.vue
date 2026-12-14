@@ -7,6 +7,7 @@ import CommandDialog from './CommandDialog/CommandDialog.vue'
 import { fetchDeviceFault, setDeviceFault, type DeviceFault } from '@/services/devices'
 import { useCatalogStore } from '@/stores/catalog'
 import { useDeviceStore } from '@/stores/devices'
+import type { DeviceSnapshot } from '@/types/device'
 import { deviceSummary } from '@/utils/deviceDisplay'
 import { useSessionStore } from '@/stores/session'
 import { useLayoutStore } from '@/stores/layout'
@@ -41,10 +42,21 @@ const busy = ref(false)
 
 const roomNames = computed(() => new Map(rooms.value.map(room => [room.id, room.name])))
 
+const sharedRooms = computed(() => new Map(layoutStore.floors.flatMap(floor =>
+  floor.doorways.map(door => [door.id, door.roomIds] as const))))
+
+function roomIds(device: DeviceSnapshot): string[] {
+  return sharedRooms.value.get(device.itemId) ?? (device.roomId ? [device.roomId] : [])
+}
+
+function roomLabel(device: DeviceSnapshot) {
+  return roomIds(device).map(id => roomNames.value.get(id)).filter(Boolean).join(' / ') || '未归属'
+}
+
 const visibleDevices = computed(() => {
   const search = keyword.value.trim().toLowerCase()
   return deviceList.value.filter(device => {
-    if (roomFilter.value && device.roomId !== roomFilter.value) return false
+    if (roomFilter.value && !roomIds(device).includes(roomFilter.value)) return false
     if (typeFilter.value && device.typeId !== typeFilter.value) return false
     if (!search) return true
     return device.name.toLowerCase().includes(search)
@@ -207,7 +219,7 @@ onMounted(() => {
               <span :class="['devices__dot', device.online ? 'devices__dot--on' : 'devices__dot--off']" aria-hidden="true"></span>
               <span class="devices__text">
                 <strong>{{ device.name }}</strong>
-                <small>{{ typeName(device.typeId) }} · {{ device.roomId ? roomNames.get(device.roomId) ?? '未归属' : '未归属' }}</small>
+                <small>{{ typeName(device.typeId) }} · {{ roomLabel(device) }}</small>
                 <small class="devices__state">{{ primaryState(device.deviceId) }}</small>
               </span>
               <small class="devices__time">{{ relativeTime(device.updatedAt) }}</small>

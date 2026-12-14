@@ -274,11 +274,11 @@ onMounted(() => {
   <div class="app-page items">
     <header class="items__toolbar">
       <input v-model="keyword" class="input items__search" type="search" placeholder="搜索名称、类别或房间" />
-      <select v-model="roomFilter" class="select">
+      <select v-model="roomFilter" class="select" aria-label="所在房间">
         <option value="">全部房间</option>
         <option v-for="room in rooms" :key="room.id" :value="room.id">{{ room.name }}</option>
       </select>
-      <select v-model="kindFilter" class="select">
+      <select v-model="kindFilter" class="select" aria-label="元素种类">
         <option value="">全部种类</option>
         <option value="item">物品</option>
         <option value="doorway">门洞</option>
@@ -351,7 +351,7 @@ onMounted(() => {
     </section>
 
     <AppDialog v-if="showImport" title="导入物品" size="standard" :busy="importing" @close="showImport = false">
-      <p class="hint">向{{ floor?.name }}追加 {{ importPreview.length }} 件物品。门窗不在交换文件内，智能设备将重新创建。</p>
+      <p class="hint">向 {{ floor?.name }} 追加 {{ importPreview.length }} 件物品。门窗不在交换文件内，智能设备将重新创建。</p>
       <label class="items__check">
         <input v-model="copyMode" type="checkbox" @change="importError = ''" />
         复制为新物品（分配新编号）
