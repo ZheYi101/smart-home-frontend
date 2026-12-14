@@ -1,18 +1,22 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import AppButton from '@/components/ui/AppButton/AppButton.vue'
 import DeviceControlPanel from '@/components/devices/DeviceControlPanel/DeviceControlPanel.vue'
 import { setDeviceFault } from '@/services/devices'
 import { useCatalogStore } from '@/stores/catalog'
 import { useDeviceStore } from '@/stores/devices'
+import { deviceSummary } from '@/utils/deviceDisplay'
+import { useSessionStore } from '@/stores/session'
 import { useLayoutStore } from '@/stores/layout'
 
+const session = useSessionStore()
 const deviceStore = useDeviceStore()
 const catalogStore = useCatalogStore()
 const layoutStore = useLayoutStore()
 const { deviceList, devices, connection, loaded, error } = storeToRefs(deviceStore)
-const { rooms } = storeToRefs(layoutStore)
+const rooms = computed(() => layoutStore.floors.flatMap(floor =>
+  floor.rooms.map(room => ({ id: room.id, name: layoutStore.floors.length > 1 ? floor.name + ' · ' + room.name : room.name }))))
 
 const keyword = ref('')
 const roomFilter = ref('')
@@ -37,8 +41,15 @@ const visibleDevices = computed(() => {
 })
 
 const selectedDevice = computed(() =>
-  (selectedId.value ? devices.value[selectedId.value] : null)
-  ?? (visibleDevices.value.length ? devices.value[visibleDevices.value[0].deviceId] ?? null : null))
+  visibleDevices.value.find(device => device.deviceId === selectedId.value) ?? visibleDevices.value[0] ?? null)
+
+watch(() => selectedDevice.value?.deviceId, id => {
+  selectedId.value = id ?? null
+  simNotice.value = ''
+  failNext.value = false
+  delayMs.value = '0'
+  faultOpen.value = false
+}, { immediate: true })
 
 const deviceCounts = computed(() => {
   const online = deviceList.value.filter(device => device.online).length
@@ -50,14 +61,7 @@ function typeName(typeId: string): string {
 }
 
 function primaryState(deviceId: string): string {
-  const snapshot = devices.value[deviceId]
-  if (!snapshot) return '—'
-  const entries = Object.entries(snapshot.values).slice(0, 2)
-  if (!entries.length) return '无状态'
-  return entries.map(([key, value]) => {
-    if (typeof value === 'boolean') return `${key} ${value ? '开' : '关'}`
-    return `${key} ${value}`
-  }).join(' · ')
+  return deviceSummary(devices.value[deviceId])
 }
 
 function relativeTime(value: string): string {
@@ -75,9 +79,9 @@ async function toggleOnline(): Promise<void> {
   busy.value = true
   try {
     await deviceStore.setOnline(device.deviceId, !device.online)
-    simNotice.value = `已切换为${device.online ? '离线' : '在线'}。`
+    if (selectedDevice.value?.deviceId === device.deviceId) simNotice.value = `已切换为${device.online ? '离线' : '在线'}。`
   } catch (cause) {
-    simNotice.value = cause instanceof Error ? cause.message : '切换失败'
+    if (selectedDevice.value?.deviceId === device.deviceId) simNotice.value = cause instanceof Error ? cause.message : '切换失败'
   } finally {
     busy.value = false
   }
@@ -89,9 +93,9 @@ async function applyFault(): Promise<void> {
   busy.value = true
   try {
     await setDeviceFault(device.deviceId, failNext.value, Number(delayMs.value) || 0)
-    simNotice.value = failNext.value ? '下一次命令将失败。' : `命令将延迟 ${delayMs.value} ms。`
+    if (selectedDevice.value?.deviceId === device.deviceId) simNotice.value = failNext.value ? '下一次命令将失败。' : `命令将延迟 ${delayMs.value} ms。`
   } catch (cause) {
-    simNotice.value = cause instanceof Error ? cause.message : '故障注入失败'
+    if (selectedDevice.value?.deviceId === device.deviceId) simNotice.value = cause instanceof Error ? cause.message : '故障注入失败'
   } finally {
     busy.value = false
   }
@@ -162,9 +166,9 @@ onMounted(() => {
         </div>
         <div class="devices__detail-body">
           <template v-if="selectedDevice">
-            <DeviceControlPanel :device-id="selectedDevice.deviceId" />
+            <DeviceControlPanel :key="selectedDevice.deviceId" :device-id="selectedDevice.deviceId" />
 
-            <div class="devices__sim">
+            <div v-if="session.admin" class="devices__sim">
               <button type="button" class="devices__sim-toggle" @click="faultOpen = !faultOpen">
                 {{ faultOpen ? '收起演示工具' : '演示：在线状态与故障注入' }}
               </button>

@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import AppButton from '@/components/ui/AppButton/AppButton.vue'
 import DeviceControlPanel from '@/components/devices/DeviceControlPanel/DeviceControlPanel.vue'
 import { useCatalogStore } from '@/stores/catalog'
+import { useSessionStore } from '@/stores/session'
 import { useDeviceStore } from '@/stores/devices'
 import { ROOM_TYPES, useLayoutStore } from '@/stores/layout'
 import type {
@@ -11,6 +12,7 @@ import type {
   Doorway,
   FloorPosition,
   Item,
+  LayoutElement,
   Room,
   Wall,
   WallPosition,
@@ -21,8 +23,10 @@ import {
   doorwayRoomPair,
   polygonArea,
   wallLength,
+  wallItemRooms,
 } from '@/utils/geometry'
 
+const session = useSessionStore()
 const store = useLayoutStore()
 const catalogStore = useCatalogStore()
 const deviceStore = useDeviceStore()
@@ -41,15 +45,23 @@ const selectedDoorway = computed<Doorway | null>(() =>
 const selectedWindow = computed<WindowElement | null>(() =>
   selection.value?.kind === 'window' ? store.selectedElement as WindowElement : null)
 
-const selectedType = computed(() => selectedItem.value
-  ? catalogStore.itemTypesById.get(selectedItem.value.itemTypeId) ?? null
-  : null)
-const selectedDevice = computed(() => selectedItem.value?.deviceId
-  ? deviceStore.devices[selectedItem.value.deviceId] ?? null
-  : null)
-const selectedOpeningType = computed(() => {
-  const opening = selectedDoorway.value ?? selectedWindow.value
-  return opening ? catalogStore.itemTypesById.get(opening.itemTypeId) ?? null : null
+const controlled = computed(() => selectedItem.value ?? selectedDoorway.value ?? selectedWindow.value)
+const selectedType = computed(() => controlled.value
+  ? catalogStore.itemTypesById.get(controlled.value.itemTypeId) ?? null : null)
+const selectedDevice = computed(() => controlled.value?.deviceId
+  ? deviceStore.devices[controlled.value.deviceId] ?? null : null)
+
+watch(selection, () => {
+  confirming.value = null
+  placementError.value = ''
+})
+
+const validItemRooms = computed(() => {
+  const item = selectedItem.value
+  const wall = store.wallById(item?.wallId)
+  if (item?.anchorType !== 'wall' || !wall) return rooms.value
+  return wallItemRooms(rooms.value, wall, (item.position as WallPosition).offsetCm,
+    item.dimensions.widthCm, item.dimensions.depthCm)
 })
 
 const roomStats = computed(() => store.roomStats())
@@ -169,12 +181,19 @@ function setItemRoom(event: Event) {
 }
 
 function setItemWall(event: Event) {
-  const wallId = textValue(event) || null
-  updateItem({ wallId })
+  const item = selectedItem.value
+  const wall = store.wallById(textValue(event))
+  if (!item || !wall) return
+  const position = item.position as WallPosition
+  const half = item.dimensions.widthCm / 2
+  const offsetCm = Math.max(half, Math.min(wallLength(wall) - half, position.offsetCm))
+  const moved = store.moveItem(item.id, { ...position, offsetCm }, wall.id, true)
+  placementError.value = moved ? '' : '挂件放不下，请检查墙长、高度和相邻房间。'
+  if (!moved) (event.target as HTMLSelectElement).value = item.wallId ?? ''
 }
 
 function setItemProperty(key: string, event: Event) {
-  const item = selectedItem.value
+  const item = controlled.value
   if (!item) return
   const property = selectedType.value?.configSchema.properties.find(candidate => candidate.key === key)
   const target = event.target as HTMLInputElement | HTMLSelectElement
@@ -185,10 +204,13 @@ function setItemProperty(key: string, event: Event) {
     if (!Number.isFinite(parsed)) return
     value = parsed
   } else value = target.value
-  updateItem({ properties: { ...item.properties, [key]: value } })
+  const properties = { ...item.properties, [key]: value }
+  if (item.elementKind === 'item') updateItem({ properties })
+  else if (item.elementKind === 'doorway') store.updateDoorway(item.id, { properties })
+  else store.updateWindow(item.id, { properties })
 }
 
-function propertyValue(item: Item, key: string): unknown {
+function propertyValue(item: LayoutElement, key: string): unknown {
   const value = item.properties?.[key]
   if (value !== undefined && value !== null) return value
   return selectedType.value?.configSchema.properties.find(property => property.key === key)?.default
@@ -212,6 +234,8 @@ const placementWarning = computed(() => {
       || position.offsetCm + item.dimensions.widthCm / 2 > length + 0.01) return '超出墙段长度'
     const room = rooms.value.find(candidate => candidate.id === item.roomId)
     if (!room) return '所属房间不存在'
+    if (!validItemRooms.value.some(candidate => candidate.id === room.id)) return '挂件须完整落在所选房间内'
+    if (position.zCm + item.dimensions.heightCm / 2 > room.ceilingHeightCm) return '高出房间净高'
     if (room.floorOffsetCm + position.zCm + item.dimensions.heightCm / 2 > wall.heightCm + 0.01) return '高出墙顶'
     return ''
   }
@@ -247,8 +271,13 @@ function setOpeningNumber(field: 'offsetCm' | 'widthCm' | 'bottomCm' | 'heightCm
 function setOpeningWall(event: Event) {
   const wallId = textValue(event)
   if (!wallId) return
-  if (selectedDoorway.value) store.updateDoorway(selectedDoorway.value.id, { wallId })
-  else if (selectedWindow.value) store.updateWindow(selectedWindow.value.id, { wallId })
+  const opening = selectedDoorway.value ?? selectedWindow.value
+  const wall = store.wallById(wallId)
+  if (!opening || !wall) return
+  const offset = Math.min(opening.offsetCm, wallLength(wall) - opening.widthCm / 2)
+  const ok = store.moveOpening(opening.elementKind, opening.id, wall, offset, true)
+  placementError.value = ok ? '' : '请检查墙长、门窗重叠及两侧房间。'
+  if (!ok) (event.target as HTMLSelectElement).value = opening.wallId
 }
 
 function setOpeningRoom(slot: 'single' | 0 | 1, event: Event) {
@@ -301,14 +330,9 @@ const openingWarning = computed(() => {
     || opening.offsetCm + opening.widthCm / 2 > length + 0.01) return '开口超出墙段长度'
   if (opening.bottomCm + opening.heightCm > wall.heightCm + 0.01) return '开口高度超出墙体'
   if (selectedDoorway.value) {
-    if (!doorwayRoomPair(rooms.value, wall, selectedDoorway.value.offsetCm, selectedDoorway.value.widthCm)
-      && selectedDoorway.value.roomIds.length === 2
-      && selectedDoorway.value.roomIds[0] !== selectedDoorway.value.roomIds[1]) {
-      const sides = selectedDoorway.value.roomIds.map(roomId => {
-        const room = rooms.value.find(candidate => candidate.id === roomId)
-        return room ? adjacentRoomIds([room], wall, opening.offsetCm, opening.widthCm) : null
-      })
-      if (sides.some(side => side === null)) return '门洞两侧房间不存在'
+    const pair = doorwayRoomPair(rooms.value, wall, opening.offsetCm, opening.widthCm)
+    if (!pair || !pair.every(id => selectedDoorway.value?.roomIds.includes(id))) {
+      return '门洞全宽需要与指定的两个不同房间相邻'
     }
   } else if (selectedWindow.value?.roomId) {
     const room = rooms.value.find(candidate => candidate.id === selectedWindow.value?.roomId)
@@ -340,7 +364,13 @@ const openingWarning = computed(() => {
       <p v-if="placementError" class="notice notice--error" role="alert">{{ placementError }}</p>
 
       <!-- 房间 -->
-      <template v-if="selectedRoom">
+      <template v-if="!session.admin && selection">
+        <strong>{{ controlled?.name ?? selectedRoom?.name ?? '墙段' }}</strong>
+        <p v-if="selectedRoom" class="hint">{{ roomAreaM2.toFixed(2) }} m² · 净高 {{ selectedRoom.ceilingHeightCm }} cm</p>
+        <p v-if="selectedWall" class="hint">长度 {{ Math.round(wallLengthCm) }} cm</p>
+        <p v-if="controlled" class="hint">{{ selectedType?.name }}</p>
+      </template>
+      <template v-else-if="selectedRoom">
         <p class="inspector__eyebrow">房间</p>
         <label class="field">
           名称
@@ -386,7 +416,7 @@ const openingWarning = computed(() => {
       <!-- 墙体 -->
       <template v-else-if="selectedWall">
         <p class="inspector__eyebrow">墙体</p>
-        <p class="inspector__meta">长度 {{ Math.round(wallLengthCm) }} cm</p>
+        <p class="inspector__meta">长度 {{ Math.round(wallLengthCm) }} cm · 拖动墙段可联动相邻房间与挂件</p>
         <div class="field-row">
           <label class="field">
             厚度 (cm)
@@ -439,7 +469,7 @@ const openingWarning = computed(() => {
         <label class="field">
           所属房间
           <select class="select" :value="selectedItem.roomId" @change="setItemRoom">
-            <option v-for="room in roomOptions" :key="room.id" :value="room.id">{{ room.label }}</option>
+            <option v-for="room in validItemRooms" :key="room.id" :value="room.id">{{ room.name }}</option>
           </select>
         </label>
 
@@ -521,50 +551,6 @@ const openingWarning = computed(() => {
           </label>
         </details>
 
-        <template v-if="selectedType && selectedType.configSchema.properties.length">
-          <p class="inspector__eyebrow">物品属性</p>
-          <label v-for="property in selectedType.configSchema.properties" :key="property.key" class="field">
-            {{ property.label }}<span v-if="property.unit">（{{ property.unit }}）</span>
-            <select
-              v-if="property.type === 'enum'"
-              class="select"
-              :value="String(propertyValue(selectedItem, property.key) ?? '')"
-              @change="setItemProperty(property.key, $event)"
-            >
-              <option v-for="option in property.options ?? []" :key="option" :value="option">{{ option }}</option>
-            </select>
-            <input
-              v-else-if="property.type === 'number'"
-              class="input"
-              type="number"
-              :min="property.minimum ?? undefined"
-              :max="property.maximum ?? undefined"
-              :value="Number(propertyValue(selectedItem, property.key) ?? 0)"
-              @change="setItemProperty(property.key, $event)"
-            />
-            <input
-              v-else-if="property.type === 'boolean'"
-              type="checkbox"
-              :checked="Boolean(propertyValue(selectedItem, property.key))"
-              @change="setItemProperty(property.key, $event)"
-            />
-            <input
-              v-else-if="property.type === 'color'"
-              class="input"
-              type="color"
-              :value="String(propertyValue(selectedItem, property.key) ?? '#ffffff')"
-              @change="setItemProperty(property.key, $event)"
-            />
-            <input
-              v-else
-              class="input"
-              type="text"
-              :value="String(propertyValue(selectedItem, property.key) ?? '')"
-              @change="setItemProperty(property.key, $event)"
-            />
-          </label>
-        </template>
-
         <div class="inspector__actions">
           <AppButton v-if="selectedItem.anchorType !== 'wall'" size="sm" variant="secondary" @click="rotateItem(90)">旋转 90°</AppButton>
           <AppButton size="sm" variant="danger" @click="removeSelectedItem(selectedItem)">
@@ -572,14 +558,6 @@ const openingWarning = computed(() => {
           </AppButton>
         </div>
 
-        <p v-if="selectedDevice" class="inspector__device">
-          设备：{{ selectedDevice.name }}
-          <span :class="['pill', selectedDevice.online ? 'pill--good' : 'pill--warn']">
-            {{ selectedDevice.online ? '在线' : '离线' }}
-          </span>
-        </p>
-        <p v-else-if="selectedType?.deviceTypeId" class="hint">保存后由服务端自动创建并绑定设备。</p>
-        <DeviceControlPanel v-if="selectedItem.deviceId" :device-id="selectedItem.deviceId" compact />
       </template>
 
       <!-- 门窗 -->
@@ -590,7 +568,7 @@ const openingWarning = computed(() => {
           <input class="input" :value="(selectedDoorway ?? selectedWindow)?.name" @change="renameOpening" />
         </label>
         <p class="inspector__meta">
-          {{ selectedOpeningType?.name }} · 宽 {{ (selectedDoorway ?? selectedWindow)?.widthCm }} cm
+          {{ selectedType?.name }} · 宽 {{ (selectedDoorway ?? selectedWindow)?.widthCm }} cm
         </p>
         <p v-if="openingWarning" class="notice notice--warn">{{ openingWarning }}</p>
         <label class="field">
@@ -643,7 +621,6 @@ const openingWarning = computed(() => {
             <option v-for="room in roomOptions" :key="room.id" :value="room.id">{{ room.label }}</option>
           </select>
         </label>
-        <p v-if="(selectedDoorway ?? selectedWindow)?.deviceId" class="hint">已由服务端绑定设备，保存后生效。</p>
         <AppButton
           size="sm"
           variant="danger"
@@ -675,6 +652,54 @@ const openingWarning = computed(() => {
         </ul>
         <p v-else class="hint">还没有房间。用“画墙”围合后点“识别房间”，或用“画房间”直接勾勒轮廓。</p>
         <p class="hint">在画布中点选房间、墙体、门窗或物品，可在此检查并修改属性。</p>
+      </template>
+      <template v-if="controlled">
+        <template v-if="session.admin && selectedType && selectedType.configSchema.properties.length">
+          <p class="inspector__eyebrow">物品属性</p>
+          <label v-for="property in selectedType.configSchema.properties" :key="property.key" class="field">
+            {{ property.label }}<span v-if="property.unit">（{{ property.unit }}）</span>
+            <select
+              v-if="property.type === 'enum'"
+              class="select"
+              :value="String(propertyValue(controlled, property.key) ?? '')"
+              @change="setItemProperty(property.key, $event)"
+            >
+              <option v-for="option in property.options ?? []" :key="option" :value="option">{{ option }}</option>
+            </select>
+            <input
+              v-else-if="property.type === 'number'"
+              class="input"
+              type="number"
+              :min="property.minimum ?? undefined"
+              :max="property.maximum ?? undefined"
+              :value="Number(propertyValue(controlled, property.key) ?? 0)"
+              @change="setItemProperty(property.key, $event)"
+            />
+            <input
+              v-else-if="property.type === 'boolean'"
+              type="checkbox"
+              :checked="Boolean(propertyValue(controlled, property.key))"
+              @change="setItemProperty(property.key, $event)"
+            />
+            <input
+              v-else-if="property.type === 'color'"
+              class="input"
+              type="color"
+              :value="String(propertyValue(controlled, property.key) ?? '#ffffff')"
+              @change="setItemProperty(property.key, $event)"
+            />
+            <input
+              v-else
+              class="input"
+              type="text"
+              :value="String(propertyValue(controlled, property.key) ?? '')"
+              @change="setItemProperty(property.key, $event)"
+            />
+          </label>
+        </template>
+        <DeviceControlPanel v-if="selectedDevice" :key="selectedDevice.deviceId" :device-id="selectedDevice.deviceId" compact />
+        <p v-else-if="controlled.deviceId" class="hint">设备尚未同步或已归档，请核对最新布局。</p>
+        <p v-else-if="selectedType?.deviceTypeId" class="hint">保存后将自动创建设备。</p>
       </template>
     </div>
   </aside>

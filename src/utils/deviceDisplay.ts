@@ -1,0 +1,36 @@
+import type { DeviceSnapshot } from '@/types/device'
+import type { DeviceCapability } from '@/types/layout'
+
+const labels: Record<string, string> = {
+  power: '开关', brightness: '亮度', colorTemperature: '色温', targetTemperature: '目标温度',
+  mode: '模式', fanSpeed: '风速', opening: '开合度', open: '开合', locked: '门窗锁',
+}
+const options: Record<string, string> = {
+  cool: '制冷', heat: '制热', fan: '送风', dry: '除湿', auto: '自动', low: '低', medium: '中', high: '高',
+}
+
+export const capabilityLabel = (key: string) => labels[key] ?? key
+export const optionLabel = (value: string) => options[value] ?? value
+
+export function valueLabel(capability: DeviceCapability, value: unknown) {
+  if (value === undefined || value === null) return '—'
+  if (capability.key === 'locked') return value ? '已锁' : '未锁'
+  if (typeof value === 'boolean') return value ? '开' : '关'
+  return optionLabel(String(value)) + (capability.unit ?? '')
+}
+
+export function deviceSummary(device?: DeviceSnapshot) {
+  if (!device) return '待同步'
+  if (!device.online) return '离线'
+  const values = device.values
+  const parts: string[] = []
+  if (typeof values.power === 'boolean') parts.push(values.power ? '开' : '关')
+  if (typeof values.open === 'boolean') parts.push(values.open ? '已开' : '已关')
+  if (typeof values.opening === 'number') parts.push(values.opening + '%')
+  if (typeof values.locked === 'boolean') parts.push(values.locked ? '已锁' : '未锁')
+  if (typeof values.brightness === 'number' && values.power !== false) parts.push(values.brightness + '%')
+  if (typeof values.targetTemperature === 'number' && values.power !== false) {
+    parts.push(optionLabel(String(values.mode ?? '')) + values.targetTemperature + '°C')
+  }
+  return parts.join(' · ') || '在线'
+}

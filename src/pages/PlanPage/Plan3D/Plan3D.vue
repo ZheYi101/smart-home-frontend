@@ -13,20 +13,16 @@ import type { Mesh } from '@babylonjs/core/Meshes/mesh'
 import { Scene } from '@babylonjs/core/scene'
 import { useDeviceStore } from '@/stores/devices'
 import { useLayoutStore } from '@/stores/layout'
-import type { Item, Room } from '@/types/layout'
-import { pointOnWall, wallAngleDeg, wallLength } from '@/utils/geometry'
+import '@babylonjs/core/Rendering/outlineRenderer'
+import { surface, wallPanels } from '@/utils/sceneGeometry'
+import type { Item, Room, Selection } from '@/types/layout'
+import { pointOnWall, wallAngleDeg, itemCenter } from '@/utils/geometry'
 
 const colors = {
   canvas: '#F4F1EBFF',
   floor: '#DAD0BE',
   wall: '#E7DCCE',
-  item: '#B7A491',
   selected: '#A74424',
-  offline: '#8B847B',
-  lampOn: '#F6D99A',
-  lampOff: '#C0AE9B',
-  doorway: '#FBF8F3',
-  window: '#BCD6E4',
 }
 
 const store = useLayoutStore()
@@ -93,8 +89,6 @@ function box(id: string, width: number, height: number, depth: number): Mesh {
 function syncScene(): void {
   if (!scene) return
   const { minX, minY, maxX, maxY } = bounds()
-  const width = (maxX - minX) / 100
-  const depth = (maxY - minY) / 100
   const centerX = (minX + maxX) / 200
   const centerZ = (minY + maxY) / 200
 
@@ -103,55 +97,37 @@ function syncScene(): void {
   floor.material = materialFor('floor', colors.floor)
 
   const keep = new Set<string>(['floor'])
+  const openings = [...doorways.value, ...windows.value]
   for (const wall of walls.value) {
-    const length = wallLength(wall)
-    if (length <= 0) continue
-    const id = `wall:${wall.id}`
-    keep.add(id)
-    const mesh = box(id, length, wall.heightCm, wall.thicknessCm)
-    mesh.position.set(
-      (wall.start.xCm + wall.end.xCm) / 200,
-      wall.heightCm / 200,
-      (wall.start.yCm + wall.end.yCm) / 200,
-    )
-    mesh.rotation.y = -wallAngleDeg(wall) * Math.PI / 180
-    mesh.material = materialFor('wall', colors.wall)
-  }
-
-  for (const doorway of doorways.value) {
-    const wall = store.wallById(doorway.wallId)
-    if (!wall) continue
-    const id = `doorway:${doorway.id}`
-    keep.add(id)
-    const center = pointOnWall(wall, doorway.offsetCm)
-    const mesh = box(id, doorway.widthCm, doorway.heightCm, wall.thicknessCm * 0.6)
-    mesh.position.set(center.xCm / 100, (doorway.bottomCm + doorway.heightCm / 2) / 100, center.yCm / 100)
-    mesh.rotation.y = -wallAngleDeg(wall) * Math.PI / 180
-    mesh.material = materialFor('doorway', colors.doorway)
-  }
-
-  for (const windowEntry of windows.value) {
-    const wall = store.wallById(windowEntry.wallId)
-    if (!wall) continue
-    const id = `window:${windowEntry.id}`
-    keep.add(id)
-    const center = pointOnWall(wall, windowEntry.offsetCm)
-    const mesh = box(id, windowEntry.widthCm, windowEntry.heightCm, wall.thicknessCm * 0.6)
-    mesh.position.set(
-      center.xCm / 100,
-      (windowEntry.bottomCm + windowEntry.heightCm / 2) / 100,
-      center.yCm / 100,
-    )
-    mesh.rotation.y = -wallAngleDeg(wall) * Math.PI / 180
-    mesh.material = materialFor('window', colors.window)
+    const holes = openings.filter(entry => entry.wallId === wall.id)
+    const angle = -wallAngleDeg(wall) * Math.PI / 180
+    const blocks = wallPanels(wall, holes)
+    for (const [index, block] of blocks.entries()) {
+      const id = 'wall:' + wall.id + ':' + index
+      keep.add(id)
+      const mesh = box(id, block.end - block.start, block.top - block.bottom, wall.thicknessCm)
+      const center = pointOnWall(wall, (block.start + block.end) / 2)
+      mesh.position.set(center.xCm / 100, (block.top + block.bottom) / 200, center.yCm / 100)
+      mesh.rotation.y = angle
+      mesh.material = materialFor('wall', colors.wall)
+      mesh.metadata = { kind: 'wall', id: wall.id }
+    }
+    for (const opening of holes) {
+      const id = opening.elementKind + ':' + opening.id
+      keep.add(id)
+      const center = pointOnWall(wall, opening.offsetCm)
+      const mesh = box(id, opening.widthCm, opening.heightCm, wall.thicknessCm * 0.7)
+      mesh.position.set(center.xCm / 100, (opening.bottomCm + opening.heightCm / 2) / 100, center.yCm / 100)
+      mesh.rotation.y = angle
+      mesh.metadata = { kind: opening.elementKind, id: opening.id }
+    }
   }
 
   for (const item of items.value) {
     const id = `item:${item.id}`
     keep.add(id)
     const mesh = box(id, item.dimensions.widthCm, item.dimensions.heightCm, item.dimensions.depthCm)
-    mesh.metadata = { itemId: item.id }
-    mesh.material = materialFor(`item-type:${item.itemTypeId}`, colors.item)
+    mesh.metadata = { kind: 'item', id: item.id }
     if (item.anchorType === 'wall') {
       const wall = item.wallId ? store.wallById(item.wallId) : null
       if (!wall) {
@@ -159,7 +135,7 @@ function syncScene(): void {
         continue
       }
       mesh.setEnabled(true)
-      const center = pointOnWall(wall, (item.position as { offsetCm: number }).offsetCm)
+      const center = itemCenter(item, wall, roomFor(item))
       mesh.position.set(center.xCm / 100, elevationOf(item) / 100, center.yCm / 100)
       mesh.rotation.y = -wallAngleDeg(wall) * Math.PI / 180
     } else {
@@ -179,42 +155,30 @@ function syncScene(): void {
 }
 
 function applyDeviceStates(): void {
-  for (const item of items.value) {
-    const mesh = meshes.get(`item:${item.id}`)
+  const used = new Set<string>()
+  for (const element of [...items.value, ...doorways.value, ...windows.value]) {
+    const mesh = meshes.get(element.elementKind + ':' + element.id)
     if (!mesh) continue
-    const snapshot = item.deviceId ? devices.value[item.deviceId] : undefined
-    const material = materialFor(`item-type:${item.itemTypeId}`, colors.item)
+    const state = element.deviceId ? devices.value[element.deviceId] : undefined
+    const { key, color, glow } = surface(element, state)
+    used.add(key)
+    const material = materialFor(key, color)
+    material.diffuseColor = Color3.FromHexString(color)
+    material.emissiveColor = material.diffuseColor.scale(glow)
     mesh.material = material
-    if (!snapshot) {
-      material.diffuseColor = Color3.FromHexString(colors.item)
-      material.emissiveColor = Color3.Black()
-      continue
-    }
-    if (!snapshot.online) {
-      material.diffuseColor = Color3.FromHexString(colors.offline)
-      material.emissiveColor = Color3.Black()
-      continue
-    }
-    const powered = snapshot.values.power === true
-    if (powered) {
-      const lamp = Color3.FromHexString(colors.lampOn)
-      material.diffuseColor = lamp
-      const brightness = typeof snapshot.values.brightness === 'number'
-        ? snapshot.values.brightness
-        : 100
-      material.emissiveColor = lamp.scale(0.3 + 0.6 * Math.min(Math.max(brightness, 0), 100) / 100)
-    } else {
-      material.diffuseColor = Color3.FromHexString(colors.lampOff)
-      material.emissiveColor = Color3.Black()
+  }
+  for (const [key, material] of materials) {
+    if (key.startsWith('device:') && !used.has(key)) {
+      material.dispose()
+      materials.delete(key)
     }
   }
 }
 
 function applySelection(): void {
-  for (const item of items.value) {
-    const mesh = meshes.get(`item:${item.id}`)
-    if (!mesh) continue
-    const selected = selection.value?.kind === 'item' && selection.value.id === item.id
+  for (const mesh of meshes.values()) {
+    const target = mesh.metadata as Selection | undefined
+    const selected = !!target && selection.value?.kind === target.kind && selection.value.id === target.id
     mesh.renderOutline = selected
     mesh.outlineColor = Color3.FromHexString(colors.selected)
     mesh.outlineWidth = 0.04
@@ -229,7 +193,7 @@ function scheduleRebuild(): void {
   }, 80)
 }
 
-watch([rooms, walls, doorways, windows, items], scheduleRebuild, { deep: true })
+watch([rooms, walls, doorways, windows, items, boundary], scheduleRebuild, { deep: true })
 watch(selection, applySelection)
 watch(devices, applyDeviceStates, { deep: true })
 
@@ -257,8 +221,8 @@ onMounted(() => {
     current.onPointerObservable.add(pointerInfo => {
       if (pointerInfo.type !== PointerEventTypes.POINTERPICK) return
       const pick = current.pick(current.pointerX, current.pointerY)
-      const itemId = pick?.pickedMesh?.metadata?.itemId
-      if (typeof itemId === 'string') store.select('item', itemId)
+      const target = pick?.pickedMesh?.metadata as Selection | undefined
+      if (target) store.select(target.kind, target.id)
       else store.clearSelection()
     })
 

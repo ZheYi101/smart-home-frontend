@@ -3,6 +3,8 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useCatalogStore } from '@/stores/catalog'
 import { useDeviceStore } from '@/stores/devices'
+import { useSessionStore } from '@/stores/session'
+import { deviceSummary } from '@/utils/deviceDisplay'
 import { useLayoutStore } from '@/stores/layout'
 import type {
   CeilingPosition,
@@ -20,7 +22,8 @@ import {
   itemCenter,
   itemFootprint,
   nearestWall,
-  openingRoomId,
+  wallItemRooms,
+  wallItemCenter,
   pointOnWall,
   polygonCoversPolygon,
   wallAngleDeg,
@@ -43,6 +46,7 @@ const WALL_SNAP_PX = 26
 type DragState =
   | { kind: 'pan'; clientX: number; clientY: number; box: ViewBox }
   | { kind: 'item'; id: string; world: Point; position: ItemPosition }
+  | { kind: 'wall'; wall: Wall; world: Point }
   | { kind: 'wall-endpoint'; wallId: string; endpoint: 'start' | 'end' }
   | { kind: 'room-vertex'; roomId: string; index: number }
   | { kind: 'opening'; elementKind: 'doorway' | 'window'; id: string }
@@ -54,6 +58,7 @@ interface ViewBox {
   height: number
 }
 
+const session = useSessionStore()
 const store = useLayoutStore()
 const catalogStore = useCatalogStore()
 const deviceStore = useDeviceStore()
@@ -238,11 +243,17 @@ function cancelDrawing(): void {
 }
 
 function selectElement(event: PointerEvent, kind: 'room' | 'wall' | 'item' | 'doorway' | 'window', id: string): void {
-  if (props.armedType || props.tool !== 'select') return
+  if (event.button !== 0 || props.armedType || props.tool !== 'select') return
   event.stopPropagation()
   store.select(kind, id)
-  if (event.button !== 0) return
-  if (kind === 'item') {
+  if (event.button !== 0 || !session.admin) return
+  if (kind === 'wall') {
+    const wall = store.wallById(id)
+    if (!wall) return
+    store.beginGesture()
+    drag.value = { kind: 'wall', wall, world: toWorld(event) }
+    svg.value?.setPointerCapture(event.pointerId)
+  } else if (kind === 'item') {
     const item = items.value.find(candidate => candidate.id === id)
     if (!item) return
     store.beginGesture()
@@ -288,6 +299,20 @@ function onPointerMove(event: PointerEvent): void {
       x: current.box.x - (event.clientX - current.clientX) * scale,
       y: current.box.y - (event.clientY - current.clientY) * scale,
     }
+    return
+  }
+  if (current.kind === 'wall') {
+    const rawX = cursor.value.xCm - current.world.xCm
+    const rawY = cursor.value.yCm - current.world.yCm
+    const dx = props.snapEnabled ? Math.round(rawX / GRID_CM) * GRID_CM : rawX
+    const dy = props.snapEnabled ? Math.round(rawY / GRID_CM) * GRID_CM : rawY
+    const { start, end, id } = current.wall
+    const actual = store.wallById(id)
+    if (!actual || (start.xCm + dx === actual.start.xCm && start.yCm + dy === actual.start.yCm)) return
+    store.updateWall(id, {
+      start: { xCm: start.xCm + dx, yCm: start.yCm + dy },
+      end: { xCm: end.xCm + dx, yCm: end.yCm + dy },
+    }, false)
     return
   }
   if (current.kind === 'item') {
@@ -354,6 +379,7 @@ function dragItem(current: Extract<DragState, { kind: 'item' }>, world: Point): 
 }
 
 function endDrag(event: PointerEvent): void {
+  store.endGesture()
   if (drag.value) {
     try {
       svg.value?.releasePointerCapture(event.pointerId)
@@ -405,9 +431,10 @@ function previewFor(type: ItemType): {
     const length = wallLength(target.wall)
     if (length < type.widthCm) return { polygons: [], valid: false, message: '墙段太短，放不下该物品。' }
     const offsetCm = Math.min(Math.max(target.offsetCm, half), length - half)
-    const roomId = openingRoomId(rooms.value, target.wall, offsetCm, type.widthCm)
+    const room = wallItemRooms(rooms.value, target.wall, offsetCm, type.widthCm, type.depthCm)[0]
+    const roomId = room?.id
     const polygons = [boxFootprint(
-      pointOnWall(target.wall, offsetCm), type.widthCm, type.depthCm, wallAngleDeg(target.wall))]
+      wallItemCenter(target.wall, offsetCm, type.depthCm, room), type.widthCm, type.depthCm, wallAngleDeg(target.wall))]
     return {
       polygons,
       valid: Boolean(roomId),
@@ -479,6 +506,7 @@ function placeType(type: ItemType, world: Point): void {
 }
 
 function onDrop(event: DragEvent): void {
+  if (!session.admin) return
   const typeId = event.dataTransfer?.getData('application/x-item-type')
   if (!typeId) return
   const type = catalogStore.itemTypes.find(candidate => candidate.id === typeId)
@@ -496,7 +524,7 @@ const openingShapes = computed(() => {
       id: doorway.id,
       kind: 'doorway',
       points: polygonPoints(boxFootprint(center, doorway.widthCm, wall.thicknessCm, wallAngleDeg(wall))),
-      label: '门',
+      label: doorway.deviceId ? '门 · ' + deviceSummary(deviceStore.devices[doorway.deviceId]) : '门',
       center,
     })
   }
@@ -508,7 +536,7 @@ const openingShapes = computed(() => {
       id: window.id,
       kind: 'window',
       points: polygonPoints(boxFootprint(center, window.widthCm, wall.thicknessCm, wallAngleDeg(wall))),
-      label: '',
+      label: window.deviceId ? '窗 · ' + deviceSummary(deviceStore.devices[window.deviceId]) : '窗',
       center,
     })
   }
@@ -533,11 +561,12 @@ const roomCenters = computed(() => {
 
 const itemShapes = computed(() => items.value.map(item => {
   const wall = item.wallId ? store.wallById(item.wallId) : null
-  const points = itemFootprint(item, wall)
+  const room = rooms.value.find(candidate => candidate.id === item.roomId)
+  const points = itemFootprint(item, wall, room)
   return {
     item,
     points: points.length ? polygonPoints(points) : '',
-    center: points.length ? itemCenter(item, wall) : null,
+    center: points.length ? itemCenter(item, wall, room) : null,
   }
 }))
 
@@ -561,6 +590,7 @@ function isSelected(kind: string, id: string): boolean {
 }
 
 function onKeyDown(event: KeyboardEvent): void {
+  if (!session.admin || document.querySelector('dialog[open]')) return
   const target = event.target as HTMLElement | null
   if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
   if (event.key === 'Escape') {
@@ -696,11 +726,12 @@ defineExpose({ fitView, zoom })
             :transform="`translate(${shape.center!.xCm}, ${shape.center!.yCm + (deviceOnline(shape.item) !== null ? 10 : 4)})`"
           >
             {{ shape.item.name }}
+            <tspan v-if="shape.item.deviceId" x="0" dy="1.15em">{{ deviceSummary(deviceStore.devices[shape.item.deviceId]) }}</tspan>
           </text>
         </template>
       </g>
 
-      <g v-if="selectedWall">
+      <g v-if="session.admin && selectedWall && tool === 'select' && !armedType">
         <circle
           v-for="endpoint in (['start', 'end'] as const)"
           :key="endpoint"
@@ -712,7 +743,7 @@ defineExpose({ fitView, zoom })
         />
       </g>
 
-      <g v-if="selectedRoom">
+      <g v-if="session.admin && selectedRoom && tool === 'select' && !armedType">
         <circle
           v-for="(vertex, index) in selectedRoom.vertices"
           :key="index"

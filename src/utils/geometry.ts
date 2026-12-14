@@ -1,4 +1,4 @@
-import type { Item, Point, Room, Wall } from '@/types/layout'
+import type { FloorContents, Item, Point, Room, Wall } from '@/types/layout'
 
 const GEOMETRY_EPSILON = 1e-7
 
@@ -76,23 +76,72 @@ export function boxFootprint(center: Point, widthCm: number, depthCm: number, ro
   ].map(corner => rotatePoint(corner, center, rotationDeg))
 }
 
-function wallItemCenter(item: Item, wall: Wall): Point {
-  return pointOnWall(wall, (item.position as { offsetCm: number }).offsetCm)
+function offsetPoint(wall: Wall, offset: number, distance: number): Point {
+  const point = pointOnWall(wall, offset)
+  const vector = wallVector(wall)
+  const scale = distance / (wallLength(wall) || 1)
+  return { xCm: point.xCm - vector.yCm * scale, yCm: point.yCm + vector.xCm * scale }
+}
+
+// 与后端共用相同的内侧探测顺序，位置始终从墙中线向房间内部偏移。
+export function wallItemCenter(wall: Wall, offset: number, depth: number, room?: Room): Point {
+  for (const sign of [1, -1]) {
+    if (room && polygonCoversPoint(room.vertices, offsetPoint(wall, offset, sign * (wall.thicknessCm / 2 + 1)))) {
+      return offsetPoint(wall, offset, sign * (wall.thicknessCm + depth) / 2)
+    }
+  }
+  return pointOnWall(wall, offset)
+}
+
+export function wallItemRooms(rooms: readonly Room[], wall: Wall, offset: number, width: number, depth: number) {
+  return rooms.filter(room => {
+    const center = wallItemCenter(wall, offset, depth, room)
+    const mid = pointOnWall(wall, offset)
+    if (center.xCm === mid.xCm && center.yCm === mid.yCm) return false
+    return polygonCoversPolygon(room.vertices, boxFootprint(center, width, depth, wallAngleDeg(wall)))
+  })
+}
+
+/** 共用同一墙段的顶点按原有距离比例跟随。门窗和挂件保留沿墙的局部坐标。 */
+export function reshapeWall(contents: FloorContents, wallId: string, changes: Partial<Wall>) {
+  const wall = contents.walls.find(entry => entry.id === wallId)
+  if (!wall) return
+  const next = { ...wall, ...changes }
+  if ((changes.start || changes.end) && wallLength(wall) > GEOMETRY_EPSILON) {
+    function follow(point: Point) {
+      if (!pointOnSegment(point, wall!.start, wall!.end)) return point
+      const fraction = projectOnWall(wall!, point).offsetCm / wallLength(wall!)
+      return {
+        xCm: next.start.xCm + fraction * (next.end.xCm - next.start.xCm),
+        yCm: next.start.yCm + fraction * (next.end.yCm - next.start.yCm),
+      }
+    }
+    for (const room of contents.rooms) room.vertices = room.vertices.map(follow)
+    for (const edge of contents.walls) {
+      if (edge.id === wallId) continue
+      edge.start = follow(edge.start)
+      edge.end = follow(edge.end)
+    }
+  }
+  Object.assign(wall, next)
 }
 
 /** 2D 平面投影：地面与吊顶物品以中心点旋转，墙面物品沿墙摆放。 */
-export function itemFootprint(item: Item, wall?: Wall | null): Point[] {
+export function itemFootprint(item: Item, wall?: Wall | null, room?: Room): Point[] {
   if (item.anchorType === 'wall') {
     if (!wall) return []
-    return boxFootprint(wallItemCenter(item, wall), item.dimensions.widthCm, item.dimensions.depthCm,
+    return boxFootprint(itemCenter(item, wall, room), item.dimensions.widthCm, item.dimensions.depthCm,
       wallAngleDeg(wall))
   }
   const position = item.position as Point
   return boxFootprint(position, item.dimensions.widthCm, item.dimensions.depthCm, item.rotationDeg)
 }
 
-export function itemCenter(item: Item, wall?: Wall | null): Point {
-  if (item.anchorType === 'wall' && wall) return wallItemCenter(item, wall)
+export function itemCenter(item: Item, wall?: Wall | null, room?: Room): Point {
+  if (item.anchorType === 'wall' && wall) {
+    const position = item.position as { offsetCm: number }
+    return wallItemCenter(wall, position.offsetCm, item.dimensions.depthCm, room)
+  }
   const position = item.position as Point
   return { xCm: position.xCm, yCm: position.yCm }
 }
@@ -142,22 +191,24 @@ export function polygonCoversPoint(polygon: readonly Point[], point: Point): boo
   return polygonTouchesPoint(polygon, point) || pointInPolygon(point, polygon)
 }
 
+// 边界上的点也属于房间。严格相交意味着越界，经过多边形顶点的情况分段检查。
+function coversSegment(outer: readonly Point[], start: Point, end: Point) {
+  if (!polygonCoversPoint(outer, start) || !polygonCoversPoint(outer, end)
+    || outer.some((point, edge) => segmentsCross(start, end, point, outer[(edge + 1) % outer.length]))) {
+    return false
+  }
+  const axis = Math.abs(end.xCm - start.xCm) >= Math.abs(end.yCm - start.yCm) ? 'xCm' : 'yCm'
+  const checkpoints = [start, end, ...outer.filter(point => pointOnSegment(point, start, end))]
+    .sort((left, right) => left[axis] - right[axis])
+  return checkpoints.slice(1).every((point, index) => polygonCoversPoint(outer, {
+    xCm: (point.xCm + checkpoints[index].xCm) / 2,
+    yCm: (point.yCm + checkpoints[index].yCm) / 2,
+  }))
+}
+
 export function polygonCoversPolygon(outer: readonly Point[], inner: readonly Point[]): boolean {
-  if (inner.length === 0) return false
-  return inner.every((start, index) => {
-    const end = inner[(index + 1) % inner.length]
-    if (!polygonCoversPoint(outer, start)
-      || outer.some((point, edge) => segmentsCross(start, end, point, outer[(edge + 1) % outer.length]))) {
-      return false
-    }
-    const axis = Math.abs(end.xCm - start.xCm) >= Math.abs(end.yCm - start.yCm) ? 'xCm' : 'yCm'
-    const checkpoints = [start, end, ...outer.filter(point => pointOnSegment(point, start, end))]
-      .sort((left, right) => left[axis] - right[axis])
-    return checkpoints.slice(1).every((point, part) => polygonCoversPoint(outer, {
-      xCm: (point.xCm + checkpoints[part].xCm) / 2,
-      yCm: (point.yCm + checkpoints[part].yCm) / 2,
-    }))
-  })
+  return !!inner.length && inner.every((start, index) =>
+    coversSegment(outer, start, inner[(index + 1) % inner.length]))
 }
 
 export function isSimplePolygon(polygon: readonly Point[]): boolean {
@@ -221,9 +272,9 @@ export function pointInRooms(rooms: readonly Room[], point: Point): Room | undef
 export function findItemRoom(rooms: readonly Room[], item: Item, wall?: Wall | null): Room | undefined {
   if (item.anchorType === 'wall') {
     if (!wall) return undefined
-    const center = wallItemCenter(item, wall)
-    return rooms.find(room => item.roomId === room.id)
-      ?? pointInRooms(rooms, center)
+    const { offsetCm } = item.position as { offsetCm: number }
+    const available = wallItemRooms(rooms, wall, offsetCm, item.dimensions.widthCm, item.dimensions.depthCm)
+    return available.find(room => room.id === item.roomId) ?? available[0]
   }
   const footprint = itemFootprint(item)
   const matching = rooms.filter(room => polygonCoversPolygon(room.vertices, footprint))
@@ -232,17 +283,10 @@ export function findItemRoom(rooms: readonly Room[], item: Item, wall?: Wall | n
 }
 
 function sideIsCovered(room: Room, wall: Wall, offsetCm: number, widthCm: number, sign: number): boolean {
-  const length = wallLength(wall) || 1
-  const { xCm, yCm } = wallVector(wall)
-  const scale = sign * (wall.thicknessCm / 2 + 0.5)
-  const probes = [offsetCm - widthCm / 2, offsetCm, offsetCm + widthCm / 2].map(offset => {
-    const base = pointOnWall(wall, offset)
-    return {
-      xCm: base.xCm - (yCm / length) * scale,
-      yCm: base.yCm + (xCm / length) * scale,
-    }
-  })
-  return probes.every(probe => polygonCoversPoint(room.vertices, probe))
+  const scale = sign * wall.thicknessCm / 2
+  return coversSegment(room.vertices,
+    offsetPoint(wall, offsetCm - widthCm / 2, scale),
+    offsetPoint(wall, offsetCm + widthCm / 2, scale))
 }
 
 export function adjacentRoomIds(

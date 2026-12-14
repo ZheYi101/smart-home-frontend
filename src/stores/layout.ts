@@ -35,6 +35,8 @@ import {
   polygonArea,
   polygonCoversPolygon,
   polygonCenter,
+  reshapeWall,
+  wallItemRooms,
   wallLength,
 } from '@/utils/geometry'
 import { detectClosedRooms, filterNewRooms } from '@/utils/roomDetection'
@@ -156,13 +158,19 @@ export const useLayoutStore = defineStore('layout', () => {
     future.value = []
   }
 
+  let gestureStarted = false
   function beginGesture(): void {
-    pushHistory()
+    gestureStarted = true
+  }
+
+  function endGesture(): void {
+    gestureStarted = false
   }
 
   function apply(mutate: (contents: FloorContents) => void, history = true): void {
     if (!draft.value || loading.value || conflict.value) return
-    if (history) pushHistory()
+    if (history || gestureStarted) pushHistory()
+    gestureStarted = false
     const next = cloneContents(draft.value)
     mutate(next)
     draft.value = next
@@ -293,6 +301,21 @@ export const useLayoutStore = defineStore('layout', () => {
     return true
   }
 
+  function locateError(cause: unknown) {
+    if (!(cause instanceof HttpError) || !cause.details || !draft.value) return
+    const detail = cause.details as Record<string, unknown>
+    const ids = [detail.itemId, detail.elementId, ...Array.isArray(detail.elementIds) ? detail.elementIds : []]
+    const hit = [...items.value, ...doorways.value, ...windows.value].find(item => ids.includes(item.id))
+    if (hit) {
+      select(hit.elementKind, hit.id)
+      error.value = hit.name + ' · ' + error.value
+    } else if (wallById(String(detail.wallId))) {
+      select('wall', String(detail.wallId))
+    } else if (rooms.value.some(room => room.id === detail.roomId)) {
+      select('room', String(detail.roomId))
+    }
+  }
+
   async function save(): Promise<boolean> {
     if (!floor.value || !draft.value || saving.value || loading.value || conflict.value) return false
     ++readSequence
@@ -325,6 +348,7 @@ export const useLayoutStore = defineStore('layout', () => {
       return true
     } catch (cause) {
       error.value = describeError(cause)
+      locateError(cause)
       if (cause instanceof HttpError && cause.code === 'REVISION_CONFLICT') {
         try {
           const latestHome = await fetchHome()
@@ -384,10 +408,7 @@ export const useLayoutStore = defineStore('layout', () => {
   }
 
   function updateWall(wallId: string, changes: Partial<Wall>, history = true): void {
-    apply(contents => {
-      contents.walls = contents.walls.map(wall =>
-        wall.id === wallId ? { ...wall, ...changes } : wall)
-    }, history)
+    apply(contents => reshapeWall(contents, wallId, changes), history)
   }
 
   function removeWall(wallId: string): void {
@@ -485,10 +506,10 @@ export const useLayoutStore = defineStore('layout', () => {
         || target.offsetCm + type.widthCm / 2 > wallLength(wall)) {
         return { error: '物品超出墙段长度' }
       }
-      const roomId = openingRoomId(rooms.value, wall, target.offsetCm, type.widthCm)
-      if (!roomId) return { error: '墙面未与房间相邻' }
-      const room = rooms.value.find(candidateRoom => candidateRoom.id === roomId)
-      const top = (room?.floorOffsetCm ?? 0) + type.heightCm / 2 + type.heightCm / 2
+      const room = wallItemRooms(rooms.value, wall, target.offsetCm, type.widthCm, type.depthCm)[0]
+      if (!room) return { error: '挂件需要完整落在墙边的房间内' }
+      const roomId = room.id
+      const top = room.floorOffsetCm + type.heightCm
       if (top > wall.heightCm + 0.01) return { error: '物品高出墙顶' }
       candidate = {
         ...base,
@@ -506,9 +527,7 @@ export const useLayoutStore = defineStore('layout', () => {
         polygonCoversPolygon(candidateRoom.vertices, itemFootprint(item)))
       if (!room) return { error: '物品需要完整落在同一房间内' }
       candidate = { ...item, roomId: room.id }
-      if (anchorType === 'floor' && room.floorOffsetCm !== 0) {
-        (candidate.position as FloorPosition).zCm = room.floorOffsetCm + type.heightCm / 2
-      }
+      if (type.heightCm > room.ceilingHeightCm) return { error: '物品高出房间净高' }
     }
     apply(contents => { contents.items.push(candidate) })
     return { value: candidate }
@@ -522,7 +541,7 @@ export const useLayoutStore = defineStore('layout', () => {
   }
 
   /** 拖动时使用：只有完整落在某个房间内才接受新位置。 */
-  function moveItem(itemId: string, position: ItemPosition, wallId?: string | null): boolean {
+  function moveItem(itemId: string, position: ItemPosition, wallId?: string | null, history = false): boolean {
     const item = items.value.find(candidate => candidate.id === itemId)
     if (!item || !draft.value) return false
     const next: Item = {
@@ -541,11 +560,16 @@ export const useLayoutStore = defineStore('layout', () => {
       const offset = (position as WallPosition).offsetCm
       if (offset - item.dimensions.widthCm / 2 < 0
         || offset + item.dimensions.widthCm / 2 > wallLength(wall)) return false
+      const room = findItemRoom(rooms.value, next, wall)
+      if (!room) return false
+      const top = (position as WallPosition).zCm + item.dimensions.heightCm / 2
+      if (top > room.ceilingHeightCm || room.floorOffsetCm + top > wall.heightCm) return false
+      next.roomId = room.id
     }
     apply(contents => {
       contents.items = contents.items.map(candidate =>
         candidate.id === itemId ? next : candidate)
-    }, false)
+    }, history)
     return true
   }
 
@@ -656,6 +680,7 @@ export const useLayoutStore = defineStore('layout', () => {
     openingId: string,
     wall: Wall,
     offsetCm: number,
+    history = false,
   ): boolean {
     const opening = kind === 'doorway'
       ? doorways.value.find(item => item.id === openingId)
@@ -671,14 +696,14 @@ export const useLayoutStore = defineStore('layout', () => {
       apply(contents => {
         contents.doorways = contents.doorways.map(item =>
           item.id === openingId ? { ...item, wallId: wall.id, offsetCm, roomIds: pair } : item)
-      }, false)
+      }, history)
       return true
     }
     const roomId = openingRoomId(rooms.value, wall, offsetCm, opening.widthCm)
     apply(contents => {
       contents.windows = contents.windows.map(item =>
         item.id === openingId ? { ...item, wallId: wall.id, offsetCm, roomId } : item)
-    }, false)
+    }, history)
     return true
   }
 
@@ -736,6 +761,7 @@ export const useLayoutStore = defineStore('layout', () => {
     combineChanges,
     syncHome,
     beginGesture,
+    endGesture,
     undo,
     redo,
     select,
