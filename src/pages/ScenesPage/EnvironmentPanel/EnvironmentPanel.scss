@@ -36,3 +36,11 @@
     border-top: 1px dashed var(--line);
   }
 }
+
+.environment__decision {
+  margin-top: 6px;
+  padding-left: 8px;
+  border-left: 2px solid var(--accent);
+  color: var(--ink);
+  font-size: 12px;
+}

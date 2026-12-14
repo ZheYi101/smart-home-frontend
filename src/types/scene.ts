@@ -104,6 +104,10 @@ export interface SceneRunList {
 }
 
 export interface EnvironmentReading {
+  sampleId?: number | null
+  illuminanceLux?: number | null
+  occupied?: boolean | null
+  decisions?: string[]
   roomId: string
   roomName: string
   indoorTemperature?: number | null
@@ -121,6 +125,9 @@ export interface EnvironmentList {
 }
 
 export interface InjectEnvironmentPayload {
+  illuminanceLux?: number | null
+  occupied?: boolean | null
+  adaptive?: boolean
   roomId: string
   indoorTemperature: number
   outdoorTemperature: number

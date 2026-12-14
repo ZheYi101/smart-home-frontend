@@ -82,6 +82,7 @@ export const useSceneStore = defineStore('scenes', () => {
   function applyEnvironment(reading: EnvironmentReading): void {
     const index = environment.value.findIndex(item => item.roomId === reading.roomId)
     const current = environment.value[index]
+    if (current?.sampleId && reading.sampleId && current.sampleId > reading.sampleId) return
     if (current?.observedAt && (!reading.observedAt || current.observedAt > reading.observedAt)) return
     if (index === -1) environment.value = [...environment.value, reading]
     else {
