@@ -14,6 +14,7 @@ const { useDeviceStore } = await moduleFor('stores/devices')
 const { useSceneStore } = await moduleFor('stores/scenes')
 const { mergeFloor } = await moduleFor('utils/layoutMerge')
 const { itemCenter, itemFootprint, doorwayRoomPair } = await moduleFor('utils/geometry')
+const { slabGeometry, placeTags } = await moduleFor('utils/planProjection')
 const { wallPanels, surface } = await moduleFor('utils/sceneGeometry')
 const { houseInput, settingsFor } = await moduleFor('utils/house')
 const { copyItem, readItems, importProblem } = await moduleFor('utils/itemTransfer')
@@ -201,6 +202,35 @@ test('三维墙面扣掉同一位置上下分离的门窗，不遮挡拾取', ()
   const area = wallPanels(wall('wall', 0), holes)
     .reduce((sum, b) => sum + (b.end - b.start) * (b.top - b.bottom), 0)
   assert.equal(area, 600 * 280 - 90 * 240)
+})
+
+test('凹多边形按实际轮廓铺地，绕序不影响面积，抬高只计一次', () => {
+  const points = [pt(0, 0), pt(800, 0), pt(800, 600), pt(500, 600),
+    pt(500, 300), pt(300, 300), pt(300, 600), pt(0, 600)]
+  for (const outline of [points, [...points].reverse()]) {
+    const { indices, normals, positions } = slabGeometry(outline, -.5, 30)
+    let area = 0
+    for (let i = 0; i < indices.length; i += 3) {
+      const [a, b, c] = indices.slice(i, i + 3).map(id => id * 3)
+      if (normals[a + 1] !== 1) continue
+      for (const k of [a, b, c]) assert.equal(positions[k + 1], .3)
+      const x = (positions[a] + positions[b] + positions[c]) / 3
+      const z = (positions[a + 2] + positions[b + 2] + positions[c + 2]) / 3
+      assert.ok(!(x > 3 && x < 5 && z > 3), '凹口不应有地板')
+      area += Math.abs((positions[b] - positions[a]) * (positions[c + 2] - positions[a + 2])
+        - (positions[c] - positions[a]) * (positions[b + 2] - positions[a + 2])) / 2
+    }
+    assert.equal(area, 42)
+  }
+})
+
+test('三维标注在同一投影位置就近避让，保留拾取引线与边界', () => {
+  const tags = placeTags(['主灯', '壁角灯', '空调'].map(label => ({ x: 4, y: 160, label })), 350, 320)
+  for (const tag of tags) {
+    assert.ok(tag.x >= 30 && tag.anchorX === 4)
+    assert.equal(tag.anchorY, 160)
+    for (const other of tags) if (other !== tag) assert.ok(Math.abs(other.y - tag.y) >= 34)
+  }
 })
 
 test('同款灯独立着色，断线状态不发光', () => {

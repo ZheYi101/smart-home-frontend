@@ -1,0 +1,75 @@
+import type { Point } from '@/types/layout'
+
+/** 用相邻顶点的横坐标切成梯形。每一带里按奇偶规则填充，凹角和内缩处不铺地板。 */
+export function slabGeometry(points: Point[], bottomCm: number, topCm: number) {
+  const positions: number[] = []
+  const normals: number[] = []
+  const indices: number[] = []
+  const edges = points.map((a, i) => ({ a, b: points[(i + 1) % points.length] }))
+  const xs = [...new Set(points.map(p => p.xCm))].sort((a, b) => a - b)
+  const vertex = (x: number, h: number, y: number, nx: number, nh: number, ny: number) => {
+    positions.push(x / 100, h / 100, y / 100)
+    normals.push(nx, nh, ny)
+  }
+  for (let i = 1; i < xs.length; i++) {
+    const x0 = xs[i - 1]
+    const x1 = xs[i]
+    const mid = (x0 + x1) / 2
+    const slices = edges.filter(({ a, b }) => (a.xCm < mid) !== (b.xCm < mid))
+      .map(({ a, b }) => (x: number) => a.yCm + (b.yCm - a.yCm) * (x - a.xCm) / (b.xCm - a.xCm))
+      .sort((a, b) => a(mid) - b(mid))
+    for (let j = 1; j < slices.length; j += 2) {
+      const near = slices[j - 1]
+      const far = slices[j]
+      const k = positions.length / 3
+      vertex(x0, topCm, near(x0), 0, 1, 0)
+      vertex(x0, topCm, far(x0), 0, 1, 0)
+      vertex(x1, topCm, far(x1), 0, 1, 0)
+      vertex(x1, topCm, near(x1), 0, 1, 0)
+      if (far(x0) > near(x0)) indices.push(k, k + 1, k + 2)
+      if (far(x1) > near(x1)) indices.push(k, k + 2, k + 3)
+    }
+  }
+  const winding = Math.sign(edges.reduce((area, { a, b }) => area + a.xCm * b.yCm - b.xCm * a.yCm, 0))
+  for (const { a, b } of edges) {
+    const dx = b.xCm - a.xCm
+    const dy = b.yCm - a.yCm
+    const length = Math.hypot(dx, dy)
+    if (length < 0.001 || topCm <= bottomCm) continue
+    const nx = winding * dy / length
+    const ny = -winding * dx / length
+    const k = positions.length / 3
+    vertex(a.xCm, topCm, a.yCm, nx, 0, ny)
+    vertex(b.xCm, topCm, b.yCm, nx, 0, ny)
+    vertex(b.xCm, bottomCm, b.yCm, nx, 0, ny)
+    vertex(a.xCm, bottomCm, a.yCm, nx, 0, ny)
+    indices.push(k, k + 1, k + 2, k, k + 2, k + 3)
+  }
+  return { positions, indices, normals }
+}
+
+/** 标注居中于设备投影，碰撞时就近换行，并给三维工具栏留出空间。 */
+export function placeTags<T extends { x: number; y: number; label: string }>(
+  targets: T[], width: number, height: number,
+) {
+  const placed: { x: number; y: number; half: number }[] = []
+  return targets.map(target => {
+    const textWidth = Array.from(target.label).reduce((total, char) =>
+      total + (/[^\x00-\xff]/.test(char) ? 12 : 7), 0)
+    const half = Math.min(176, textWidth + 36, Math.max(1, width - 10)) / 2
+    const x = Math.max(half + 5, Math.min(width - half - 5, target.x))
+    const minY = x + half > width - 220 ? 64 : 18
+    const maxY = Math.max(minY, height - 50)
+    const home = Math.min(maxY, Math.max(minY, target.y))
+    let y = home
+    for (let i = 0; i <= 2 * Math.ceil(height / 35); i++) {
+      const candidate = home + (i % 2 ? 1 : -1) * Math.ceil(i / 2) * 35
+      if (candidate < minY || candidate > maxY) continue
+      if (placed.some(p => Math.abs(p.x - x) < p.half + half + 5 && Math.abs(p.y - candidate) < 34)) continue
+      y = candidate
+      break
+    }
+    placed.push({ x, y, half })
+    return { ...target, anchorX: target.x, anchorY: target.y, x, y }
+  })
+}

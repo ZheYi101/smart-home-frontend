@@ -31,8 +31,9 @@ export function wallPanels(wall: Wall, openings: Opening[]): Block[] {
 const defaults = { item: '#B7A491', doorway: '#B48863', window: '#A3C7DD' }
 
 export function surface(element: LayoutElement, state?: DeviceSnapshot) {
-  const key = element.deviceId ? 'device:' + element.deviceId : 'static:' + element.elementKind
-  let color = defaults[element.elementKind]
+  const custom = element.properties.color
+  let color = typeof custom === 'string' && /^#[0-9a-f]{6}$/i.test(custom) ? custom : defaults[element.elementKind]
+  const key = element.deviceId ? 'device:' + element.deviceId : 'static:' + color
   let glow = 0
   if (state && !state.online) color = '#8B847B'
   else if (state) {
