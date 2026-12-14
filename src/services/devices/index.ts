@@ -58,12 +58,22 @@ export function setDeviceOnline(deviceId: string, online: boolean): Promise<Devi
   )
 }
 
+export interface DeviceFault {
+  deviceId: string
+  failNext: boolean
+  delayMs: number
+}
+
+export function fetchDeviceFault(deviceId: string): Promise<DeviceFault> {
+  return getJson<DeviceFault>(`/api/simulation/devices/${encodeURIComponent(deviceId)}/fault`)
+}
+
 export function setDeviceFault(
   deviceId: string,
   failNext: boolean,
   delayMs: number,
-): Promise<unknown> {
-  return sendJson<unknown>(
+): Promise<DeviceFault> {
+  return sendJson<DeviceFault>(
     'POST',
     `/api/simulation/devices/${encodeURIComponent(deviceId)}/fault`,
     { failNext, delayMs },

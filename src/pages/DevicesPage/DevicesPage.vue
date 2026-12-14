@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import AppButton from '@/components/ui/AppButton/AppButton.vue'
 import DeviceControlPanel from '@/components/devices/DeviceControlPanel/DeviceControlPanel.vue'
 import CommandDialog from './CommandDialog/CommandDialog.vue'
-import { setDeviceFault } from '@/services/devices'
+import { fetchDeviceFault, setDeviceFault, type DeviceFault } from '@/services/devices'
 import { useCatalogStore } from '@/stores/catalog'
 import { useDeviceStore } from '@/stores/devices'
 import { deviceSummary } from '@/utils/deviceDisplay'
@@ -33,7 +33,9 @@ const typeFilter = ref('')
 const selectedId = ref<string | null>(null)
 const faultOpen = ref(false)
 const failNext = ref(false)
-const delayMs = ref('0')
+const delayMs = ref(0)
+const confirmedFault = ref<DeviceFault | null>(null)
+let readId = 0
 const simNotice = ref('')
 const busy = ref(false)
 
@@ -56,7 +58,9 @@ watch(() => selectedDevice.value?.deviceId, id => {
   selectedId.value = id ?? null
   simNotice.value = ''
   failNext.value = false
-  delayMs.value = '0'
+  ++readId
+  confirmedFault.value = null
+  delayMs.value = 0
   faultOpen.value = false
 }, { immediate: true })
 
@@ -96,18 +100,60 @@ async function toggleOnline(): Promise<void> {
   }
 }
 
+function updateFault(value: DeviceFault, replaceDraft: boolean) {
+  const previous = confirmedFault.value
+  if (replaceDraft || !previous || failNext.value === previous.failNext) failNext.value = value.failNext
+  if (replaceDraft || !previous || delayMs.value === previous.delayMs) delayMs.value = value.delayMs
+  confirmedFault.value = value
+}
+
+async function refreshFault() {
+  const id = selectedDevice.value?.deviceId
+  if (!faultOpen.value || !session.admin || !id) return
+  const token = ++readId
+  try {
+    const fault = await fetchDeviceFault(id)
+    if (token !== readId) return
+    updateFault(fault, false)
+    simNotice.value = ''
+  } catch (cause) {
+    if (token === readId) simNotice.value = cause instanceof Error ? cause.message : '未能更新模拟设置'
+  }
+}
+
+watch(faultOpen, open => {
+  if (open) void refreshFault()
+  else ++readId
+})
+watch(connection, state => {
+  if (state === 'open') void refreshFault()
+})
+watch(() => deviceStore.pending[selectedId.value ?? ''], (pending, previous) => {
+  if (previous && !pending && connection.value !== 'open') void refreshFault()
+})
+const unsubscribe = deviceStore.subscribe(event => {
+  if (event.type === 'simulation.changed' && event.data.deviceId === selectedId.value) void refreshFault()
+})
+onUnmounted(unsubscribe)
+
 async function applyFault(): Promise<void> {
   const device = selectedDevice.value
-  if (!device) return
+  if (!device || !confirmedFault.value) return
+  ++readId
   busy.value = true
   try {
-    await setDeviceFault(device.deviceId, failNext.value, Number(delayMs.value) || 0)
-    if (selectedDevice.value?.deviceId === device.deviceId) simNotice.value = failNext.value ? '下一次命令将失败。' : `命令将延迟 ${delayMs.value} ms。`
+    const applied = await setDeviceFault(device.deviceId, failNext.value, Number(delayMs.value) || 0)
+    if (selectedId.value === device.deviceId) {
+      updateFault(applied, true)
+      simNotice.value = ''
+    }
   } catch (cause) {
-    if (selectedDevice.value?.deviceId === device.deviceId) simNotice.value = cause instanceof Error ? cause.message : '故障注入失败'
+    if (selectedId.value === device.deviceId) simNotice.value = cause instanceof Error ? cause.message : '故障注入失败'
+    return
   } finally {
     busy.value = false
   }
+  void refreshFault()
 }
 
 onMounted(() => {
@@ -120,12 +166,12 @@ onMounted(() => {
 <template>
   <div class="app-page devices">
     <header class="devices__bar">
-      <input v-model="keyword" class="input devices__search" type="search" placeholder="搜索设备名称" />
-      <select v-model="roomFilter" class="select">
+      <input v-model="keyword" class="input devices__search" type="search" aria-label="搜索设备名称" placeholder="搜索设备名称" />
+      <select v-model="roomFilter" class="select" aria-label="设备所在房间">
         <option value="">全部房间</option>
         <option v-for="room in rooms" :key="room.id" :value="room.id">{{ room.name }}</option>
       </select>
-      <select v-model="typeFilter" class="select">
+      <select v-model="typeFilter" class="select" aria-label="设备类型">
         <option value="">全部类型</option>
         <option v-for="type in catalogStore.deviceTypes" :key="type.id" :value="type.id">{{ type.name }}</option>
       </select>
@@ -192,13 +238,16 @@ onMounted(() => {
                 </div>
                 <label class="devices__sim-row">
                   <span>下一次命令失败</span>
-                  <input v-model="failNext" type="checkbox" />
+                  <input v-model="failNext" type="checkbox" :disabled="busy || !confirmedFault" />
                 </label>
                 <label class="devices__sim-row">
                   <span>命令延迟 (ms)</span>
-                  <input v-model="delayMs" class="input devices__delay" type="number" min="0" step="500" />
+                  <input v-model.number="delayMs" class="input devices__delay" type="number" min="0" max="60000" step="1" :disabled="busy || !confirmedFault" />
                 </label>
-                <AppButton size="sm" variant="secondary" :loading="busy" @click="applyFault">应用</AppButton>
+                <AppButton size="sm" variant="secondary" :loading="busy" :disabled="!confirmedFault" @click="applyFault">应用</AppButton>
+                <p v-if="confirmedFault" class="hint" role="status">
+                  当前延迟 {{ confirmedFault.delayMs }} ms · {{ confirmedFault.failNext ? '下一次命令将失败' : '未设置单次失败' }}
+                </p>
                 <p v-if="simNotice" class="hint" role="status">{{ simNotice }}</p>
               </div>
             </div>
