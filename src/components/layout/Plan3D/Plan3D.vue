@@ -20,7 +20,7 @@ import AppButton from '@/components/ui/AppButton/AppButton.vue'
 import { deviceSummary } from '@/utils/deviceDisplay'
 import { useDeviceStore } from '@/stores/devices'
 import AppIcon from '@/components/ui/AppIcon/AppIcon.vue'
-import { levelsOf, sceneFrame, selectionFor } from '@/utils/panorama'
+import { insideNormal, levelsOf, sceneFrame, selectionFor } from '@/utils/panorama'
 import { floorFinish, floorTexture, softPatch } from './materials'
 // 先注册 WebGL 着色器，避免首帧并发创建材质时误向 SPA 地址请求 .fx 文件。
 import '@babylonjs/core/Shaders/default.vertex'
@@ -60,18 +60,28 @@ const { devices } = storeToRefs(deviceStore)
 
 const canvas = ref<HTMLCanvasElement | null>(null)
 const unavailable = ref(false)
-const annotations = ref(!!props.panorama && !props.preview)
+const annotations = ref(!!props.panorama && !props.preview && props.floors.length === 1)
+const showLevels = computed(() => stacked.value && !props.quiet && !props.preview)
 const floorTags = ref<{ id: string; name: string; x: number; y: number }[]>([])
 const textures = new Map<boolean, ReturnType<typeof floorTexture>>()
 const showTags = computed(() => annotations.value && !props.quiet && !props.preview)
 const overhead = ref(false)
 type DeviceTag = { element: LayoutElement; x: number; y: number; color: string; label: string }
 const tags = ref<Array<DeviceTag & { anchorX: number; anchorY: number }>>([])
+const dense = computed(() => props.panorama && (stacked.value || tags.value.length > 3))
 const cutaway = ref(true)
 const models = new Map<string, VertexData>()
 const profiles = new Map<string, string>()
 let camera: ArcRotateCamera | undefined
 let reproject = true
+// 视角改变时只调整已创建的墙块，不重建场景。
+const wallViews: Array<(x: number, z: number) => void> = []
+function updateCutaway() {
+  if (!camera) return
+  const x = Math.cos(camera.alpha)
+  const z = Math.sin(camera.alpha)
+  for (const update of wallViews) update(x, z)
+}
 let engine: Engine | undefined
 let scene: Scene | undefined
 let rebuildTimer: number | undefined
@@ -92,7 +102,7 @@ function fitProjection() {
 function setView(top: boolean) {
   if (!camera) return
   const frame = sceneFrame(levels.value, canvas.value?.clientWidth || 1, canvas.value?.clientHeight || 1,
-    top, cutaway.value)
+    top, cutaway.value && (!props.panorama || stacked.value))
   camera.setTarget(new Vector3(frame.x, frame.y, frame.z))
   camera.lowerRadiusLimit = Math.min(2, frame.radius * .38)
   camera.upperRadiusLimit = frame.radius * 3
@@ -128,7 +138,7 @@ function pickElement(target?: Selection | null) {
 }
 
 function projectTags() {
-  if (!scene || !camera || !reproject || !showTags.value || !canvas.value) return
+  if (!scene || !camera || !reproject || (!showTags.value && !showLevels.value) || !canvas.value) return
   reproject = false
   const viewport = camera.viewport.toGlobal(canvas.value.clientWidth, canvas.value.clientHeight)
   const matrix = scene.getTransformMatrix()
@@ -136,13 +146,17 @@ function projectTags() {
   const next: DeviceTag[] = []
   const floors: typeof floorTags.value = []
   for (const { floor, lift, elements: group } of levels.value) {
-    if (stacked.value) {
+    if (showLevels.value && levels.value.length <= 8) {
       const positions = floor.boundary.map(p => project(new Vector3(p.xCm / 100, lift / 100, p.yCm / 100)))
       const left = positions.reduce((a, b) => a.x < b.x ? a : b)
       if (left.y >= 0 && left.y < viewport.height && left.x >= 0) {
-        floors.push({ id: floor.id, name: floor.name, x: Math.max(36, left.x - 40), y: left.y })
+        floors.push({
+          id: floor.id, name: floor.rooms.length || floor.walls.length ? floor.name : floor.name + ' · 待布置',
+          x: Math.max(55, left.x - 63), y: left.y,
+        })
       }
     }
+    if (!showTags.value) continue
     for (const element of group) {
       const mesh = meshes.get(element.elementKind + ':' + element.id)
       if (!mesh?.isEnabled() || !element.deviceId || !mesh.material) continue
@@ -272,28 +286,68 @@ function syncLevel(keep: Set<string>, floor: FloorView, lift: number) {
     const holes = openings.filter(entry => entry.wallId === wall.id)
     const angle = -wallAngleDeg(wall) * Math.PI / 180
     const blocks = wallPanels(wall, holes)
+    const normal = props.panorama && cutaway.value && !stacked.value ? insideNormal(floor, wall) : null
+    const highItem = props.panorama && cutaway.value && floor.items.some(item =>
+      item.wallId === wall.id && elevationOf(item) + item.dimensions.heightCm / 2 > 92)
+    const adjust: Array<(raised: boolean) => void> = []
     for (const [index, block] of blocks.entries()) {
       const id = 'wall:' + JSON.stringify([floor.id, wall.id, index])
       keep.add(id)
-      const top = cutaway.value ? Math.min(block.top, 92) : block.top
-      if (top <= block.bottom) {
-        disposeMesh(id)
-        continue
-      }
-      const mesh = model(id, block.end - block.start, top - block.bottom, wall.thicknessCm)
+      const width = block.end - block.start
+      const mesh = model(id, width, block.top - block.bottom, wall.thicknessCm)
       const center = pointOnWall(wall, (block.start + block.end) / 2)
-      mesh.position.set(center.xCm / 100, lift / 100 + (top + block.bottom) / 200, center.yCm / 100)
+      mesh.position.set(center.xCm / 100, 0, center.yCm / 100)
       mesh.rotation.y = angle
       mesh.material = materialFor('wall', colors.wall)
       mesh.metadata = { kind: 'wall', id: wall.id, floorId: floor.id }
       const capId = 'cap:' + id
       keep.add(capId)
-      const cap = model(capId, block.end - block.start, 2.6, wall.thicknessCm + .5)
-      cap.position.set(center.xCm / 100, (lift + top - 1.2) / 100, center.yCm / 100)
+      const cap = model(capId, width, 2.6, wall.thicknessCm + .5)
+      cap.position.set(center.xCm / 100, 0, center.yCm / 100)
       cap.rotation.y = angle
-      cap.material = cutaway.value ? materialFor('cap-cut', '#AC9380') : materialFor('cap', '#F4EADC')
       cap.isPickable = false
+      const low = Math.max(block.bottom, 92)
+      let backing: Mesh | undefined
+      if (highItem && block.top > low) {
+        const key = 'backing:' + id
+        keep.add(key)
+        backing = model(key, width, block.top - low, wall.thicknessCm)
+        backing.position.set(center.xCm / 100, (lift + (block.top + low) / 2) / 100, center.yCm / 100)
+        backing.rotation.y = angle
+        const ghost = materialFor('backing', colors.wall)
+        ghost.alpha = .25
+        backing.material = ghost
+        backing.isPickable = false
+      }
+      if (props.panorama && block.bottom === 0 && width > 2) {
+        const key = 'trim:' + id
+        keep.add(key)
+        const trim = model(key, width, Math.min(block.top, 8), wall.thicknessCm + 2.4)
+        trim.rotation.y = angle
+        trim.position.set(center.xCm / 100, (lift + Math.min(4, block.top / 2)) / 100, center.yCm / 100)
+        trim.isPickable = false
+        trim.material = materialFor('trim', '#BEA58E')
+      }
+      adjust.push(raised => {
+        const top = raised ? block.top : Math.min(block.top, 92)
+        const visible = top > block.bottom
+        mesh.setEnabled(visible)
+        cap.setEnabled(visible)
+        backing?.setEnabled(!raised)
+        if (!visible) return
+        mesh.scaling.y = (top - block.bottom) / 100
+        mesh.position.y = (lift + (top + block.bottom) / 2) / 100
+        cap.position.y = (lift + top - 1.2) / 100
+        cap.material = raised ? materialFor('cap', '#F4EADC') : materialFor('cap-cut', '#AC9380')
+      })
     }
+    let previous: boolean | undefined
+    wallViews.push((x, z) => {
+      const raised = !cutaway.value || (!!normal && !overhead.value && normal.x * x + normal.z * z > .08)
+      if (raised === previous) return
+      previous = raised
+      for (const update of adjust) update(raised)
+    })
     for (const opening of holes) {
       const id = opening.elementKind + ':' + opening.id
       keep.add(id)
@@ -340,12 +394,14 @@ function syncLevel(keep: Set<string>, floor: FloorView, lift: number) {
 
 function syncScene(): void {
   if (!scene) return
+  wallViews.length = 0
   const keep = new Set<string>()
   for (const { floor, lift } of levels.value) syncLevel(keep, floor, lift)
   for (const id of [...meshes.keys()]) {
     if (!keep.has(id)) disposeMesh(id)
   }
 
+  updateCutaway()
   applyDeviceStates()
   applySelection()
 }
@@ -395,7 +451,10 @@ watch(levels, scheduleRebuild, { deep: true })
 watch(selection, applySelection)
 watch(cutaway, () => { syncScene(); setView(overhead.value) })
 watch(() => catalog.itemTypes, scheduleRebuild)
-watch(showTags, () => { reproject = true })
+watch([showTags, showLevels], () => { reproject = true })
+watch(stacked, value => {
+  if (props.panorama && !props.preview) annotations.value = !value
+})
 watch(footprintKey, () => {
   tags.value = []
   floorTags.value = []
@@ -419,7 +478,7 @@ onMounted(() => {
     camera = new ArcRotateCamera('orbit', Math.PI / 4, Math.PI / 3.2, 12, Vector3.Zero(), current)
     camera.attachControl(element, true)
     setView(false)
-    camera.onViewMatrixChangedObservable.add(() => { fitProjection(); reproject = true })
+    camera.onViewMatrixChangedObservable.add(() => { fitProjection(); updateCutaway(); reproject = true })
     current.onAfterRenderObservable.add(projectTags)
     const daylight = new HemisphericLight('daylight', new Vector3(-.38, 1, .21), current)
     daylight.intensity = 0.99
@@ -482,6 +541,7 @@ onUnmounted(() => {
   materials.clear()
   for (const texture of textures.values()) texture.dispose()
   textures.clear()
+  wallViews.length = 0
   meshes.clear()
   profiles.clear()
   models.clear()
@@ -526,18 +586,20 @@ onUnmounted(() => {
           {{ annotations ? '隐藏标注' : '设备标注' }}
         </AppButton>
       </div>
-      <template v-if="showTags">
-        <button v-for="level in floorTags" :key="level.id" type="button" class="plan-3d__level" :title="level.name"
+      <template v-if="showLevels">
+        <button v-for="level in floorTags" :key="level.id" type="button" class="plan-3d__level" :title="level.name" :aria-label="'转到' + level.name"
           :style="{ left: level.x + 'px', top: level.y + 'px' }" @click="emit('floor', level.id)">{{ level.name }}</button>
-        <svg class="plan-3d__leaders" aria-hidden="true">
+      </template>
+      <template v-if="showTags">
+        <svg v-if="!dense" class="plan-3d__leaders" aria-hidden="true">
           <line v-for="tag in tags" :key="tag.element.id" :x1="tag.anchorX" :y1="tag.anchorY" :x2="tag.x" :y2="tag.y" />
         </svg>
         <button v-for="tag in tags" :key="tag.element.id" type="button" class="plan-3d__tag"
-          :class="{ 'plan-3d__tag--selected': selection?.id === tag.element.id }"
-          :style="{ left: tag.x + 'px', top: tag.y + 'px' }"
+          :class="{ 'plan-3d__tag--selected': selection?.id === tag.element.id, 'plan-3d__tag--pin': dense }"
+          :style="{ left: (dense ? tag.anchorX : tag.x) + 'px', top: (dense ? tag.anchorY : tag.y) + 'px' }"
           :title="tag.label" :aria-label="tag.label" @click="pickElement(selectionFor(tag.element))">
           <i :style="{ backgroundColor: tag.color }" aria-hidden="true"></i>
-          {{ tag.label }}
+          <span>{{ tag.label }}</span>
         </button>
       </template>
       <p v-if="!panorama" class="plan-3d__label">{{ overhead ? '俯视' : '拖动旋转视角' }} · 滚轮缩放 · 点选物品与门窗</p>

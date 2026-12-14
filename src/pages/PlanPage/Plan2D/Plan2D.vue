@@ -782,7 +782,7 @@ defineExpose({ fitView, zoom, unfinished, hasPath: computed(() => path.value.len
       </template>
       <template v-else-if="tool === 'wall'">
         <AppButton size="sm" variant="ghost" @click="emit('outerWalls')">沿轮廓建墙</AppButton>
-        <span>单拖一段，点选连画</span>
+        <span>拖动画单墙，点选连画</span>
       </template>
       <span v-else>拖出矩形，或逐点绘制后点起点闭合</span>
     </div>

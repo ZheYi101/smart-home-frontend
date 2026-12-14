@@ -1,4 +1,5 @@
 import { DynamicTexture } from '@babylonjs/core/Materials/Textures/dynamicTexture'
+import { Texture } from '@babylonjs/core/Materials/Textures/texture'
 import type { Scene } from '@babylonjs/core/scene'
 import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData'
 import type { Room } from '@/types/layout'
@@ -13,6 +14,7 @@ export function floorFinish(room: Room) {
 export function floorTexture(scene: Scene, tile: boolean) {
   const size = 512
   const texture = new DynamicTexture(tile ? 'stone' : 'oak', size, scene, true)
+  texture.wrapU = texture.wrapV = Texture.WRAP_ADDRESSMODE
   const ctx = texture.getContext()
   ctx.fillStyle = '#fff'
   ctx.fillRect(0, 0, size, size)

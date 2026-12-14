@@ -68,7 +68,9 @@ export function useDrawing(
   const measure = computed(() => {
     if (!start.value || !point.value) return ''
     const cm = (value: number) => +Math.abs(value).toFixed(1)
-    const label = draggingBox.value
+    const same = samePoint(start.value, point.value)
+    if (same && path.value.length < 2) return ''
+    const label = same ? '上段 ' + cm(distance(path.value.at(-2)!, start.value)) + ' cm' : draggingBox.value
       ? cm(point.value.xCm - start.value.xCm) + ' × ' + cm(point.value.yCm - start.value.yCm) + ' cm'
       : cm(distance(start.value, point.value)) + ' cm'
     const area = room.value && sketch.value.length >= 3 ? polygonArea(sketch.value) / 10000 : 0
@@ -94,7 +96,7 @@ export function useDrawing(
 
   function reject(message: string) {
     warning.value = message
-    status(message)
+    status('')
   }
 
   function closeRoom(vertices = path.value) {

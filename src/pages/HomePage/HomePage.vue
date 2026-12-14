@@ -120,7 +120,7 @@ onUnmounted(() => window.removeEventListener('keydown', onEscape))
             <span>{{ current?.name ?? '全屋' }}</span>
             <AppIcon name="next" :size="14" />
           </AppButton>
-          <strong v-else>{{ current?.name }}</strong>
+          <strong :class="{ panorama__current: floors.length > 1 }">{{ current?.name ?? '全屋' }}</strong>
           <span v-if="!preview">{{ current ? '' : floors.length + ' 层 · ' }}{{ roomCount(visible) }} 个房间</span>
         </div>
         <nav v-if="floors.length > 1" class="panorama__levels" aria-label="浏览楼层">

@@ -99,10 +99,36 @@
   .plan-3d__leaders { stroke: #6e5648; stroke-width: 1; opacity: .64; }
   .plan-3d__fallback { background: transparent; padding: 12px; }
 }
+.plan-3d--panorama .plan-3d__tag--pin {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  justify-content: center;
+  border: 1px solid #fffc;
+  background: #ffffffce;
+  overflow: visible;
+  i { width: 12px; height: 12px; box-shadow: inset 0 0 0 1px #50332236; }
+  span {
+    display: none;
+    position: absolute;
+    top: -5px;
+    transform: translateY(-100%);
+    background: var(--paper);
+    box-shadow: var(--shadow-card);
+    border-radius: 10px;
+    color: var(--ink);
+    padding: 6px 10px;
+    max-width: min(230px, 65vw);
+    overflow-wrap: anywhere;
+    white-space: normal;
+    width: max-content;
+  }
+  &:is(:hover, :focus-visible) span { display: block; }
+}
 .plan-3d__level {
   position: absolute;
   transform: translate(-50%, -50%);
-  max-width: 86px;
+  max-width: 114px;
   border: 0;
   border-radius: 8px;
   font-size: 12px;

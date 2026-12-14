@@ -2,7 +2,7 @@ import type { FloorContents, FloorView, ItemType, LayoutElement } from '@/types/
 import { wallLength } from '@/utils/geometry'
 
 const categoryLabels: Record<string, string> = {
-  furniture: '家具', lighting: '照明', appliance: '电器', opening: '门窗', others: '其他', other: '其他',
+  furniture: '家具', lighting: '照明', appliance: '电器', opening: '门窗', others: '其他', other: '其他', curtain: '窗帘',
 }
 export const categoryLabel = (category: string) => categoryLabels[category] ?? category
 

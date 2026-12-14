@@ -1,4 +1,5 @@
-import type { FloorView, LayoutElement, Selection } from '@/types/layout'
+import { polygonCoversPoint, wallLength } from './geometry'
+import type { FloorView, LayoutElement, Selection, Wall } from '@/types/layout'
 import type { DeviceSnapshot } from '@/types/device'
 
 /** 全景使用已保存楼层。房屋标高以厘米为准，分层模式的间距只用于展示。 */
@@ -31,6 +32,30 @@ export function locationLabel(floors: FloorView[], device?: DeviceSnapshot) {
 
 export function roomCount(floors: FloorView[]) {
   return floors.reduce((total, level) => total + level.rooms.length, 0)
+}
+
+/** 外围墙的室内方向。两侧都有房间的隔墙始终保留低墙，以免遮住另一侧。 */
+export function insideNormal(floor: FloorView, wall: Wall) {
+  const length = wallLength(wall)
+  if (length < .01) return null
+  const dx = wall.end.xCm - wall.start.xCm
+  const dz = wall.end.yCm - wall.start.yCm
+  const normal = { x: -dz / length, z: dx / length }
+  const sides = new Set<number>()
+  for (const ratio of [.2, .5, .8]) {
+    for (const direction of [-1, 1]) {
+      const p = {
+        xCm: wall.start.xCm + dx * ratio + normal.x * direction,
+        yCm: wall.start.yCm + dz * ratio + normal.z * direction,
+      }
+      const inside = floor.rooms.length ? floor.rooms.some(r => polygonCoversPoint(r.vertices, p))
+        : polygonCoversPoint(floor.boundary, p)
+      if (inside) sides.add(direction)
+    }
+  }
+  if (sides.size !== 1) return null
+  const sign = sides.has(1) ? 1 : -1
+  return { x: sign * normal.x, z: sign * normal.z }
 }
 
 /** 取八个包围盒角在初始相机方向上的投影，兼容狭长房屋和竖屏。 */
