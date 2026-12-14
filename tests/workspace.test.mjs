@@ -271,6 +271,17 @@ test('三维标注在同一投影位置就近避让，保留拾取引线与边�
   }
 })
 
+test('全景小圆点按投影错开，保留原始锚点，邻近但不重叠的设备留在原位', () => {
+  const targets = ['台灯', '吊灯', '窗帘', '空调', '壁灯'].map(label => ({ x: 190, y: 170, label }))
+  const tags = placeTags([...targets, { x: 290, y: 170, label: '洗衣机' }], 390, 360, true)
+  for (const tag of tags.slice(0, 5)) {
+    assert.deepEqual([tag.anchorX, tag.anchorY], [190, 170])
+    assert.ok(Math.hypot(tag.x - 190, tag.y - 170) <= 35)
+    for (const other of tags) if (other !== tag) assert.ok(Math.hypot(tag.x - other.x, tag.y - other.y) >= 30)
+  }
+  assert.deepEqual([tags.at(-1).x, tags.at(-1).y], [290, 170])
+})
+
 test('同款灯独立着色，断线状态不发光', () => {
   const on = surface(lamp, snapshot('d1', 3, true))
   const off = surface({ ...lamp, deviceId: 'd2' }, snapshot('d2', 1, false))

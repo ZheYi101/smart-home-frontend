@@ -27,10 +27,12 @@ import {
 } from '@/utils/geometry'
 
 const session = useSessionStore()
+defineProps<{ saveState: string }>()
+
 const store = useLayoutStore()
 const catalogStore = useCatalogStore()
 const deviceStore = useDeviceStore()
-const { rooms, walls, selection, floor, home, dirty } = storeToRefs(store)
+const { rooms, walls, selection, floor, home } = storeToRefs(store)
 const confirming = ref<string | null>(null)
 const placementError = ref('')
 
@@ -637,9 +639,7 @@ const openingWarning = computed(() => {
           <p class="inspector__home">{{ home?.name ?? '我的家' }}</p>
           <p class="inspector__meta">{{ floor?.name ?? '楼层' }} · 层高 {{ floor?.heightCm ?? '-' }} cm</p>
           <p class="inspector__meta">楼层面积 {{ floorAreaM2.toFixed(2) }} m² · {{ rooms.length }} 个房间</p>
-          <p :class="['pill', dirty ? 'pill--warn' : 'pill--good']">
-            {{ dirty ? '有未保存改动' : '已保存' }}
-          </p>
+          <p :class="['pill', saveState === '已保存' ? 'pill--good' : 'pill--warn']">{{ saveState }}</p>
         </div>
         <p class="inspector__eyebrow">房间统计</p>
         <ul v-if="roomStats.length" class="inspector__rooms">

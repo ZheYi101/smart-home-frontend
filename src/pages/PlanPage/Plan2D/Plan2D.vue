@@ -771,23 +771,34 @@ defineExpose({ fitView, zoom, unfinished, hasPath: computed(() => path.value.len
       </g>
     </svg>
 
-    <div v-if="active && !armedType" class="plan2d__draft-actions">
-      <template v-if="path.length">
-        <span>{{ tool === 'wall' ? '墙段' : '顶点' }} {{ tool === 'wall' ? path.length - 1 : path.length }}</span>
-        <AppButton size="sm" variant="ghost" @click="drawing.back">退一点</AppButton>
-        <AppButton v-if="tool === 'room'" variant="ghost" size="sm" @click="drawing.cancel">取消</AppButton>
-        <AppButton size="sm" variant="primary" :disabled="tool === 'room' && path.length < 3" @click="drawing.done">
-          {{ tool === 'room' ? '完成房间' : '结束画墙' }}
-        </AppButton>
-      </template>
-      <template v-else-if="tool === 'wall'">
-        <AppButton size="sm" variant="ghost" @click="emit('outerWalls')">沿轮廓建墙</AppButton>
-        <span>拖动画单墙，点选连画</span>
-      </template>
-      <span v-else>拖出矩形，或逐点绘制后点起点闭合</span>
+    <div class="plan2d__controls">
+      <div v-if="active && !armedType" class="plan2d__draft-actions">
+        <template v-if="path.length">
+          <span>{{ tool === 'wall' ? '墙段' : '顶点' }} {{ tool === 'wall' ? path.length - 1 : path.length }}</span>
+          <AppButton size="sm" variant="ghost" @click="drawing.back">退一点</AppButton>
+          <AppButton v-if="tool === 'room'" variant="ghost" size="sm" @click="drawing.cancel">取消</AppButton>
+          <AppButton size="sm" variant="primary" :disabled="tool === 'room' && path.length < 3" @click="drawing.done">
+            {{ tool === 'room' ? '完成房间' : '结束画墙' }}
+          </AppButton>
+        </template>
+        <template v-else-if="tool === 'wall'">
+          <AppButton size="sm" variant="ghost" @click="emit('outerWalls')">沿轮廓建墙</AppButton>
+          <span>拖动画单墙，点选连画</span>
+        </template>
+        <span v-else>拖出矩形，或逐点绘制后点起点闭合</span>
+      </div>
+      <span v-else>每小格 {{ GRID_CM }} cm</span>
+      <div class="plan2d__zoom" role="group" aria-label="画布缩放">
+        <button type="button" aria-label="放大" @click="zoom(1 / 1.2)">+</button>
+        <button type="button" aria-label="缩小" @click="zoom(1.2)">−</button>
+        <button type="button" class="plan2d__fit" @click="fitView">适应</button>
+      </div>
     </div>
     <div v-if="active && !armedType && (warning || previewIssue || tip)" aria-live="polite"
-      :class="['plan2d__meter', { 'plan2d__meter--invalid': warning || previewIssue }]">
+      :class="['plan2d__meter', {
+        'plan2d__meter--invalid': warning || previewIssue,
+        'plan2d__meter--lower': point && point.yCm < viewBox.y + viewBox.height * .2,
+      }]">
       <template v-if="warning || previewIssue">{{ warning || previewIssue }}</template>
       <template v-else-if="point">
         <strong v-if="measure">{{ measure }}</strong>
@@ -795,12 +806,6 @@ defineExpose({ fitView, zoom, unfinished, hasPath: computed(() => path.value.len
         <span>{{ closed ? '点击闭合' : tip?.kind }}</span>
       </template>
     </div>
-    <div class="plan2d__zoom" role="group" aria-label="画布缩放">
-      <button type="button" aria-label="放大" @click="zoom(1 / 1.2)">+</button>
-      <button type="button" aria-label="缩小" @click="zoom(1.2)">−</button>
-      <button type="button" class="plan2d__fit" @click="fitView">适应</button>
-    </div>
-
     <p v-if="preview" :class="['plan2d__hint', { 'plan2d__hint--invalid': !preview.valid }]" role="status">
       {{ preview.message }}
     </p>

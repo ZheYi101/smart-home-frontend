@@ -50,24 +50,34 @@ export function slabGeometry(points: Point[], bottomCm: number, topCm: number) {
 
 /** 标注居中于设备投影，碰撞时就近换行，并给三维工具栏留出空间。 */
 export function placeTags<T extends { x: number; y: number; label: string }>(
-  targets: T[], width: number, height: number,
+  targets: T[], width: number, height: number, compact = false,
 ) {
   const placed: { x: number; y: number; half: number }[] = []
+  const directions = compact ? [[0, 1], [0, -1], [1, 0], [-1, 0]] : [[0, 1], [0, -1]]
+  const limit = compact ? Math.max(width, height) : height
   return targets.map(target => {
-    const textWidth = Array.from(target.label).reduce((total, char) =>
+    const textWidth = compact ? 0 : Array.from(target.label).reduce((total, char) =>
       total + (/[^\x00-\xff]/.test(char) ? 12 : 7), 0)
-    const half = Math.min(176, textWidth + 36, Math.max(1, width - 10)) / 2
-    const x = Math.max(half + 5, Math.min(width - half - 5, target.x))
-    const minY = x + half > width - 220 ? 64 : 18
+    const half = compact ? 13 : Math.min(176, textWidth + 36, Math.max(1, width - 10)) / 2
+    const left = half + 5
+    const right = width - left
+    const origin = Math.max(left, Math.min(right, target.x))
+    const minY = compact || origin + half > width - 220 ? 64 : 18
     const maxY = Math.max(minY, height - 50)
     const home = Math.min(maxY, Math.max(minY, target.y))
+    let x = origin
     let y = home
-    for (let i = 0; i <= 2 * Math.ceil(height / 35); i++) {
-      const candidate = home + (i % 2 ? 1 : -1) * Math.ceil(i / 2) * 35
-      if (candidate < minY || candidate > maxY) continue
-      if (placed.some(p => Math.abs(p.x - x) < p.half + half + 5 && Math.abs(p.y - candidate) < 34)) continue
-      y = candidate
-      break
+    // 小圆点优先在模型附近上下或左右错开，保留引线指向原始投影。
+    search: for (let offset = 0; offset <= limit; offset += 35) {
+      for (const [dx, dy] of directions) {
+        const cx = origin + offset * dx
+        const cy = home + offset * dy
+        if (cx < left || cx > right || cy < minY || cy > maxY) continue
+        if (placed.some(p => Math.abs(p.x - cx) < p.half + half + 5 && Math.abs(p.y - cy) < 34)) continue
+        x = cx
+        y = cy
+        break search
+      }
     }
     placed.push({ x, y, half })
     return { ...target, anchorX: target.x, anchorY: target.y, x, y }

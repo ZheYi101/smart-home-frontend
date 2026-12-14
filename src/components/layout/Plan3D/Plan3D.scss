@@ -51,7 +51,7 @@
     white-space: nowrap;
     overflow: hidden;
     i { display: block; flex: none; width: 10px; height: 10px; border: 1px solid #0002; border-radius: 50%; }
-    &:hover, &--selected { z-index: 1; border-color: var(--accent); }
+    &:hover, &:focus-visible, &--selected { z-index: 1; border-color: var(--accent); }
     &:hover { max-width: none; }
   }
 
@@ -142,6 +142,7 @@
 }
 .plan-3d__rail {
   position: absolute;
+  z-index: 2;
   right: clamp(16px, 2.7vw, 46px);
   top: 50%;
   transform: translateY(-50%);

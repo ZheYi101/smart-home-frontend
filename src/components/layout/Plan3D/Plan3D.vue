@@ -68,7 +68,8 @@ const showTags = computed(() => annotations.value && !props.quiet && !props.prev
 const overhead = ref(false)
 type DeviceTag = { element: LayoutElement; x: number; y: number; color: string; label: string }
 const tags = ref<Array<DeviceTag & { anchorX: number; anchorY: number }>>([])
-const dense = computed(() => props.panorama && (stacked.value || tags.value.length > 3))
+const dense = computed(() => !!props.panorama &&
+  (stacked.value || elements.value.filter(element => element.deviceId).length > 3))
 const cutaway = ref(true)
 const models = new Map<string, VertexData>()
 const profiles = new Map<string, string>()
@@ -169,7 +170,7 @@ function projectTags() {
     }
   }
   floorTags.value = floors
-  tags.value = placeTags(next, viewport.width, viewport.height)
+  tags.value = placeTags(next, viewport.width, viewport.height, dense.value)
 }
 
 function materialFor(key: string, color: string): StandardMaterial {
@@ -591,12 +592,12 @@ onUnmounted(() => {
           :style="{ left: level.x + 'px', top: level.y + 'px' }" @click="emit('floor', level.id)">{{ level.name }}</button>
       </template>
       <template v-if="showTags">
-        <svg v-if="!dense" class="plan-3d__leaders" aria-hidden="true">
+        <svg class="plan-3d__leaders" aria-hidden="true">
           <line v-for="tag in tags" :key="tag.element.id" :x1="tag.anchorX" :y1="tag.anchorY" :x2="tag.x" :y2="tag.y" />
         </svg>
         <button v-for="tag in tags" :key="tag.element.id" type="button" class="plan-3d__tag"
           :class="{ 'plan-3d__tag--selected': selection?.id === tag.element.id, 'plan-3d__tag--pin': dense }"
-          :style="{ left: (dense ? tag.anchorX : tag.x) + 'px', top: (dense ? tag.anchorY : tag.y) + 'px' }"
+          :style="{ left: tag.x + 'px', top: tag.y + 'px' }"
           :title="tag.label" :aria-label="tag.label" @click="pickElement(selectionFor(tag.element))">
           <i :style="{ backgroundColor: tag.color }" aria-hidden="true"></i>
           <span>{{ tag.label }}</span>

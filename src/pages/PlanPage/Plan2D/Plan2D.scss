@@ -1,6 +1,10 @@
 .plan2d {
   position: relative;
   container-type: inline-size;
+  // 缩放和绘制按钮单占一行。起笔前后 SVG 尺寸不变，画布四角均可落笔。
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) 46px;
+  grid-template-columns: minmax(0, 1fr);
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -140,27 +144,36 @@
     .plan2d__target { fill: currentColor; fill-opacity: .25; }
     .plan2d__ring { fill: none; stroke-width: 1.5; }
   }
-  &__meter, &__draft-actions {
+  &__controls {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 10px;
+    border-top: 1px solid var(--line);
+    background: var(--paper);
+    font-size: 12px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow-x: auto;
+  }
+  &__draft-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-variant-numeric: tabular-nums;
+  }
+  &__meter {
     display: flex;
     position: absolute;
     align-items: center;
     gap: 7px;
-    padding: 4px;
     border: 1px solid var(--line);
     border-radius: 11px;
     background: rgb(255 255 255 / 96%);
     box-shadow: 0 3px 14px #47322412;
     font-size: 12px;
     font-variant-numeric: tabular-nums;
-  }
-  &__draft-actions {
-    left: 12px;
-    bottom: 12px;
-    max-width: calc(100% - 24px);
-    flex-wrap: wrap;
-    span { padding: 4px 6px; color: var(--muted); }
-  }
-  &__meter {
     left: 50%;
     top: 9px;
     transform: translateX(-50%);
@@ -169,6 +182,7 @@
     max-width: calc(100% - 20px);
     pointer-events: none;
     color: var(--accent);
+    &--lower { top: auto; bottom: 53px; }
     span + span, strong + span { padding-left: 9px; border-left: 1px solid var(--line); }
     &--invalid { color: var(--danger); border-color: #efd2d2; }
   }
@@ -185,20 +199,16 @@
   }
 
   &__zoom {
-    position: absolute;
-    right: 12px;
-    bottom: 12px;
     display: flex;
-    gap: 3px;
-    padding: 3px;
-    border: 1px solid var(--line);
+    align-items: center;
+    gap: 2px;
     border-radius: 9px;
-    background: var(--paper);
-    box-shadow: var(--shadow-card);
+    background: var(--canvas);
+    padding: 2px;
 
     button {
       min-width: 30px;
-      height: 28px;
+      height: 31px;
       border: 0;
       border-radius: 6px;
       background: transparent;
@@ -210,18 +220,20 @@
     }
   }
 
-  @container (max-width: 462px) {
-    &__draft-actions ~ &__zoom { bottom: 65px; right: 6px; }
-    &__draft-actions { bottom: 6px; left: 6px; max-width: calc(100% - 12px); gap: 2px; }
-    &__draft-actions span { padding: 3px; }
-  }
-
   &__fit { padding-inline: 8px; font-size: 12px !important; }
+
+  @container (max-width: 430px) {
+    &__controls { padding: 0 5px; gap: 3px; }
+    &__draft-actions { gap: 2px; }
+    &__draft-actions :deep(.app-button) { padding-inline: 5px; font-size: 12px; }
+    &__zoom { gap: 0; }
+    &__fit { padding-inline: 5px; }
+  }
 
   &__hint {
     position: absolute;
     left: 50%;
-    bottom: 12px;
+    bottom: 54px;
     padding: 5px 11px;
     border-radius: 999px;
     background: rgb(255 255 255 / 92%);

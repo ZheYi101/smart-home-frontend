@@ -350,7 +350,7 @@ onUnmounted(() => {
         <AppButton size="sm" variant="ghost" :disabled="!canUndo && !canvas?.hasPath" @click="undo">撤销</AppButton>
         <AppButton size="sm" variant="ghost" :disabled="!canRedo && !canvas?.hasRedo" @click="redo">重做</AppButton>
       </div>
-      <span v-if="session.admin" :class="['plan__save-state', { 'plan__save-state--dirty': dirty }]" role="status">
+      <span v-if="session.admin" :class="['plan__save-state', { 'plan__save-state--dirty': dirty || unfinished }]" role="status">
         {{ saveState }}
       </span>
       <AppButton v-if="session.admin" size="sm" variant="primary" :disabled="!canSave" :loading="saving" @click="save">
@@ -390,7 +390,7 @@ onUnmounted(() => {
         <Plan3D v-if="mode !== '2d'" :floors="previewFloors" :selection="selection"
           @pick="target => target ? store.select(target.kind, target.id) : store.clearSelection()" />
       </div>
-      <InspectorPanel />
+      <InspectorPanel :save-state="saveState" />
     </div>
 
     <div v-if="notice" class="plan__toast" role="status">{{ notice }}</div>
