@@ -115,7 +115,7 @@ function formatTime(value: string): string {
       <span v-if="busy" class="control__pending" role="status">待确认…</span>
     </header>
 
-    <p class="hint">版本 {{ device.version }} · {{ formatTime(device.updatedAt) }}</p>
+    <p class="hint">更新于 {{ formatTime(device.updatedAt) }}</p>
     <p v-if="!capabilities.length" class="hint">该设备类型没有可控制的能力。</p>
 
     <div v-else class="control__rows">
@@ -161,7 +161,6 @@ function formatTime(value: string): string {
     </div>
 
     <p v-if="feedback" class="control__feedback" role="status">{{ feedback }}</p>
-    <p v-if="deviceStore.connection !== 'open'" class="hint">实时未连接，状态可能存在延迟。</p>
 
     <div class="control__history">
       <button type="button" class="control__history-toggle" @click="historyOpen = !historyOpen">
@@ -179,7 +178,6 @@ function formatTime(value: string): string {
               <li v-for="entry in history" :key="entry.version">
                 <time :datetime="entry.observedAt">{{ formatTime(entry.observedAt) }}</time>
                 <span :class="['pill', entry.online ? 'pill--good' : 'pill--warn']">{{ entry.online ? '在线' : '离线' }}</span>
-                <span>v{{ entry.version }}</span>
                 <span class="control__summary">{{ historyLabel(entry) }}</span>
               </li>
             </ul>

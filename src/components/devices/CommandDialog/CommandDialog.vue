@@ -88,7 +88,7 @@ async function send() {
           :disabled="busy || prompt || !intent.device.online" />
         <span>
           <strong>{{ intent.device.name }} · {{ intent.description }}</strong>
-          <small>{{ intent.location }} · 编号末六位 {{ intent.device.deviceId.slice(-6) }} · {{ deviceSummary(intent.device) }}</small>
+          <small>{{ intent.location }} · {{ deviceSummary(intent.device) }}</small>
         </span>
       </label>
       <p v-if="prompt && chosen" role="alert" class="notice notice--warn">

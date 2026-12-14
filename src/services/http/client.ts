@@ -37,7 +37,7 @@ async function errorFrom(response: Response): Promise<HttpError> {
   return new HttpError(
     response.status,
     payload.code ?? 'HTTP_ERROR',
-    payload.message ?? `请求失败（HTTP ${response.status}）`,
+    payload.message ?? (response.status >= 500 ? '服务暂时不可用，请稍后再试。' : '操作未完成，请检查后重试。'),
     payload.details,
   )
 }
@@ -57,6 +57,9 @@ async function request<T>(
     },
     body: body === undefined ? undefined : JSON.stringify(body),
     signal,
+  }).catch(cause => {
+    if (cause instanceof TypeError) throw new Error('网络暂时不可用，请检查后重试。')
+    throw cause
   })
   if (!response.ok) {
     if (response.status === 401 && !path.startsWith('/api/auth/')) {

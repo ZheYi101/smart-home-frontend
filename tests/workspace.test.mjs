@@ -9,6 +9,9 @@ const vite = await createServer({
   optimizeDeps: { noDiscovery: true },
 })
 const moduleFor = name => vite.ssrLoadModule('/src/' + name + '.ts')
+const { useSessionStore } = await moduleFor('stores/session')
+const { starterPlan } = await moduleFor('utils/starterPlan')
+const { useSceneControls } = await moduleFor('components/scenes/useSceneControls')
 const { useLayoutStore } = await moduleFor('stores/layout')
 const { useDeviceStore } = await moduleFor('stores/devices')
 const { useSceneStore } = await moduleFor('stores/scenes')
@@ -181,6 +184,11 @@ test('远端布局刷新不得覆盖本地未保存草稿', async () => {
   await store.syncHome()
   assert.equal(store.rooms[0].name, '保留我')
   assert.equal(store.floor.revision, 2)
+  assert.equal(store.home.revision, 3)
+  assert.equal(store.floors[0].rooms[0].name, '甲')
+  assert.equal(store.floors[0].items.length, 0)
+  assert.equal(await store.setFloor('other'), false)
+  assert.equal(store.items[0].deviceId, 'd1')
 })
 
 test('抬高 30 cm 后落地与吊顶都以房间为基准', () => {
@@ -506,4 +514,79 @@ test('全屋使用每层真实标高，分层间距只改变预览，俯视切�
   assert.equal(sceneFrame(apart, 1340, 640, false, true).x, 4)
   assert.ok(sceneFrame(apart, 320, 640, false, true).radius > sceneFrame(apart, 1340, 640, false, true).radius)
   assert.equal(JSON.stringify([lower, upper]), snapshot)
+})
+
+test('初次进入不写库，成员不能建家，管理员选择两层参考户型后仍须保存', async () => {
+  setActivePinia(createPinia())
+  const layout = useLayoutStore()
+  const session = useSessionStore()
+  const calls = []
+  globalThis.fetch = async (path, options) => {
+    assert.equal(path, '/api/home')
+    calls.push(options.method)
+    if (options.method === 'GET') return response({}, 404)
+    assert.equal(JSON.parse(options.body).floorCount, 2)
+    const empty = { ...floor(), rooms: [], walls: [] }
+    return response({ ...home(empty), floors: [empty, { ...empty, id: 'second', level: 1 }] })
+  }
+  await layout.initialize()
+  assert.equal(layout.status, 'empty')
+  session.user = { role: 'member' }
+  assert.equal(await layout.provision({}), false)
+  assert.deepEqual(calls, ['GET'])
+  session.user = { role: 'admin' }
+  const starter = starterPlan()
+  assert.equal(await layout.provision({ floorCount: 2 }, starter), true)
+  assert.deepEqual(calls, ['GET', 'POST'])
+  assert.equal(layout.floors.length, 2)
+  assert.equal(layout.floors[0].rooms.length, 0)
+  assert.equal(layout.floors[1].rooms.length, 0)
+  assert.equal(layout.rooms.length, 3)
+  assert.ok(layout.items.every(i => !i.deviceId))
+  assert.equal(layout.dirty, true)
+  layout.undo()
+  assert.equal(layout.rooms.length, 0)
+  assert.equal(layout.dirty, false)
+})
+
+test('另一位管理员已创建的房屋不套用参考户型', async () => {
+  setActivePinia(createPinia())
+  const layout = useLayoutStore()
+  useSessionStore().user = { role: 'admin' }
+  let created = false
+  globalThis.fetch = async (_, options) => {
+    if (options.method === 'POST') { created = true; return response({}, 409) }
+    return created ? response(home()) : response({}, 404)
+  }
+  await layout.initialize()
+  assert.equal(await layout.provision({}, starterPlan()), true)
+  assert.equal(layout.dirty, false)
+  assert.equal(layout.rooms[0].name, '甲')
+})
+
+test('首页与场景管理共用无人确认，动作更新、停用和正在执行均不重复下发', () => {
+  const scenes = useSceneStore()
+  const controls = useSceneControls()
+  const sent = []
+  scenes.execute = async (id, context) => { sent.push({ id, context }); return { id: 'run' } }
+  const away = { id: 'a', name: '离家', enabled: true, conditions: { requireConfirmedEmpty: true },
+    actions: [{ deviceId: 'lamp' }], updatedAt: 'now', kind: 'away' }
+  scenes.scenes = [away]
+  controls.requestRun(away)
+  assert.equal(controls.awaitingConfirmation.value.id, 'a')
+  assert.equal(sent.length, 0)
+  scenes.scenes = [{ ...away, actions: [{ deviceId: 'new' }] }]
+  controls.confirmEmpty()
+  assert.equal(sent.length, 0)
+  assert.match(controls.notice.value, /已更新/)
+  controls.requestRun({ ...away, enabled: false })
+  controls.requestRun({ ...away, actions: [] })
+  scenes.running = { a: true }
+  controls.requestRun(away)
+  assert.equal(controls.awaitingConfirmation.value, null)
+  scenes.running = {}
+  controls.requestRun(scenes.scenes[0])
+  controls.confirmEmpty()
+  controls.confirmEmpty()
+  assert.deepEqual(sent, [{ id: 'a', context: { confirmedEmpty: true } }])
 })

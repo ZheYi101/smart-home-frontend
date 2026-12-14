@@ -252,7 +252,7 @@ async function confirmFloorSwitch(saveFirst = false): Promise<void> {
   const target = pendingFloor.value
   pendingFloor.value = null
   if (saveFirst && (!(await store.save()) || dirty.value)) return
-  await store.setFloor(target)
+  await store.setFloor(target, !saveFirst)
   armedType.value = null
 }
 
@@ -280,6 +280,12 @@ watch([() => route.query.place, () => catalog.itemTypes, () => store.floor?.id],
 
 onMounted(() => {
   void store.initialize()
+  const target = route.query.floor
+  if (typeof target === 'string' && target !== floor.value?.id && store.floors.some(f => f.id === target)) {
+    if (dirty.value) pendingFloor.value = target
+    else void store.setFloor(target)
+  }
+  if (target) void router.replace({ name: 'plan' })
   window.addEventListener('beforeunload', warnDrawing)
   window.addEventListener('keydown', onKeyDown)
 })

@@ -6,6 +6,7 @@ import { computed, ref, toRaw } from 'vue'
 import { HttpError } from '@/services/http/client'
 import {
   createHome,
+  type CreateHomeInput,
   fetchHome,
   importFloorItems,
   saveHome,
@@ -45,7 +46,7 @@ import {
 import { recognizeRooms, type Detection } from '@/utils/roomDetection'
 import { edges, geometryIssue, missingWallParts, moveCorner, roomIssue, wallIssue } from '@/utils/drawing'
 
-type Status = 'idle' | 'loading' | 'ready' | 'saving' | 'error'
+type Status = 'idle' | 'empty' | 'loading' | 'ready' | 'saving' | 'error'
 
 export interface PlaceResult<T> {
   value?: T
@@ -123,6 +124,7 @@ export const useLayoutStore = defineStore('layout', () => {
   const error = ref('')
   const dirty = ref(false)
   const saving = ref(false)
+  const provisioning = ref(false)
   const conflict = ref<ConflictState | null>(null)
   const past = ref<FloorContents[]>([])
   const future = ref<FloorContents[]>([])
@@ -214,29 +216,53 @@ export const useLayoutStore = defineStore('layout', () => {
   }
 
   async function initialize(force = false): Promise<void> {
-    if (loading.value || saving.value || (!force && floor.value && draft.value)) return
+    if (loading.value || saving.value || (!force && ((floor.value && draft.value) || status.value === 'empty'))) return
     const seq = ++readSequence
     status.value = 'loading'
     error.value = ''
     try {
-      let house = await fetchHome()
-      if (!house) {
-        if (useSessionStore().user?.role === 'member') throw new Error('请等待管理员创建户型。')
-        try {
-          house = await createHome()
-        } catch (cause) {
-          if (!(cause instanceof HttpError) || cause.status !== 409) throw cause
-          house = await fetchHome()
-        }
-      }
-      if (!house?.floors.length) throw new Error('房屋没有可用楼层')
+      const house = await fetchHome()
       if (seq !== readSequence) return
+      if (!house) {
+        if (home.value) throw new Error('暂时无法读取房屋，请重试。')
+        status.value = 'empty'
+        return
+      }
+      if (!house.floors.length) throw new Error('房屋没有可用楼层')
       const target = house.floors.find(candidate => candidate.id === floor.value?.id) ?? house.floors[0]
       activate(house, target)
     } catch (cause) {
       if (seq !== readSequence) return
       error.value = describeError(cause)
       status.value = 'error'
+    }
+  }
+
+  async function provision(input: CreateHomeInput, starter?: FloorContents): Promise<boolean> {
+    if (!useSessionStore().admin || status.value !== 'empty' || home.value) return false
+    provisioning.value = true
+    ++readSequence
+    status.value = 'loading'
+    error.value = ''
+    try {
+      const created = await createHome(input)
+      activate(created, created.floors[0])
+      // 参考户型只作为首层的可撤销草稿，必须由管理员显式保存。
+      if (starter) {
+        const { rooms, walls, doorways, windows, items } = cloneContents(starter)
+        apply(contents => Object.assign(contents, { rooms, walls, doorways, windows, items }))
+      }
+      return true
+    } catch (cause) {
+      status.value = 'empty'
+      if (cause instanceof HttpError && cause.status === 409) {
+        await initialize(true)
+        return !!home.value
+      }
+      error.value = describeError(cause)
+      return false
+    } finally {
+      provisioning.value = false
     }
   }
 
@@ -247,12 +273,21 @@ export const useLayoutStore = defineStore('layout', () => {
 
   async function syncHome(): Promise<void> {
     const current = floor.value
-    if (!current || saving.value || loading.value || dirty.value) return
+    if (saving.value || loading.value) return
+    if (!current) {
+      if (status.value === 'empty' || status.value === 'error') await initialize(true)
+      return
+    }
     const seq = ++readSequence
     try {
       const updated = await fetchHome()
-      if (!updated || seq !== readSequence || dirty.value || saving.value || current !== floor.value
-          || updated.revision <= current.homeRevision) return
+      if (!updated || seq !== readSequence || saving.value || current !== floor.value
+          || updated.revision <= current.homeRevision || updated.revision < (home.value?.revision ?? 0)) return
+      if (dirty.value || conflict.value) {
+        // 首页与场景按家庭的最新版本展示。保留编辑基线，保存时仍可进行三方合并。
+        home.value = updated
+        return
+      }
       const next = updated.floors.find(entry => entry.id === current.id)
       if (!next) return
       const oldSelection = selection.value
@@ -264,7 +299,8 @@ export const useLayoutStore = defineStore('layout', () => {
     }
   }
 
-  async function setFloor(floorId: string): Promise<boolean> {
+  async function setFloor(floorId: string, discard = false): Promise<boolean> {
+    if ((dirty.value && !discard) || conflict.value) return false
     if (saving.value || loading.value || !home.value || floor.value?.id === floorId) return false
     const seq = ++readSequence
     status.value = 'loading'
@@ -284,9 +320,10 @@ export const useLayoutStore = defineStore('layout', () => {
 
   function rememberFloor(view: FloorView) {
     floor.value = view
-    if (home.value) {
+    if (home.value && home.value.revision <= view.homeRevision) {
       home.value.revision = view.homeRevision
-      home.value.floors = home.value.floors.map(entry => entry.id === view.id ? view : entry)
+      home.value.floors = home.value.floors.map(entry => entry.id === view.id
+        ? view : { ...entry, homeRevision: view.homeRevision })
     }
   }
 
@@ -812,6 +849,8 @@ export const useLayoutStore = defineStore('layout', () => {
     canUndo,
     canRedo,
     initialize,
+    provision,
+    provisioning,
     reload,
     setFloor,
     save,

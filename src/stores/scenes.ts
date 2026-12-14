@@ -185,7 +185,10 @@ export const useSceneStore = defineStore('scenes', () => {
     running.value = { ...running.value, [sceneId]: true }
     try {
       const accepted = await runScene(sceneId, newRequestId(), context)
-      return await waitForRun(accepted.runId)
+      const result = await waitForRun(accepted.runId)
+      const devices = useDeviceStore()
+      if (devices.connection !== 'open') await devices.load()
+      return result
     } finally {
       running.value = { ...running.value, [sceneId]: false }
     }

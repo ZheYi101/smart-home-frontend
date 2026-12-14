@@ -32,7 +32,7 @@ export const useSessionStore = defineStore('session', () => {
         setup.value = e.code === 'SETUP_REQUIRED'
         if (user.value) expire()
       } else {
-        error.value = '无法读取账号，请检查后端是否已启动并支持登录。'
+        error.value = '暂时无法读取账户，请检查网络后重试。'
       }
     } finally {
       loading.value = false
@@ -42,7 +42,7 @@ export const useSessionStore = defineStore('session', () => {
   async function authenticate(username: string, password: string) {
     const account = await submitAccount(setup.value ? 'setup' : 'login', username, password)
     if (previousId && previousId !== account.id) {
-      location.replace('/plan')
+      location.replace('/')
       return
     }
     user.value = account

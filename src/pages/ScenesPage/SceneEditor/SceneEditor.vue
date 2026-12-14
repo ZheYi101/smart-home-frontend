@@ -3,6 +3,8 @@ import { computed, reactive, ref, watch } from 'vue'
 import AppButton from '@/components/ui/AppButton/AppButton.vue'
 import AppDialog from '@/components/ui/AppDialog/AppDialog.vue'
 import { useCatalogStore } from '@/stores/catalog'
+import { useLayoutStore } from '@/stores/layout'
+import { locationLabel } from '@/utils/panorama'
 import { useDeviceStore } from '@/stores/devices'
 import { useSceneStore } from '@/stores/scenes'
 import { capabilityLabel, optionLabel } from '@/utils/deviceDisplay'
@@ -16,6 +18,7 @@ const props = defineProps<{
 const emit = defineEmits<{ close: []; saved: [scene: Scene] }>()
 
 const sceneStore = useSceneStore()
+const layout = useLayoutStore()
 const deviceStore = useDeviceStore()
 const catalogStore = useCatalogStore()
 const error = ref('')
@@ -279,7 +282,7 @@ async function submit(): Promise<void> {
               <select v-model="action.deviceId" class="select" @change="onDeviceChange(action)">
                 <option v-if="!targets(action).length" value="">没有符合条件的设备</option>
                 <option v-for="device in targets(action)" :key="device.deviceId" :value="device.deviceId">
-                  {{ device.name }}
+                  {{ locationLabel(layout.floors, device) }} {{ device.name }}
                 </option>
               </select>
             </label>

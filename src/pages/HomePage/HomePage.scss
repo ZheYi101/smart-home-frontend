@@ -1,0 +1,135 @@
+.panorama {
+  --home-gap: clamp(16px, 2.7vw, 46px);
+  --dock: calc(96px + env(safe-area-inset-bottom));
+  position: relative;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  isolation: isolate;
+  height: calc(100dvh - var(--workspace-header));
+  min-height: 380px;
+  overflow: hidden;
+  background: radial-gradient(ellipse at 46% 28%, #fffcf6 0%, #f3efe8 58%, #e8e1d7 100%);
+  &__view {
+    position: absolute;
+    inset: 0 0 var(--dock);
+    display: flex;
+    > p { margin: auto; }
+  }
+  &--quiet &__view { bottom: 0; }
+  &__title, &__tools {
+    position: absolute;
+    top: 22px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    .app-button {
+      border-radius: 14px;
+      border-color: #fff8;
+      background: #fffefaef;
+      box-shadow: var(--shadow-card);
+      padding: 9px 12px;
+      &:hover { background: var(--paper); }
+    }
+  }
+  &__title {
+    left: var(--home-gap);
+    max-width: calc(100% - 340px);
+    color: var(--muted);
+    font-size: 13px;
+    gap: 14px;
+    > strong { color: var(--ink); font-size: 21px; }
+    > span { white-space: nowrap; }
+  }
+  &__switch, &__title strong, &__levels .app-button { min-width: 0; max-width: 100%; }
+  &__switch span, &__title strong, &__levels span {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  &__switch svg { flex-shrink: 0; &:last-child { transform: rotate(90deg); } }
+  &__tools { right: var(--home-gap); }
+  &__levels {
+    display: flex;
+    flex-direction: column;
+    position: absolute;
+    left: var(--home-gap);
+    top: calc((100% - var(--dock)) / 2);
+    transform: translateY(-50%);
+    max-width: 126px;
+    max-height: calc(100% - var(--dock) - 166px);
+    gap: 4px;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    background: #fffdf9ed;
+    border: 1px solid #fff;
+    border-radius: 17px;
+    padding: 5px;
+    box-shadow: var(--shadow-card);
+    .app-button { flex: none; min-height: 38px; padding: 8px 12px; }
+  }
+  &__welcome {
+    position: absolute;
+    bottom: calc(var(--dock) + 6px);
+    border-radius: 18px;
+    background: #fffcf7eb;
+    padding: 10px 14px;
+    display: flex;
+    gap: 16px;
+    align-items: center;
+    max-width: calc(100% - 28px);
+    box-shadow: var(--shadow-card);
+    color: var(--muted);
+    font-size: 13px;
+    a {
+      text-decoration: none;
+      white-space: nowrap;
+      background: var(--accent);
+      color: var(--paper);
+      border-radius: 11px;
+      padding: 9px 12px;
+      display: inline-flex;
+      gap: 6px;
+      align-items: center;
+    }
+    &:last-child { bottom: 24px; }
+  }
+  &__guide {
+    position: absolute;
+    bottom: 30px;
+    left: var(--home-gap);
+    color: var(--muted);
+    font-size: 12px;
+    pointer-events: none;
+  }
+  &__row.app-button {
+    width: 100%;
+    text-align: left;
+    justify-content: flex-start;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    color: var(--ink);
+    padding: 12px;
+    > strong { flex: 1; }
+    > span { text-align: right; font-size: 12px; color: var(--muted); }
+    > svg { flex: none; }
+    small { display: block; font-weight: 400; color: var(--muted); font-size: 12px; margin-top: 4px; }
+  }
+}
+@media (max-width: 1040px) { .panorama__guide { display: none; } }
+@media (max-width: 840px), (max-height: 565px) { .panorama__levels { display: none; } }
+@media (max-width: 720px), (max-height: 540px) {
+  .panorama {
+    --home-gap: 12px;
+    --dock: calc(76px + env(safe-area-inset-bottom));
+    &__title, &__tools { top: 12px; gap: 5px; }
+    &__title { max-width: calc(100% - 184px); font-size: 12px; }
+    &__title > strong { font-size: 16px; }
+    &__title .app-button, &__tools .app-button { padding: 8px 10px; min-height: 38px; }
+    &__tools .app-button > span { display: none; }
+    &__welcome { bottom: calc(var(--dock) + 50px); font-size: 12px; padding: 8px 10px; gap: 5px; }
+    &__welcome:last-child { bottom: max(8px, env(safe-area-inset-bottom)); }
+    &:not(&--quiet) &__view { top: 40px; }
+  }
+}
+@media (max-width: 515px) { .panorama__title > span { display: none; } }

@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import AppButton from '@/components/ui/AppButton/AppButton.vue'
 import AppDialog from '@/components/ui/AppDialog/AppDialog.vue'
 import { signOut, submitAccount } from '@/services/account'
 import { useLayoutStore } from '@/stores/layout'
 import { useSessionStore } from '@/stores/session'
 
+const router = useRouter()
 const session = useSessionStore()
 const layout = useLayoutStore()
 const username = ref('')
@@ -33,6 +35,7 @@ async function submit() {
       username.value = ''
     } else {
       await session.authenticate(username.value, password.value)
+      if (session.user && !layout.dirty) await router.replace({ name: 'home' })
     }
     password.value = ''
     confirmation.value = ''
@@ -48,7 +51,7 @@ async function exit() {
   try {
     await signOut()
     layout.dirty = false
-    location.replace('/plan')
+    location.replace('/')
   } catch {
     confirmExit.value = false
     warning.value = '退出未完成，请检查连接后重试。'
@@ -71,9 +74,10 @@ async function exit() {
           <span class="pill">{{ session.admin ? '家庭管理员' : '家庭成员' }}</span>
           <AppButton size="sm" :disabled="layout.saving" @click="layout.dirty ? confirmExit = true : exit()">退出登录</AppButton>
         </div>
+        <p class="hint">{{ layout.home ? layout.home.name + ' · ' + layout.floors.length + ' 层' : '我的家' }}。所有成员共用这套房屋、设备和场景。</p>
         <p v-if="!session.admin" class="hint">可以查看户型、控制设备、查询历史和执行场景。</p>
       </template>
-      <p v-else class="hint">{{ session.setup ? '首次使用，请在本机创建一个家庭管理员账户。' : '登录后查看户型、控制设备或执行场景。' }}</p>
+      <p v-else class="hint">{{ session.setup ? '首次使用，请创建家庭管理员账户。' : '登录后查看户型、控制设备或执行场景。' }}</p>
       <form v-if="session.admin || !session.user" class="account__fields" @submit.prevent="submit">
         <h2 v-if="session.user" class="panel__title">添加家庭成员</h2>
         <label class="field">用户名
@@ -90,7 +94,7 @@ async function exit() {
       <p v-if="warning || session.error" class="notice notice--error" role="alert">{{ warning || session.error }}</p>
       <AppButton v-if="session.error && !session.user" variant="ghost" @click="session.check()">重新连接</AppButton>
       <p v-if="message" class="notice" role="status">{{ message }}</p>
-      <RouterLink v-if="session.user" to="/plan">返回户型</RouterLink>
+      <RouterLink v-if="session.user" to="/">返回全景首页</RouterLink>
     </section>
     <AppDialog v-if="confirmExit" title="退出登录会放弃未保存的户型" size="compact" :busy="working" @close="confirmExit = false">
       <p>可先回到户型页保存，再退出登录。</p>
