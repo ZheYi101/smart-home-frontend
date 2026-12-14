@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, h, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import AppButton from '@/components/ui/AppButton/AppButton.vue'
 import AppIcon from '@/components/ui/AppIcon/AppIcon.vue'
 import AppDialog from '@/components/ui/AppDialog/AppDialog.vue'
@@ -17,6 +17,7 @@ import SceneDock from './SceneDock/SceneDock.vue'
 import FloorOverview from './FloorOverview/FloorOverview.vue'
 
 const route = useRoute()
+const router = useRouter()
 const layout = useLayoutStore()
 const devices = useDeviceStore()
 const session = useSessionStore()
@@ -72,6 +73,12 @@ function close() {
   panel.value = null
   selection.value = null
 }
+watch([() => route.query.item, () => layout.home], ([itemId, home]) => {
+  if (!home || typeof itemId !== 'string') return
+  const found = elements.value.find(({ item }) => item.id === itemId)
+  if (found) select({ kind: found.item.elementKind, id: found.item.id })
+  void router.replace({ name: 'home' })
+}, { immediate: true })
 watch(chosen, entry => { if (!entry && panel.value === 'element') close() })
 function onEscape(event: KeyboardEvent) {
   if (event.key === 'Escape' && quiet.value) quiet.value = false

@@ -1,395 +1,251 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import AppButton from '@/components/ui/AppButton/AppButton.vue'
 import AppDialog from '@/components/ui/AppDialog/AppDialog.vue'
+import AppIcon from '@/components/ui/AppIcon/AppIcon.vue'
+import DeviceControlPanel from '@/components/devices/DeviceControlPanel/DeviceControlPanel.vue'
+import DeviceSimulation from '@/components/devices/DeviceSimulation/DeviceSimulation.vue'
+import CommandDialog from '@/components/devices/CommandDialog/CommandDialog.vue'
 import { useCatalogStore } from '@/stores/catalog'
 import { useSessionStore } from '@/stores/session'
-import { copyItem, readItems, importProblem } from '@/utils/itemTransfer'
 import { deviceSummary } from '@/utils/deviceDisplay'
+import { inventoryFloors, inventoryRows, matchesRow, type InventoryRow } from '@/utils/inventory'
 import { useDeviceStore } from '@/stores/devices'
 import { useLayoutStore } from '@/stores/layout'
-import { exportFloorItems } from '@/services/layout'
-import type { Doorway, Item, WallPosition, WindowElement } from '@/types/layout'
-import { wallLength, wallItemRooms } from '@/utils/geometry'
-
-interface Row {
-  kind: 'item' | 'doorway' | 'window'
-  id: string
-  name: string
-  category: string
-  room: string
-  roomIds: string[]
-  location: string
-  deviceId: string | null
-}
+import ItemTransfer from './ItemTransfer/ItemTransfer.vue'
 
 const session = useSessionStore()
 const store = useLayoutStore()
-const catalogStore = useCatalogStore()
+const catalog = useCatalogStore()
 const deviceStore = useDeviceStore()
 const router = useRouter()
-const { rooms, items, doorways, windows, floor, dirty, saving, status } = storeToRefs(store)
+const route = useRoute()
+const { floor, dirty, saving, loading } = storeToRefs(store)
 const { devices } = storeToRefs(deviceStore)
-
-const keyword = ref('')
-const roomFilter = ref('')
-const kindFilter = ref('')
-const categoryFilter = ref('')
-const copyMode = ref(false)
-const copyIds = ref<string[]>([])
-const deviceOnly = ref(false)
-const confirming = ref<string | null>(null)
+const transfer = ref<InstanceType<typeof ItemTransfer> | null>(null)
+const defaults = {
+  floor: '', room: '', category: '', kind: '', keyword: '', devices: false, deviceType: '', type: '',
+}
+const filters = reactive({ ...defaults })
+const showFilters = ref(false)
 const notice = ref('')
-const importing = ref(false)
-const importError = ref('')
-const showImport = ref(false)
-const importPreview = ref<Item[]>([])
-const fileInput = ref<HTMLInputElement | null>(null)
-
-const roomNames = computed(() => new Map(rooms.value.map(room => [room.id, room.name])))
-
-const categoryLabels: Record<string, string> = {
-  furniture: '家具',
-  lighting: '照明',
-  appliance: '电器',
-  opening: '门窗',
-  others: '其他',
-  other: '其他',
-}
-
-function categoryLabel(category: string): string {
-  return categoryLabels[category] ?? category
-}
-
-function positionText(kind: string, value: Item | Doorway | WindowElement): string {
-  if (kind === 'doorway' || kind === 'window') {
-    const opening = value as Doorway | WindowElement
-    const wall = store.wallById(opening.wallId)
-    const length = wall ? Math.round(wallLength(wall)) : '?'
-    return `沿墙 ${Math.round(opening.offsetCm)} / ${length} cm`
-  }
-  const item = value as Item
-  if (item.anchorType === 'wall') {
-    return `沿墙 ${Math.round((item.position as { offsetCm: number }).offsetCm)} cm`
-  }
-  const position = item.position as { xCm: number; yCm: number }
-  return `${Math.round(position.xCm)}, ${Math.round(position.yCm)} cm`
-}
-
-const rows = computed<Row[]>(() => {
-  const result: Row[] = []
-  for (const item of items.value) {
-    const type = catalogStore.itemTypesById.get(item.itemTypeId)
-    result.push({
-      kind: 'item',
-      id: item.id,
-      name: item.name,
-      category: type?.category ?? '物品',
-      roomIds: [item.roomId],
-      room: roomNames.value.get(item.roomId) ?? '未归属',
-      location: positionText('item', item),
-      deviceId: item.deviceId ?? null,
-    })
-  }
-  for (const doorway of doorways.value) {
-    const type = catalogStore.itemTypesById.get(doorway.itemTypeId)
-    result.push({
-      kind: 'doorway',
-      id: doorway.id,
-      name: doorway.name,
-      category: type?.category ?? '门洞',
-      roomIds: doorway.roomIds,
-      room: doorway.roomIds.map(id => roomNames.value.get(id) ?? '?').join(' / '),
-      location: positionText('doorway', doorway),
-      deviceId: doorway.deviceId ?? null,
-    })
-  }
-  for (const windowEntry of windows.value) {
-    const type = catalogStore.itemTypesById.get(windowEntry.itemTypeId)
-    result.push({
-      kind: 'window',
-      id: windowEntry.id,
-      name: windowEntry.name,
-      category: type?.category ?? '窗户',
-      roomIds: windowEntry.roomId ? [windowEntry.roomId] : [],
-      room: windowEntry.roomId ? roomNames.value.get(windowEntry.roomId) ?? '未归属' : '未指定',
-      location: positionText('window', windowEntry),
-      deviceId: windowEntry.deviceId ?? null,
-    })
-  }
-  return result
-})
-
+const commandOpen = ref(false)
+const afterCommand = ref('')
+const selectedId = ref('')
+const confirming = ref(false)
+const levels = computed(() => inventoryFloors(store.floors, store.floor, dirty.value ? store.draft : null))
+const rooms = computed(() => levels.value
+  .filter(f => !filters.floor || filters.floor === f.id)
+  .flatMap(f => f.rooms.map(room => ({
+    id: room.id,
+    label: filters.floor || levels.value.length === 1 ? room.name : f.name + ' · ' + room.name,
+  }))))
+const rows = computed(() => inventoryRows(levels.value, catalog.itemTypesById))
 const categories = computed(() => [...new Set(rows.value.map(row => row.category))])
-const visibleRows = computed(() => {
-  const search = keyword.value.trim().toLowerCase()
-  return rows.value.filter(row => {
-    if (roomFilter.value && !row.roomIds.includes(roomFilter.value)) return false
-    if (categoryFilter.value && row.category !== categoryFilter.value) return false
-    if (kindFilter.value && row.kind !== kindFilter.value) return false
-    if (deviceOnly.value && !row.deviceId) return false
-    if (!search) return true
-    return row.name.toLowerCase().includes(search)
-      || row.category.toLowerCase().includes(search)
-      || row.room.toLowerCase().includes(search)
-  })
-})
+const visibleRows = computed(() => rows.value.filter(row => matchesRow(row, filters)))
+const selected = computed(() => rows.value.find(row => row.id === selectedId.value))
+const currentDevice = computed(() => selected.value?.deviceId ? devices.value[selected.value.deviceId] : null)
+const selectedType = computed(() => catalog.itemTypesById.get(filters.type))
+const controlCount = computed(() => visibleRows.value.filter(row => !!row.deviceId).length)
+const filtered = computed(() => Object.values(filters).some(Boolean))
+const extra = computed(() => !!(filters.kind || filters.category || filters.deviceType))
+const otherDraft = computed(() => dirty.value && floor.value?.id !== selected.value?.floorId)
 
-function deviceStatus(deviceId: string | null): { label: string; className: string } {
-  if (!deviceId) return { label: '无', className: 'pill' }
-  const snapshot = devices.value[deviceId]
-  if (!snapshot) return { label: '未知', className: 'pill' }
-  return snapshot.online
-    ? { label: deviceSummary(snapshot), className: 'pill pill--good' }
-    : { label: '离线', className: 'pill pill--warn' }
+watch(() => route.query, query => {
+  filters.type = typeof query.template === 'string' ? query.template : ''
+  filters.devices = query.devices === '1'
+  filters.deviceType = typeof query.deviceType === 'string' ? query.deviceType : ''
+  if (filters.deviceType) showFilters.value = true
+}, { immediate: true })
+
+function reset() {
+  Object.assign(filters, defaults)
+  if (Object.keys(route.query).length) void router.replace({ name: 'items' })
+}
+function detail(row?: InventoryRow) {
+  confirming.value = false
+  selectedId.value = row?.id ?? ''
+}
+function closeCommand() {
+  commandOpen.value = false
+  if (afterCommand.value) {
+    const row = rows.value.find(entry => entry.deviceId === afterCommand.value)
+    if (row) detail(row)
+    afterCommand.value = ''
+  }
 }
 
-function locate(row: Row): void {
-  store.select(row.kind, row.id)
-  void router.push({ name: 'plan' })
+async function prepare(row: InventoryRow) {
+  if (!session.admin || loading.value || saving.value) return false
+  if (floor.value?.id !== row.floorId && !(await store.setFloor(row.floorId))) return false
+  const current = rows.value.find(item => item.id === row.id && item.floorId === row.floorId)
+  if (!current || current.name !== row.name || current.deviceId !== row.deviceId || current.kind !== row.kind) {
+    notice.value = '物品已变化，请再次核对。'
+    return false
+  }
+  return true
 }
 
-function remove(row: Row): void {
-  if (confirming.value !== row.id) {
-    confirming.value = row.id
+async function locate(row: InventoryRow) {
+  if (!session.admin) {
+    await router.push({ name: 'home', query: { floor: row.floorId, item: row.id } })
     return
   }
-  if (row.kind === 'item') store.removeItem(row.id)
-  else if (row.kind === 'doorway') store.removeOpening('doorway', row.id)
-  else store.removeOpening('window', row.id)
-  confirming.value = null
-  notice.value = '已从草稿移除，保存后生效。'
+  if (await prepare(row)) {
+    store.select(row.kind, row.id)
+    await router.push({ name: 'plan' })
+  } else detail()
 }
-
-async function save(): Promise<void> {
+async function copy(row: InventoryRow) {
+  const ok = await prepare(row)
+  detail()
+  if (ok) transfer.value?.copyRow(row.id)
+}
+async function remove(row: InventoryRow) {
+  if (!confirming.value) {
+    confirming.value = true
+    return
+  }
+  const ok = await prepare(row)
+  detail()
+  if (!ok) return
+  if (row.kind === 'item') store.removeItem(row.id)
+  else store.removeOpening(row.kind, row.id)
+  notice.value = row.name + '已从草稿移除，保存后生效。'
+}
+async function save() {
   const ok = await store.save()
   notice.value = ok ? (dirty.value ? '仍有后续改动待保存。' : '布局已保存。') : ''
 }
-
-async function downloadJson(): Promise<void> {
-  if (!floor.value) return
-  try {
-    const payload = await exportFloorItems(floor.value.id)
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `items-${floor.value.name}.json`
-    link.click()
-    URL.revokeObjectURL(url)
-    notice.value = `已导出 ${payload.items.length} 件物品，不含门窗、场景和设备状态。`
-  } catch (cause) {
-    notice.value = cause instanceof Error ? cause.message : '导出失败'
-  }
-}
-
-function pickFile(): void {
-  fileInput.value?.click()
-}
-
-async function onFileChosen(event: Event): Promise<void> {
-  const file = (event.target as HTMLInputElement).files?.[0]
-  if (!file) return
-  importError.value = ''
-  try {
-    preview(readItems(await file.text()), false)
-  } catch (cause) {
-    importError.value = cause instanceof Error ? cause.message : '无法读取文件'
-  }
-  ;(event.target as HTMLInputElement).value = ''
-}
-
-function preview(batch: Item[], copy: boolean) {
-  importError.value = ''
-  copyMode.value = copy
-  copyIds.value = batch.map(item => copyItem(item).id)
-  importPreview.value = batch.map(item => ({ ...item, deviceId: null }))
-  for (const item of importPreview.value) {
-    if (item.anchorType === 'wall') resolveWall(item)
-  }
-  showImport.value = true
-}
-
-function copyRow(id: string) {
-  const item = items.value.find(entry => entry.id === id)
-  if (item) preview([{ ...item, name: item.name + ' 副本', position: { ...item.position } }], true)
-}
-
-function candidates(item: Item) {
-  const wall = store.wallById(item.wallId)
-  if (!wall) return []
-  return wallItemRooms(rooms.value, wall, (item.position as WallPosition).offsetCm,
-    item.dimensions.widthCm, item.dimensions.depthCm)
-}
-
-function resolveWall(item: Item) {
-  if (!store.wallById(item.wallId)) item.wallId = null
-  const options = candidates(item)
-  if (!options.some(room => room.id === item.roomId)) item.roomId = options.length === 1 ? options[0].id : ''
-}
-
-const problem = computed(() => {
-  const known = new Set(store.floors.flatMap(f => [...f.items, ...f.doorways, ...f.windows].map(el => el.id)))
-  for (const [index, entry] of importPreview.value.entries()) {
-    const label = '第 ' + (index + 1) + ' 件「' + entry.name + '」'
-    if (!copyMode.value && known.has(entry.id)) return label + '编号已有记录，如需副本请选择复制模式。'
-    known.add(entry.id)
-    if (!catalogStore.itemTypesById.has(entry.itemTypeId)) return label + '模板不存在，请核对文件。'
-    if (!entry.name.trim()) return label + '请填写名称。'
-    if (entry.anchorType === 'wall') {
-      if (!entry.wallId) return label + '请选择目标墙段。'
-      if (!candidates(entry).some(room => room.id === entry.roomId)) return label + '请核对沿墙位置并选择相邻房间。'
-    }
-  }
-  return ''
-})
-
-async function confirmImport(): Promise<void> {
-  if (problem.value || !importPreview.value.length || importing.value) return
-  importing.value = true
-  importError.value = ''
-  const batch = importPreview.value.map((item, index) =>
-    copyMode.value ? { ...item, id: copyIds.value[index] } : item)
-  try {
-    await store.appendItems(batch)
-    showImport.value = false
-    importPreview.value = []
-    notice.value = '已导入 ' + batch.length + ' 件物品。'
-  } catch (cause) {
-    importError.value = importProblem(cause, batch)
-    await store.syncHome()
-  } finally {
-    importing.value = false
-  }
-}
-
-onMounted(() => {
-  void store.initialize()
-})
 </script>
 
 <template>
   <div class="app-page items">
     <header class="items__toolbar">
-      <input v-model="keyword" class="input items__search" type="search" placeholder="搜索名称、类别或房间" />
-      <select v-model="roomFilter" class="select" aria-label="所在房间">
+      <input v-model="filters.keyword" class="input items__search" type="search" aria-label="搜索物品与设备" placeholder="搜索名称、模板或房间" />
+      <select v-model="filters.floor" class="select" aria-label="所在楼层" @change="filters.room = ''">
+        <option value="">全部楼层</option>
+        <option v-for="level in levels" :key="level.id" :value="level.id">{{ level.name }}</option>
+      </select>
+      <select v-model="filters.room" class="select" aria-label="所在房间">
         <option value="">全部房间</option>
-        <option v-for="room in rooms" :key="room.id" :value="room.id">{{ room.name }}</option>
-      </select>
-      <select v-model="kindFilter" class="select" aria-label="元素种类">
-        <option value="">全部种类</option>
-        <option value="item">物品</option>
-        <option value="doorway">门洞</option>
-        <option value="window">窗户</option>
-      </select>
-      <select v-model="categoryFilter" class="select" aria-label="模板类别">
-        <option value="">全部类别</option>
-        <option v-for="category in categories" :key="category" :value="category">{{ categoryLabel(category) }}</option>
+        <option v-for="room in rooms" :key="room.id" :value="room.id">{{ room.label }}</option>
       </select>
       <label class="items__check">
-        <input v-model="deviceOnly" type="checkbox" />
-        仅看设备
+        <input v-model="filters.devices" type="checkbox" />仅看设备
       </label>
+      <AppButton size="sm" :variant="extra ? 'soft' : 'ghost'" :aria-expanded="showFilters" @click="showFilters = !showFilters">
+        {{ showFilters ? '收起筛选' : '更多筛选' }}{{ !showFilters && extra ? ' · 已选' : '' }}
+      </AppButton>
       <div class="items__actions">
-        <AppButton size="sm" variant="ghost" :disabled="dirty || !floor" @click="downloadJson">导出物品</AppButton>
-        <AppButton v-if="session.admin" size="sm" variant="secondary" :disabled="dirty || !floor || saving" @click="pickFile">导入物品</AppButton>
-        <AppButton v-if="session.admin" size="sm" variant="primary" :disabled="!dirty" :loading="saving" @click="save">保存布局</AppButton>
+        <AppButton size="sm" @click="commandOpen = true"><AppIcon name="command" :size="16" />中文指令</AppButton>
+        <AppButton v-if="session.admin" size="sm" variant="primary" @click="router.push({ name: 'catalog', query: { floor: filters.floor || undefined } })">从模板布置</AppButton>
       </div>
-      <input ref="fileInput" class="visually-hidden" type="file" accept="application/json" @change="onFileChosen" />
+      <div v-if="showFilters" class="items__filters">
+        <select v-model="filters.kind" class="select" aria-label="元素种类">
+          <option value="">全部种类</option>
+          <option value="item">物品</option>
+          <option value="doorway">门洞</option>
+          <option value="window">窗户</option>
+        </select>
+        <select v-model="filters.category" class="select" aria-label="模板类别">
+          <option value="">全部类别</option>
+          <option v-for="category in categories" :key="category" :value="category">{{ category }}</option>
+        </select>
+        <select v-model="filters.deviceType" class="select" aria-label="设备类型">
+          <option value="">全部设备类型</option>
+          <option v-for="type in catalog.deviceTypes" :key="type.id" :value="type.id">{{ type.name }}</option>
+        </select>
+        <AppButton size="sm" variant="ghost" @click="deviceStore.load()">刷新设备</AppButton>
+      </div>
     </header>
-
-    <p v-if="dirty" class="notice notice--warn">当前有未保存的改动，导入导出仅在已保存的布局上操作。</p>
+    <div v-if="dirty && session.admin" class="notice notice--warn items__draft">
+      <span>{{ floor?.name }}有未保存的布局。导入、复制或编辑其他楼层前请先保存。</span>
+      <div>
+        <AppButton size="sm" :disabled="!store.canUndo || saving" @click="store.undo(); notice = ''">撤销</AppButton>
+        <AppButton size="sm" variant="primary" :loading="saving" @click="save">保存布局</AppButton>
+      </div>
+    </div>
     <p v-if="notice" class="notice" role="status">{{ notice }}</p>
-    <p v-if="store.error" role="alert" class="notice notice--error">{{ store.error }}</p>
-    <p v-if="importError && !showImport" class="notice notice--error" role="alert">{{ importError }}</p>
+    <p v-if="store.error || deviceStore.error || catalog.error" role="alert" class="notice notice--error">
+      {{ store.error || deviceStore.error || catalog.error }}
+    </p>
 
     <section class="panel items__panel">
       <div class="panel__head">
-        <h2 class="panel__title">空间清单</h2>
-        <span class="hint">{{ visibleRows.length }} 项 · {{ floor?.name ?? '未加载' }}</span>
+        <div class="items__total">
+          <h2 class="panel__title">{{ selectedType?.name || '空间清单' }}</h2>
+          <span class="hint">{{ visibleRows.length }} 项 · {{ controlCount }} 台设备</span>
+          <AppButton v-if="filtered" size="sm" variant="ghost" @click="reset">清除筛选</AppButton>
+        </div>
+        <div class="items__actions">
+          <ItemTransfer ref="transfer" :scope="filters.floor" @notice="notice = $event" />
+        </div>
       </div>
-
-      <div v-if="status === 'loading' && !floor" class="empty">正在加载布局…</div>
+      <div v-if="loading && !floor" class="empty">正在打开布局…</div>
       <div v-else-if="!visibleRows.length" class="empty">
-        <p>没有符合条件的对象。</p>
-        <AppButton size="sm" variant="secondary" @click="router.push({ name: 'plan' })">去户型页布置</AppButton>
+        <p>{{ filtered ? '没有符合条件的物品。' : '还没有布置物品。' }}</p>
+        <AppButton v-if="filtered" size="sm" variant="secondary" @click="reset">查看全部物品</AppButton>
+        <AppButton v-else-if="session.admin" size="sm" @click="router.push({ name: 'plan' })">进入户型设计</AppButton>
       </div>
       <div v-else class="items__table-wrap">
         <table class="items__table">
           <thead>
-            <tr>
-              <th>名称</th>
-              <th>类别</th>
-              <th>房间</th>
-              <th>位置</th>
-              <th>设备</th>
-              <th aria-label="操作"></th>
-            </tr>
+            <tr><th>名称</th><th>类别</th><th>所在位置</th><th>模板</th><th>设备状态</th><th aria-label="详情"></th></tr>
           </thead>
           <tbody>
-            <tr v-for="row in visibleRows" :key="`${row.kind}:${row.id}`">
+            <tr v-for="row in visibleRows" :key="row.id" @click="detail(row)">
               <td>
-                <button type="button" class="items__name" @click="locate(row)">{{ row.name }}</button>
+                <button type="button" class="items__name" @click.stop="detail(row)">{{ row.name }}</button>
               </td>
-              <td>{{ categoryLabel(row.category) }}</td>
-              <td>{{ row.room }}</td>
-              <td class="items__mono">{{ row.location }}</td>
-              <td><span :class="deviceStatus(row.deviceId).className">{{ deviceStatus(row.deviceId).label }}</span></td>
-              <td class="items__row-actions">
-                <AppButton size="sm" variant="ghost" @click="locate(row)">定位</AppButton>
-                <AppButton v-if="session.admin && row.kind === 'item'" size="sm" variant="ghost" :disabled="dirty || saving" @click="copyRow(row.id)">复制</AppButton>
-                <AppButton v-if="session.admin" size="sm" variant="danger" @click="remove(row)">
-                  {{ confirming === row.id ? '确认删除' : '删除' }}
-                </AppButton>
+              <td>{{ row.category }}</td>
+              <td>{{ row.floorName }} · {{ row.room }}</td>
+              <td class="items__mono">{{ row.template || '—' }}</td>
+              <td>
+                <span v-if="row.deviceId" :class="['pill', devices[row.deviceId]?.online ? 'pill--good' : 'pill--warn']">
+                  {{ deviceSummary(devices[row.deviceId]) }}
+                </span>
+                <span v-else class="hint">{{ row.deviceTypeId ? '保存后启用' : '—' }}</span>
               </td>
+              <td><AppIcon name="next" :size="15" /></td>
             </tr>
           </tbody>
         </table>
       </div>
     </section>
 
-    <AppDialog v-if="showImport" title="导入物品" size="standard" :busy="importing" @close="showImport = false">
-      <p class="hint">向 {{ floor?.name }} 追加 {{ importPreview.length }} 件物品。门窗不在交换文件内，智能设备将重新创建。</p>
-      <label class="items__check">
-        <input v-model="copyMode" type="checkbox" @change="importError = ''" />
-        复制为新物品（分配新编号）
-      </label>
-      <ol class="items__mapping">
-        <li v-for="(item, index) in importPreview" :key="index" @input="importError = ''">
-          <label class="field">{{ index + 1 }} · {{ catalogStore.itemTypesById.get(item.itemTypeId)?.name ?? item.itemTypeId }}
-            <input v-model="item.name" class="input" required />
-          </label>
-          <template v-if="item.anchorType === 'wall'">
-            <label class="field">目标墙段
-              <select v-model="item.wallId" class="select" @change="resolveWall(item)">
-                <option :value="null">请选择墙段</option>
-                <option v-for="(wall, w) in store.walls" :key="wall.id" :value="wall.id">墙 {{ w + 1 }} · {{ Math.round(wallLength(wall)) }} cm</option>
-              </select>
-            </label>
-            <label class="field">沿墙位置（cm）
-              <input v-model.number="(item.position as WallPosition).offsetCm" class="input" type="number" @change="resolveWall(item)" />
-            </label>
-            <label class="field">目标房间
-              <select v-model="item.roomId" class="select">
-                <option value="">选择相邻房间</option>
-                <option v-for="room in candidates(item)" :key="room.id" :value="room.id">{{ room.name }}</option>
-              </select>
-            </label>
-          </template>
-          <template v-else>
-            <label v-for="axis in (['xCm', 'yCm'] as const)" :key="axis" class="field">
-              {{ axis === 'xCm' ? '横向' : '纵向' }}（cm）
-              <input v-model.number="(item.position as { xCm: number; yCm: number })[axis]" class="input" type="number" />
-            </label>
-          </template>
-        </li>
-      </ol>
-      <p v-if="problem || importError" class="notice notice--error" role="alert">{{ problem || importError }}</p>
+    <CommandDialog v-if="commandOpen" @select="afterCommand = $event" @close="closeCommand" />
+    <AppDialog v-if="selected" :title="selected.name" :busy="loading" @close="detail()">
+      <div class="items__info">
+        <p><AppIcon name="pin" :size="16" />{{ selected.floorName }} · {{ selected.room }} · {{ selected.location }}</p>
+        <p v-if="selected.template">
+          <AppIcon name="box" :size="16" />{{ selected.template }}
+          <RouterLink v-if="session.admin" :to="{ name: 'catalog', query: { template: selected.itemTypeId, floor: selected.floorId } }">查看模板</RouterLink>
+        </p>
+      </div>
+      <template v-if="currentDevice">
+        <DeviceControlPanel :key="currentDevice.deviceId" :device-id="currentDevice.deviceId" />
+        <DeviceSimulation v-if="session.admin" :key="'sim-' + currentDevice.deviceId" :device-id="currentDevice.deviceId" />
+      </template>
+      <p v-else-if="selected.deviceId" class="hint">设备状态暂不可用，请稍后重试。</p>
+      <p v-else-if="selected.deviceTypeId" class="hint">保存布局后即可控制这台设备。</p>
+      <p v-if="otherDraft" class="notice notice--warn">请先保存 {{ floor?.name }} 的草稿，再修改这一层。</p>
+      <p v-if="confirming" class="notice notice--warn" role="alert">
+        确认从 {{ selected.floorName }} 移除“{{ selected.name }}”？
+        {{ selected.deviceId ? '保存后关联的设备也会移除。' : '保存后生效。' }}
+      </p>
       <template #footer>
-        <AppButton size="sm" variant="ghost" :disabled="importing" @click="showImport = false">取消</AppButton>
-        <AppButton size="sm" variant="primary" :loading="importing" :disabled="!!problem" @click="confirmImport">确认导入</AppButton>
+        <AppButton v-if="confirming" size="sm" @click="confirming = false">取消</AppButton>
+        <AppButton v-if="session.admin" size="sm" variant="danger" :disabled="otherDraft || loading || saving"
+          @click="remove(selected)">{{ confirming ? '确认删除' : '删除' }}</AppButton>
+        <template v-if="!confirming">
+          <AppButton v-if="session.admin && selected.kind === 'item'" size="sm" :disabled="dirty || saving || loading" @click="copy(selected)">复制</AppButton>
+          <AppButton size="sm" variant="primary" :disabled="otherDraft || saving || loading" @click="locate(selected)">
+            {{ session.admin ? '在户型中定位' : '在全景中查看' }}
+          </AppButton>
+        </template>
       </template>
     </AppDialog>
   </div>

@@ -1,0 +1,34 @@
+.devices {
+  &__sim { margin-top: 14px; border-top: 1px dashed var(--line); padding-top: 10px; }
+
+  &__sim-toggle {
+    border: 0;
+    background: transparent;
+    color: var(--accent);
+    font-size: 12px;
+    font-weight: 600;
+    padding: 0;
+  }
+
+  &__sim-body {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 8px;
+    padding: 10px;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: var(--surface);
+  }
+
+  &__sim-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    color: var(--muted);
+    font-size: 12px;
+  }
+
+  &__delay { width: 110px; min-height: 30px; }
+}

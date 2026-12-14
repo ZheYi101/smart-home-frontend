@@ -10,6 +10,7 @@ const vite = await createServer({
 })
 const moduleFor = name => vite.ssrLoadModule('/src/' + name + '.ts')
 const { useSessionStore } = await moduleFor('stores/session')
+const { inventoryFloors, inventoryRows, matchesRow } = await moduleFor('utils/inventory')
 const { starterPlan } = await moduleFor('utils/starterPlan')
 const { useSceneControls } = await moduleFor('components/scenes/useSceneControls')
 const { useLayoutStore } = await moduleFor('stores/layout')
@@ -589,4 +590,33 @@ test('首页与场景管理共用无人确认，动作更新、停用和正在�
   controls.confirmEmpty()
   controls.confirmEmpty()
   assert.deepEqual(sent, [{ id: 'a', context: { confirmedEmpty: true } }])
+})
+
+test('全屋清单按所属楼层列出，门只占一行且可从两侧房间、设备类型和模板查找', () => {
+  const lower = starterPlan()
+  const other = { ...floor(), id: 'upper', name: '楼上', items: [{ ...lamp, roomId: '甲' }] }
+  const types = new Map([['builtin.smart-door', { name: '主卧门型', category: 'opening', deviceTypeId: 'smart' }]])
+  const data = inventoryRows([lower, other], types)
+  const query = {
+    floor: 'preview', room: 'living', kind: '', category: '门窗', type: 'builtin.smart-door',
+    deviceType: 'smart', keyword: '主卧门型', devices: true,
+  }
+  const doors = data.filter(row => matchesRow(row, query))
+  assert.equal(doors.length, 1)
+  assert.equal(doors[0].room, '客厅 / 卧室')
+  assert.equal(matchesRow(doors[0], { ...query, room: 'bedroom' }), true)
+  assert.equal(matchesRow(doors[0], { ...query, floor: 'upper' }), false)
+  assert.equal(data.at(-1).floorName, '楼上')
+  assert.equal(data.at(-1).deviceId, 'd1')
+})
+
+test('清单只合入当前编辑楼层草稿，控制设备与三维首页保持已保存位置', () => {
+  const lower = floor()
+  const upper = { ...floor(), id: 'upper', name: '二层' }
+  const draft = { rooms: lower.rooms, walls: lower.walls, windows: [], doorways: [], items: [lamp] }
+  const projected = inventoryFloors([lower, upper], lower, draft)
+  assert.equal(projected[0].items.length, 1)
+  assert.equal(projected[1], upper)
+  assert.equal(lower.items.length, 0)
+  assert.equal(inventoryFloors([lower, upper], lower, null)[0], lower)
 })
