@@ -122,9 +122,9 @@
   }
 
   &__main {
-    max-width: 1680px;
-    margin-inline: auto;
-    padding: clamp(18px, 3vw, 36px) clamp(14px, 4vw, 64px) 38px;
+    display: flex;
+    min-height: calc(100dvh - 68px);
+    flex-direction: column;
   }
 
   @media (max-width: 960px) {

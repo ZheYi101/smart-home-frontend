@@ -1,213 +1,181 @@
-.plan-2d {
-  display: flex;
-  flex-direction: column;
+.plan2d {
+  position: relative;
+  flex: 1;
   min-width: 0;
-  height: 100%;
-  border: 1px solid var(--line);
-  border-radius: 16px;
+  min-height: 0;
   overflow: hidden;
-  background: var(--surface);
-  box-shadow: var(--shadow-card);
-
-  &__label {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6px 10px;
-    min-height: 54px;
-    padding: 9px 12px;
-    border-bottom: 1px solid var(--line);
-    color: var(--muted);
-    background: var(--paper);
-    font-size: 13px;
-    overflow-wrap: anywhere;
-  }
-
-  &__zoom {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 4px;
-  }
-
-  &__draft {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px 12px;
-    margin: 8px 10px 0;
-    padding: 8px 10px;
-    border: 1px solid var(--line);
-    border-radius: 11px;
-    background: var(--surface);
-
-    p {
-      margin: 0;
-      color: var(--muted);
-      font-size: 13px;
-    }
-
-    .plan-2d__draft-error { color: var(--danger); }
-  }
-
-  &__draft-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
+  background: var(--canvas);
 
   &__canvas {
     display: block;
     width: 100%;
-    flex: 1 0 auto;
-    height: var(--plan-viewport-height);
+    height: 100%;
     touch-action: none;
-    user-select: none;
-
-    &--select { cursor: default; }
-    &--wall { cursor: crosshair; }
-    &--room { cursor: crosshair; }
-    &--structure { cursor: pointer; }
-    &--pan { cursor: grab; }
-    &--pan:active { cursor: grabbing; }
-    &--closable { cursor: pointer; }
-    &--room :is(.plan-2d__wall-hit, .plan-2d__item) { cursor: inherit; }
+    cursor: crosshair;
   }
+
+  &__grid-line { fill: none; stroke: #ded4c6; stroke-width: .6; vector-effect: non-scaling-stroke; opacity: .55; }
+  &__grid-major { fill: none; stroke: #d3c5b3; stroke-width: .8; vector-effect: non-scaling-stroke; opacity: .8; }
 
   &__floor {
-    fill: var(--paper);
+    fill: #fbf9f5;
     stroke: var(--line-strong);
+    stroke-width: 1.5;
+    stroke-dasharray: 8 6;
     vector-effect: non-scaling-stroke;
   }
-  &__grid { pointer-events: none; }
-  &__grid-line { stroke: var(--line); }
+
   &__room {
-    fill: color-mix(in srgb, var(--surface) 70%, transparent);
-    stroke: var(--line-strong);
-    stroke-width: 2;
-    stroke-dasharray: 8 6;
-    &--selected {
-      fill: color-mix(in srgb, var(--accent) 14%, transparent);
-      stroke: var(--accent);
-      stroke-width: 3;
-      stroke-dasharray: none;
-    }
-  }
-  &__room-name {
-    text-anchor: middle;
-    font-size: 20px;
-    font-weight: 700;
-    fill: var(--muted);
-    pointer-events: none;
-  }
-  &__detected-room {
-    fill: color-mix(in srgb, var(--accent) 14%, transparent);
-    stroke: var(--accent);
-    stroke-width: 3;
-    stroke-dasharray: 12 8;
-    pointer-events: none;
-  }
-  &__detected-label {
-    text-anchor: middle;
-    font-size: 18px;
-    font-weight: 700;
-    fill: var(--accent);
-    pointer-events: none;
-  }
-  &__wall { stroke: var(--muted); stroke-linecap: square; }
-  &__wall--selected { stroke: var(--accent); }
-  &__wall-hit {
-    stroke: transparent;
-    stroke-width: 24;
-    stroke-linecap: square;
-    pointer-events: stroke;
+    fill: #f3ece1;
+    stroke: #d8c8b4;
+    stroke-width: 1;
+    vector-effect: non-scaling-stroke;
     cursor: pointer;
+
+    &:hover { fill: #eee4d6; }
+    &--selected { fill: var(--accent-wash); stroke: var(--accent); stroke-width: 1.6; }
+  }
+
+  &__room-name {
+    fill: var(--muted);
+    font-size: 13px;
+    font-weight: 650;
+    text-anchor: middle;
+    dominant-baseline: middle;
+    paint-order: stroke;
+    stroke: #fbf9f5;
+    stroke-width: 3px;
+    pointer-events: none;
+    user-select: none;
+  }
+
+  &__wall {
+    stroke: #a9967f;
+    stroke-linecap: butt;
+    cursor: pointer;
+
+    &:hover { stroke: #907b63; }
+    &--selected { stroke: var(--accent); }
+  }
+
+  &__opening {
+    cursor: pointer;
+
+    &--doorway { fill: #ffffff; stroke: #9c8b77; stroke-width: 1; }
+    &--window { fill: #dfeaf2; stroke: #7d97a8; stroke-width: 1; }
+    &--selected { stroke: var(--accent); stroke-width: 1.8; }
+  }
+
+  &__opening-label {
+    fill: var(--muted);
+    font-size: 11px;
+    font-weight: 700;
+    text-anchor: middle;
+    dominant-baseline: middle;
+    pointer-events: none;
+    user-select: none;
   }
 
   &__item {
+    fill: #e8dccb;
+    stroke: #a8977f;
+    stroke-width: 1;
     cursor: grab;
-    rect {
-      fill: #e6dbce;
-      stroke: #8b7866;
-      stroke-width: 2.5;
-    }
-    text {
-      text-anchor: middle;
-      font-size: 14px;
-      fill: var(--ink);
-      pointer-events: none;
-    }
-    &--selected rect {
-      fill: var(--accent-wash);
-      stroke: var(--accent);
-      stroke-width: 4;
-    }
-    &--device rect { stroke-dasharray: 9 5; }
-    &--overlap rect {
-      stroke: var(--warning);
-      stroke-dasharray: 7 4;
-    }
-    &:active { cursor: grabbing; }
+
+    &:hover { fill: #e2d2bd; }
+    &--selected { fill: var(--accent-wash); stroke: var(--accent); stroke-width: 1.8; }
+  }
+
+  &__item-name {
+    fill: var(--muted);
+    font-size: 10px;
+    text-anchor: middle;
+    dominant-baseline: middle;
+    paint-order: stroke;
+    stroke: #fbf9f5;
+    stroke-width: 2.5px;
+    pointer-events: none;
+    user-select: none;
   }
 
   &__device-dot {
-    fill: var(--warning);
-    stroke: var(--paper);
-    stroke-width: 2;
+    fill: var(--good-dot);
+    stroke: #fff;
+    stroke-width: 1;
     pointer-events: none;
-    &.is-on { fill: var(--good-dot); }
-    &.is-off { fill: var(--muted); }
-    &.is-offline { fill: var(--danger); }
+
+    &--offline { fill: var(--danger); }
   }
-  &__overlap-dot { fill: var(--warning); stroke: var(--paper); stroke-width: 2; pointer-events: none; }
 
   &__handle {
-    fill: var(--paper);
+    fill: #fff;
     stroke: var(--accent);
-    stroke-width: 3;
+    stroke-width: 2;
     cursor: grab;
-    &:active { cursor: grabbing; }
-  }
-
-  &__guide {
-    stroke: var(--accent);
-    stroke-width: 1.5;
-    stroke-dasharray: 8 6;
-    pointer-events: none;
-  }
-
-  &__preview-wall {
-    stroke: var(--accent);
-    stroke-width: 10;
-    stroke-dasharray: 12 8;
-    pointer-events: none;
-  }
-  &__room-fill {
-    fill: color-mix(in srgb, var(--accent) 11%, transparent);
-    pointer-events: none;
-  }
-  &__room-path {
-    fill: none;
-    stroke: var(--accent);
-    stroke-width: 2;
-    vector-effect: non-scaling-stroke;
-    pointer-events: none;
-
-    &--guide { stroke-dasharray: 7 5; }
-  }
-  &__anchor {
-    fill: var(--paper);
-    stroke: var(--accent);
-    stroke-width: 3;
-    pointer-events: none;
-  }
-  &__room-anchor {
-    stroke-width: 2;
     vector-effect: non-scaling-stroke;
 
-    &--start { fill: var(--accent-wash); }
-    &--active { fill: var(--accent); }
+    &--vertex { fill: var(--paper); stroke: var(--accent-hover); }
+  }
+
+  &__draft {
+    pointer-events: none;
+
+    line, polyline { stroke: var(--accent); stroke-dasharray: 6 4; vector-effect: non-scaling-stroke; }
+    circle { fill: var(--accent); }
+  }
+
+  &__preview {
+    fill: rgb(167 68 36 / 16%);
+    stroke: var(--accent);
+    stroke-width: 1.4;
+    stroke-dasharray: 5 4;
+    pointer-events: none;
+    vector-effect: non-scaling-stroke;
+
+    &--invalid { fill: rgb(163 57 67 / 16%); stroke: var(--danger); }
+  }
+
+  &__zoom {
+    position: absolute;
+    right: 12px;
+    bottom: 12px;
+    display: flex;
+    gap: 3px;
+    padding: 3px;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: var(--paper);
+    box-shadow: var(--shadow-card);
+
+    button {
+      min-width: 30px;
+      height: 28px;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--ink);
+      font-size: 14px;
+      font-weight: 700;
+
+      &:hover { background: var(--surface); }
+    }
+  }
+
+  &__fit { padding-inline: 8px; font-size: 12px !important; }
+
+  &__hint {
+    position: absolute;
+    left: 50%;
+    bottom: 12px;
+    padding: 5px 11px;
+    border-radius: 999px;
+    background: rgb(255 255 255 / 92%);
+    color: var(--muted);
+    font-size: 12px;
+    transform: translateX(-50%);
+    box-shadow: var(--shadow-card);
+    pointer-events: none;
+
+    &--invalid { color: var(--danger); }
   }
 }

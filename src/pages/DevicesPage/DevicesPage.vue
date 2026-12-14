@@ -1,122 +1,198 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { storeToRefs } from 'pinia'
+import AppButton from '@/components/ui/AppButton/AppButton.vue'
+import DeviceControlPanel from '@/components/devices/DeviceControlPanel/DeviceControlPanel.vue'
+import { setDeviceFault } from '@/services/devices'
+import { useCatalogStore } from '@/stores/catalog'
 import { useDeviceStore } from '@/stores/devices'
 import { useLayoutStore } from '@/stores/layout'
-import DeviceControlPanel from '@/components/devices/DeviceControlPanel/DeviceControlPanel.vue'
-import type { DeviceSnapshot } from '@/types/device'
 
 const deviceStore = useDeviceStore()
-const { deviceList, deviceTypes, connection, error, loaded } = storeToRefs(deviceStore)
+const catalogStore = useCatalogStore()
 const layoutStore = useLayoutStore()
-const { layout } = storeToRefs(layoutStore)
+const { deviceList, devices, connection, loaded, error } = storeToRefs(deviceStore)
+const { rooms } = storeToRefs(layoutStore)
 
+const keyword = ref('')
 const roomFilter = ref('')
 const typeFilter = ref('')
 const selectedId = ref<string | null>(null)
+const faultOpen = ref(false)
+const failNext = ref(false)
+const delayMs = ref('0')
+const simNotice = ref('')
+const busy = ref(false)
 
-const filteredDevices = computed(() =>
-  deviceList.value.filter(device => {
+const roomNames = computed(() => new Map(rooms.value.map(room => [room.id, room.name])))
+
+const visibleDevices = computed(() => {
+  const search = keyword.value.trim().toLowerCase()
+  return deviceList.value.filter(device => {
     if (roomFilter.value && device.roomId !== roomFilter.value) return false
     if (typeFilter.value && device.typeId !== typeFilter.value) return false
-    return true
-  }))
+    if (!search) return true
+    return device.name.toLowerCase().includes(search)
+  })
+})
+
 const selectedDevice = computed(() =>
-  filteredDevices.value.find(device => device.deviceId === selectedId.value)
-  ?? filteredDevices.value[0]
-  ?? null)
-const deviceTypeNames = computed(() =>
-  new Map(deviceTypes.value.map(type => [type.id, type.name])))
-const roomNames = computed(() =>
-  new Map((layout.value?.rooms ?? []).map(room => [room.id, room.name])))
+  (selectedId.value ? devices.value[selectedId.value] : null)
+  ?? (visibleDevices.value.length ? devices.value[visibleDevices.value[0].deviceId] ?? null : null))
 
-watch(filteredDevices, devices => {
-  if (!selectedId.value || !devices.some(device => device.deviceId === selectedId.value)) {
-    selectedId.value = devices[0]?.deviceId ?? null
-  }
-}, { immediate: true })
+const deviceCounts = computed(() => {
+  const online = deviceList.value.filter(device => device.online).length
+  return { online, total: deviceList.value.length }
+})
 
-function roomName(device: DeviceSnapshot): string {
-  return roomNames.value.get(device.roomId) ?? '未归属房间'
+function typeName(typeId: string): string {
+  return catalogStore.deviceTypesById.get(typeId)?.name ?? typeId
 }
 
-function typeName(device: DeviceSnapshot): string {
-  return deviceTypeNames.value.get(device.typeId) ?? device.typeId
+function primaryState(deviceId: string): string {
+  const snapshot = devices.value[deviceId]
+  if (!snapshot) return '—'
+  const entries = Object.entries(snapshot.values).slice(0, 2)
+  if (!entries.length) return '无状态'
+  return entries.map(([key, value]) => {
+    if (typeof value === 'boolean') return `${key} ${value ? '开' : '关'}`
+    return `${key} ${value}`
+  }).join(' · ')
 }
 
-function stateSummary(device: DeviceSnapshot): string {
-  const values = device.values
-  const parts: string[] = []
-  if (typeof values.power === 'boolean') parts.push(values.power ? '开启' : '关闭')
-  if (typeof values.brightness === 'number') parts.push(`亮度 ${values.brightness}%`)
-  if (typeof values.targetTemperature === 'number') parts.push(`${values.targetTemperature}°C`)
-  if (typeof values.opening === 'number') parts.push(`开合 ${values.opening}%`)
-  return parts.join(' · ') || '—'
-}
-
-function formatTime(value: string): string {
+function relativeTime(value: string): string {
   const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString()
+  if (Number.isNaN(date.getTime())) return value
+  const seconds = Math.round((Date.now() - date.getTime()) / 1000)
+  if (seconds < 60) return `${seconds} 秒前`
+  if (seconds < 3600) return `${Math.round(seconds / 60)} 分钟前`
+  return date.toLocaleTimeString('zh-CN', { hour12: false })
+}
+
+async function toggleOnline(): Promise<void> {
+  const device = selectedDevice.value
+  if (!device) return
+  busy.value = true
+  try {
+    await deviceStore.setOnline(device.deviceId, !device.online)
+    simNotice.value = `已切换为${device.online ? '离线' : '在线'}。`
+  } catch (cause) {
+    simNotice.value = cause instanceof Error ? cause.message : '切换失败'
+  } finally {
+    busy.value = false
+  }
+}
+
+async function applyFault(): Promise<void> {
+  const device = selectedDevice.value
+  if (!device) return
+  busy.value = true
+  try {
+    await setDeviceFault(device.deviceId, failNext.value, Number(delayMs.value) || 0)
+    simNotice.value = failNext.value ? '下一次命令将失败。' : `命令将延迟 ${delayMs.value} ms。`
+  } catch (cause) {
+    simNotice.value = cause instanceof Error ? cause.message : '故障注入失败'
+  } finally {
+    busy.value = false
+  }
 }
 
 onMounted(() => {
-  if (!layout.value) void layoutStore.initialize()
   void deviceStore.load()
+  void catalogStore.load()
+  void layoutStore.initialize()
 })
 </script>
 
 <template>
-  <section class="devices">
-    <h1 class="visually-hidden">设备控制</h1>
-    <div class="devices__filters">
-      <select v-model="roomFilter" aria-label="按房间筛选">
+  <div class="app-page devices">
+    <header class="devices__bar">
+      <input v-model="keyword" class="input devices__search" type="search" placeholder="搜索设备名称" />
+      <select v-model="roomFilter" class="select">
         <option value="">全部房间</option>
-        <option v-for="room in layout?.rooms ?? []" :key="room.id" :value="room.id">{{ room.name }}</option>
+        <option v-for="room in rooms" :key="room.id" :value="room.id">{{ room.name }}</option>
       </select>
-      <select v-model="typeFilter" aria-label="按设备类型筛选">
-        <option value="">全部设备类型</option>
-        <option v-for="type in deviceTypes" :key="type.id" :value="type.id">{{ type.name }}</option>
+      <select v-model="typeFilter" class="select">
+        <option value="">全部类型</option>
+        <option v-for="type in catalogStore.deviceTypes" :key="type.id" :value="type.id">{{ type.name }}</option>
       </select>
-      <span class="devices__count">{{ filteredDevices.length }} / {{ deviceList.length }} 台设备</span>
+      <span class="pill">{{ deviceCounts.online }} / {{ deviceCounts.total }} 在线</span>
+      <span :class="['pill', connection === 'open' ? 'pill--good' : 'pill--warn']">
+        {{ connection === 'open' ? '实时已连接' : '实时未连接' }}
+      </span>
+      <AppButton size="sm" variant="secondary" @click="deviceStore.load()">刷新</AppButton>
+    </header>
+
+    <p v-if="error" class="notice notice--error" role="alert">{{ error }}</p>
+
+    <div class="devices__body">
+      <section class="panel devices__list">
+        <div class="panel__head">
+          <h2 class="panel__title">设备</h2>
+          <span class="hint">{{ visibleDevices.length }}</span>
+        </div>
+        <div v-if="!loaded && !deviceList.length" class="empty">正在加载设备…</div>
+        <div v-else-if="!visibleDevices.length" class="empty">
+          <p>没有符合条件的设备。</p>
+          <p class="hint">设备由户型中的物品模板自动创建，先在户型页放置带设备的物品。</p>
+        </div>
+        <ul v-else class="devices__items">
+          <li v-for="device in visibleDevices" :key="device.deviceId">
+            <button
+              type="button"
+              :class="['devices__item', { 'devices__item--active': selectedDevice?.deviceId === device.deviceId }]"
+              @click="selectedId = device.deviceId"
+            >
+              <span :class="['devices__dot', device.online ? 'devices__dot--on' : 'devices__dot--off']" aria-hidden="true"></span>
+              <span class="devices__text">
+                <strong>{{ device.name }}</strong>
+                <small>{{ typeName(device.typeId) }} · {{ device.roomId ? roomNames.get(device.roomId) ?? '未归属' : '未归属' }}</small>
+                <small class="devices__state">{{ primaryState(device.deviceId) }}</small>
+              </span>
+              <small class="devices__time">{{ relativeTime(device.updatedAt) }}</small>
+            </button>
+          </li>
+        </ul>
+      </section>
+
+      <section class="panel devices__detail">
+        <div class="panel__head">
+          <h2 class="panel__title">{{ selectedDevice?.name ?? '设备详情' }}</h2>
+          <span v-if="selectedDevice" class="hint">{{ typeName(selectedDevice.typeId) }}</span>
+        </div>
+        <div class="devices__detail-body">
+          <template v-if="selectedDevice">
+            <DeviceControlPanel :device-id="selectedDevice.deviceId" />
+
+            <div class="devices__sim">
+              <button type="button" class="devices__sim-toggle" @click="faultOpen = !faultOpen">
+                {{ faultOpen ? '收起演示工具' : '演示：在线状态与故障注入' }}
+              </button>
+              <div v-if="faultOpen" class="devices__sim-body">
+                <div class="devices__sim-row">
+                  <span>在线状态</span>
+                  <AppButton size="sm" variant="secondary" :loading="busy" @click="toggleOnline">
+                    {{ selectedDevice.online ? '设为离线' : '设为在线' }}
+                  </AppButton>
+                </div>
+                <label class="devices__sim-row">
+                  <span>下一次命令失败</span>
+                  <input v-model="failNext" type="checkbox" />
+                </label>
+                <label class="devices__sim-row">
+                  <span>命令延迟 (ms)</span>
+                  <input v-model="delayMs" class="input devices__delay" type="number" min="0" step="500" />
+                </label>
+                <AppButton size="sm" variant="secondary" :loading="busy" @click="applyFault">应用</AppButton>
+                <p v-if="simNotice" class="hint" role="status">{{ simNotice }}</p>
+              </div>
+            </div>
+          </template>
+          <p v-else class="empty">选择左侧设备查看控制与历史记录。</p>
+        </div>
+      </section>
     </div>
-
-    <p v-if="connection === 'closed'" class="devices__connection" role="status">
-      实时连接已断开，命令结果仍可查询。
-    </p>
-    <p v-if="error" class="devices__error" role="alert">{{ error }}</p>
-
-    <p v-if="!loaded" class="devices__state">正在加载设备…</p>
-    <p v-else-if="filteredDevices.length === 0" class="devices__state">
-      没有符合条件的设备。先在户型页布放智能灯、空调或窗帘，设备会在这里出现。
-    </p>
-    <div v-else class="devices__body">
-      <div class="devices__list">
-        <button
-          v-for="device in filteredDevices"
-          :key="device.deviceId"
-          type="button"
-          :class="['devices__item', { 'devices__item--selected': device.deviceId === selectedDevice?.deviceId }]"
-          :aria-pressed="device.deviceId === selectedDevice?.deviceId"
-          @click="selectedId = device.deviceId"
-        >
-          <span :class="['devices__dot', device.online ? 'is-online' : 'is-offline']" aria-hidden="true"></span>
-          <span class="devices__item-main">
-            <span class="devices__item-name">{{ device.name }}</span>
-            <small>{{ typeName(device) }} · {{ roomName(device) }}</small>
-            <span class="devices__item-state">{{ stateSummary(device) }}</span>
-          </span>
-          <span class="devices__item-time">
-            {{ formatTime(device.updatedAt) }}
-            <small>v{{ device.version }}</small>
-          </span>
-        </button>
-      </div>
-
-      <aside v-if="selectedDevice" class="devices__panel" aria-label="设备控制面板">
-        <DeviceControlPanel :device-id="selectedDevice.deviceId" />
-      </aside>
-    </div>
-  </section>
+  </div>
 </template>
 
 <style scoped lang="scss" src="./DevicesPage.scss"></style>

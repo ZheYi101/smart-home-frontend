@@ -1,0 +1,38 @@
+.environment {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+
+  &__readings {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+
+    li {
+      padding: 7px 9px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--surface);
+    }
+  }
+
+  &__room {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12px;
+  }
+
+  &__values { color: var(--muted); font-size: 12px; margin-top: 2px; }
+
+  &__form {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--line);
+  }
+}
