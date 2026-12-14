@@ -65,6 +65,8 @@ const unsubscribe = deviceStore.subscribe(event => {
 })
 
 watch(realtimeConnection, state => {
+  // HTTP 与实时推送可能独立掉线。断开时复查，恢复后也刷新上一次失败的健康状态。
+  if (state === 'closed' || (state === 'open' && backendStatus.value !== 'ready')) void refreshStatus()
   if (state !== 'open') return
   void session.check()
   void layout.syncHome()
