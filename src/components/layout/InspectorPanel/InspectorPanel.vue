@@ -483,7 +483,7 @@ const openingWarning = computed(() => {
           <div class="field-row">
             <label class="field">
               沿墙偏移 (cm)
-              <input class="input" type="number" :value="(selectedItem.position as WallPosition).offsetCm" @change="setItemNumber('offsetCm', $event)" />
+              <input class="input" type="number" step="0.1" :value="Number((selectedItem.position as WallPosition).offsetCm.toFixed(1))" @change="setItemNumber('offsetCm', $event)" />
             </label>
             <label class="field">
               中心高度 (cm)
@@ -580,7 +580,7 @@ const openingWarning = computed(() => {
         <div class="field-row">
           <label class="field">
             沿墙偏移 (cm)
-            <input class="input" type="number" :value="(selectedDoorway ?? selectedWindow)?.offsetCm" @change="setOpeningNumber('offsetCm', $event)" />
+            <input class="input" type="number" step="0.1" :value="Number((selectedDoorway ?? selectedWindow)?.offsetCm.toFixed(1))" @change="setOpeningNumber('offsetCm', $event)" />
           </label>
           <label class="field">
             宽度 (cm)

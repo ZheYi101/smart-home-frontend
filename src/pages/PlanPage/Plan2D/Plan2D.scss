@@ -68,7 +68,9 @@
 
   &__opening-label {
     fill: var(--muted);
-    font-size: 11px;
+    paint-order: stroke;
+    stroke: var(--canvas);
+    stroke-width: 3px;
     font-weight: 700;
     text-anchor: middle;
     dominant-baseline: middle;
@@ -88,7 +90,7 @@
 
   &__item-name {
     fill: var(--muted);
-    font-size: 10px;
+    font-weight: 600;
     text-anchor: middle;
     dominant-baseline: middle;
     paint-order: stroke;

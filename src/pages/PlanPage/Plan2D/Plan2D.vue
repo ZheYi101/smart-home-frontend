@@ -25,6 +25,7 @@ import {
   wallItemRooms,
   wallItemCenter,
   pointOnWall,
+  polygonCenter,
   polygonCoversPolygon,
   wallAngleDeg,
   wallLength,
@@ -85,9 +86,16 @@ function polygonPoints(points: readonly Point[]): string {
 function cmPerPixel(): number {
   const element = svg.value
   if (!element) return 1
-  const width = element.getBoundingClientRect().width || element.clientWidth || 1
-  return viewBox.value.width / width
+  const rect = element.getBoundingClientRect()
+  return Math.max(viewBox.value.width / (rect.width || 1), viewBox.value.height / (rect.height || 1))
 }
+
+// 缩放只改变物体大小，普通视距下设备字样保持可读。
+const canvasSize = ref({ width: 800, height: 600 })
+let resize: ResizeObserver | undefined
+const textSize = computed(() => Math.min(26, Math.max(6, 11.5 * Math.max(
+  viewBox.value.width / canvasSize.value.width, viewBox.value.height / canvasSize.value.height,
+))))
 
 function wallToleranceCm(): number {
   return WALL_SNAP_PX * cmPerPixel()
@@ -543,32 +551,51 @@ const openingShapes = computed(() => {
   return shapes
 })
 
-const roomCenters = computed(() => {
-  const centers = new Map<string, Point>()
-  for (const room of rooms.value) {
-    if (!room.vertices.length) continue
-    const total = room.vertices.reduce((sum, point) => ({
-      xCm: sum.xCm + point.xCm,
-      yCm: sum.yCm + point.yCm,
-    }), { xCm: 0, yCm: 0 })
-    centers.set(room.id, {
-      xCm: total.xCm / room.vertices.length,
-      yCm: total.yCm / room.vertices.length,
-    })
-  }
-  return centers
-})
-
 const itemShapes = computed(() => items.value.map(item => {
   const wall = item.wallId ? store.wallById(item.wallId) : null
   const room = rooms.value.find(candidate => candidate.id === item.roomId)
   const points = itemFootprint(item, wall, room)
   return {
     item,
+    footprint: points,
     points: points.length ? polygonPoints(points) : '',
     center: points.length ? itemCenter(item, wall, room) : null,
   }
 }))
+
+// 房间名尽量靠近中心；中心落在家具或凹口处时，从内部空地选择最近的可读位置。
+const roomCenters = computed(() => {
+  const centers = new Map<string, Point>()
+  for (const room of rooms.value) {
+    if (room.vertices.length < 3) continue
+    const centroid = polygonCenter(room.vertices)
+    const xs = room.vertices.map(p => p.xCm)
+    const ys = room.vertices.map(p => p.yCm)
+    const minX = Math.min(...xs)
+    const minY = Math.min(...ys)
+    const width = Math.max(...xs) - minX
+    const depth = Math.max(...ys) - minY
+    const half = (room.name.length + 1) * textSize.value * .58
+    const obstacles = itemShapes.value.filter(s => s.item.roomId === room.id && s.footprint.length)
+      .map(({ footprint }) => ({
+        left: Math.min(...footprint.map(p => p.xCm)) - half,
+        right: Math.max(...footprint.map(p => p.xCm)) + half,
+        top: Math.min(...footprint.map(p => p.yCm)) - textSize.value * 1.5,
+        bottom: Math.max(...footprint.map(p => p.yCm)) + textSize.value * 2.5,
+      }))
+    const available = (point: Point) => !obstacles.some(o =>
+      point.xCm >= o.left && point.xCm <= o.right && point.yCm >= o.top && point.yCm <= o.bottom)
+    const candidates = [centroid]
+    for (let ix = 1; ix < 10; ix++) for (let iy = 1; iy < 10; iy++) {
+      candidates.push({ xCm: minX + ix * width / 10, yCm: minY + iy * depth / 10 })
+    }
+    const distance = (p: Point) => Math.hypot(p.xCm - centroid.xCm, p.yCm - centroid.yCm)
+    const spot = candidates.sort((a, b) => distance(a) - distance(b)).find(point => available(point)
+      && polygonCoversPolygon(room.vertices, boxFootprint(point, half * 2, textSize.value * 2, 0)))
+    if (spot) centers.set(room.id, spot)
+  }
+  return centers
+})
 
 const selectedWall = computed<Wall | null>(() =>
   selection.value?.kind === 'wall'
@@ -613,10 +640,15 @@ watch(boundary, fitView)
 
 onMounted(() => {
   fitView()
+  resize = new ResizeObserver(([entry]) => {
+    if (entry.contentRect.width > 0 && entry.contentRect.height > 0) canvasSize.value = entry.contentRect
+  })
+  if (svg.value) resize.observe(svg.value)
   window.addEventListener('keydown', onKeyDown)
 })
 
 onUnmounted(() => {
+  resize?.disconnect()
   window.removeEventListener('keydown', onKeyDown)
 })
 
@@ -673,6 +705,7 @@ defineExpose({ fitView, zoom })
         <text
           v-if="roomCenters.get(room.id)"
           class="plan2d__room-name"
+          :style="{ fontSize: textSize * 1.1 + 'px' }"
           :transform="`translate(${roomCenters.get(room.id)!.xCm}, ${roomCenters.get(room.id)!.yCm})`"
         >
           {{ room.name }}
@@ -698,13 +731,6 @@ defineExpose({ fitView, zoom })
           :points="shape.points"
           @pointerdown="selectElement($event, shape.kind, shape.id)"
         />
-        <text
-          v-if="shape.label"
-          class="plan2d__opening-label"
-          :transform="`translate(${shape.center.xCm}, ${shape.center.yCm})`"
-        >
-          {{ shape.label }}
-        </text>
       </g>
 
       <g v-for="shape in itemShapes" :key="shape.item.id">
@@ -723,13 +749,22 @@ defineExpose({ fitView, zoom })
           />
           <text
             class="plan2d__item-name"
-            :transform="`translate(${shape.center!.xCm}, ${shape.center!.yCm + (deviceOnline(shape.item) !== null ? 10 : 4)})`"
+            :style="{ fontSize: textSize + 'px' }"
+            :transform="`translate(${shape.center!.xCm}, ${shape.center!.yCm + (shape.item.anchorType === 'ceiling' ? -textSize * 2.2 : deviceOnline(shape.item) !== null ? textSize : 0)})`"
           >
             {{ shape.item.name }}
             <tspan v-if="shape.item.deviceId" x="0" dy="1.15em">{{ deviceSummary(deviceStore.devices[shape.item.deviceId]) }}</tspan>
           </text>
         </template>
       </g>
+
+      <text v-for="shape in openingShapes" :key="'note:' + shape.id"
+        class="plan2d__opening-label"
+        :style="{ fontSize: textSize + 'px' }"
+        :transform="`translate(${shape.center.xCm}, ${shape.center.yCm})`"
+      >
+        {{ shape.label }}
+      </text>
 
       <g v-if="session.admin && selectedWall && tool === 'select' && !armedType">
         <circle
