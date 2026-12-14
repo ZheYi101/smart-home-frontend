@@ -10,7 +10,7 @@ export interface DeviceSnapshot {
   deviceId: string
   itemId: string
   floorId: string
-  roomId: string
+  roomId?: string | null
   typeId: string
   name: string
   online: boolean

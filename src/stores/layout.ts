@@ -1,39 +1,89 @@
 import { defineStore } from 'pinia'
-import { computed, ref, shallowRef } from 'vue'
+import { computed, ref } from 'vue'
 import { HttpError } from '@/services/http/client'
 import {
   createHome,
   fetchFloorLayout,
-  fetchFurnitureTypes,
   fetchHome,
   saveFloorLayout,
 } from '@/services/layout'
-import type { FurnitureType, HomeView, Layout, LayoutItem, Point, Room, Wall } from '@/types/layout'
-import { findItemRoom } from '@/utils/geometry'
+import type {
+  AnchorType,
+  CeilingPosition,
+  Doorway,
+  FloorContents,
+  FloorPosition,
+  FloorView,
+  HomeView,
+  Item,
+  ItemPosition,
+  ItemType,
+  Point,
+  Room,
+  Selection,
+  Wall,
+  WallPosition,
+  WindowElement,
+} from '@/types/layout'
+import {
+  doorwayRoomPair,
+  findItemRoom,
+  itemFootprint,
+  openingRoomId,
+  polygonArea,
+  polygonCoversPolygon,
+  polygonCenter,
+  wallLength,
+} from '@/utils/geometry'
+import { detectClosedRooms, filterNewRooms } from '@/utils/roomDetection'
 
 type Status = 'idle' | 'loading' | 'ready' | 'saving' | 'error'
 
-interface LayoutContents {
-  rooms: Room[]
-  walls: Wall[]
-  items: LayoutItem[]
+export interface ConflictState {
+  currentRevision: number
 }
 
-const MAX_HISTORY = 50
-
-function cloneContents(contents: LayoutContents): LayoutContents {
-  return typeof structuredClone === 'function'
-    ? structuredClone(contents)
-    : JSON.parse(JSON.stringify(contents)) as LayoutContents
+export interface PlaceResult<T> {
+  value?: T
+  error?: string
 }
 
-function describeError(error: unknown): string {
-  if (error instanceof HttpError) {
-    if (error.code === 'REVISION_CONFLICT') return '布局已被其他操作更新，请刷新页面后重试。'
-    return error.message
+const MAX_HISTORY = 60
+const DEFAULT_WALL_THICKNESS = 12
+const WINDOW_SILL_CM = 90
+
+export const ROOM_TYPES: { value: string; label: string }[] = [
+  { value: 'living', label: '客厅' },
+  { value: 'bedroom', label: '卧室' },
+  { value: 'kitchen', label: '厨房' },
+  { value: 'bathroom', label: '卫生间' },
+  { value: 'study', label: '书房' },
+  { value: 'balcony', label: '阳台' },
+  { value: 'hall', label: '玄关' },
+  { value: 'other', label: '其他' },
+]
+
+function cloneContents(contents: FloorContents): FloorContents {
+  return JSON.parse(JSON.stringify(contents)) as FloorContents
+}
+
+function contentsOf(view: FloorView): FloorContents {
+  return {
+    rooms: view.rooms,
+    walls: view.walls,
+    doorways: view.doorways,
+    windows: view.windows,
+    items: view.items,
   }
-  if (error instanceof TypeError) return '无法连接后端，请确认服务已启动。'
-  return error instanceof Error ? error.message : '请求失败，请稍后重试'
+}
+
+function describeError(cause: unknown): string {
+  if (cause instanceof HttpError) {
+    if (cause.code === 'REVISION_CONFLICT') return '布局已被其他操作更新，请重新载入后再保存。'
+    return cause.message
+  }
+  if (cause instanceof TypeError) return '无法连接后端，请确认服务已启动。'
+  return cause instanceof Error ? cause.message : '请求失败，请稍后重试'
 }
 
 function createId(prefix: string): string {
@@ -43,13 +93,9 @@ function createId(prefix: string): string {
   return `${prefix}-${suffix}`
 }
 
-function copyBoundary(boundary: readonly Point[]): Point[] {
-  return boundary.map(({ xCm, yCm }) => ({ xCm, yCm }))
-}
-
-function defaultItemProperties(template: FurnitureType): Record<string, unknown> {
+function defaultProperties(type: ItemType): Record<string, unknown> {
   const properties: Record<string, unknown> = {}
-  for (const property of template.configSchema?.properties ?? []) {
+  for (const property of type.configSchema?.properties ?? []) {
     if (property.default !== undefined && property.default !== null) {
       properties[property.key] = property.default
     }
@@ -57,56 +103,58 @@ function defaultItemProperties(template: FurnitureType): Record<string, unknown>
   return properties
 }
 
+function uniqueRoomName(rooms: readonly Room[]): string {
+  let index = rooms.length + 1
+  const names = new Set(rooms.map(room => room.name))
+  while (names.has(`房间 ${index}`)) index += 1
+  return `房间 ${index}`
+}
+
 export const useLayoutStore = defineStore('layout', () => {
-  const home = shallowRef<HomeView | null>(null)
-  const layout = shallowRef<Layout | null>(null)
-  const catalog = shallowRef<FurnitureType[]>([])
+  const home = ref<HomeView | null>(null)
+  const floor = ref<FloorView | null>(null)
+  const draft = ref<FloorContents | null>(null)
+  const selection = ref<Selection | null>(null)
   const status = ref<Status>('idle')
   const error = ref('')
   const dirty = ref(false)
-  const past = shallowRef<LayoutContents[]>([])
-  const future = shallowRef<LayoutContents[]>([])
+  const saving = ref(false)
+  const conflict = ref<ConflictState | null>(null)
+  const past = ref<FloorContents[]>([])
+  const future = ref<FloorContents[]>([])
+
+  const rooms = computed(() => draft.value?.rooms ?? [])
+  const walls = computed(() => draft.value?.walls ?? [])
+  const doorways = computed(() => draft.value?.doorways ?? [])
+  const windows = computed(() => draft.value?.windows ?? [])
+  const items = computed(() => draft.value?.items ?? [])
+
+  const floors = computed(() => home.value?.floors ?? [])
+  const boundary = computed<Point[]>(() => floor.value?.boundary ?? home.value?.boundary ?? [])
+  const floorHeightCm = computed(() => floor.value?.heightCm ?? home.value?.defaultFloorHeightCm ?? 280)
+
   const canUndo = computed(() => past.value.length > 0)
   const canRedo = computed(() => future.value.length > 0)
+  const loading = computed(() => status.value === 'loading')
 
-  async function initialize(force = false): Promise<void> {
-    if (!force && (status.value === 'loading' || status.value === 'saving')) return
-    status.value = 'loading'
-    error.value = ''
-    try {
-      const house = await fetchHome() ?? await createHome()
-      const floor = house.floors[0]
-      if (!floor) throw new Error('房屋没有可用楼层')
-      const [floorLayout, types] = await Promise.all([
-        fetchFloorLayout(floor.id),
-        fetchFurnitureTypes(),
-      ])
-      home.value = house
-      layout.value = floorLayout
-      catalog.value = types
-      past.value = []
-      future.value = []
-      dirty.value = false
-      status.value = 'ready'
-    } catch (cause) {
-      error.value = describeError(cause)
-      status.value = 'error'
-    }
-  }
+  const selectedElement = computed<Room | Wall | Item | Doorway | WindowElement | null>(() => {
+    const current = selection.value
+    if (!current) return null
+    if (current.kind === 'room') return rooms.value.find(room => room.id === current.id) ?? null
+    if (current.kind === 'wall') return walls.value.find(wall => wall.id === current.id) ?? null
+    if (current.kind === 'item') return items.value.find(item => item.id === current.id) ?? null
+    if (current.kind === 'doorway') return doorways.value.find(item => item.id === current.id) ?? null
+    return windows.value.find(item => item.id === current.id) ?? null
+  })
 
-  function currentContents(): LayoutContents | null {
-    if (!layout.value) return null
-    return {
-      rooms: layout.value.rooms,
-      walls: layout.value.walls,
-      items: layout.value.items,
-    }
+  function wallById(wallId: string | null | undefined): Wall | undefined {
+    if (!wallId) return undefined
+    return walls.value.find(wall => wall.id === wallId)
   }
 
   function pushHistory(): void {
-    const current = currentContents()
-    if (!current) return
-    past.value = [...past.value, cloneContents(current)].slice(-MAX_HISTORY)
+    if (!draft.value) return
+    past.value = [...past.value, cloneContents(draft.value)].slice(-MAX_HISTORY)
     future.value = []
   }
 
@@ -114,238 +162,565 @@ export const useLayoutStore = defineStore('layout', () => {
     pushHistory()
   }
 
-  function apply(
-    contents: Partial<Pick<Layout, 'rooms' | 'walls' | 'items'>>,
-    options: { history?: boolean } = {},
-  ): void {
-    if (!layout.value) return
-    if (options.history) pushHistory()
-    layout.value = { ...layout.value, ...contents }
+  function apply(mutate: (contents: FloorContents) => void, history = true): void {
+    if (!draft.value) return
+    if (history) pushHistory()
+    const next = cloneContents(draft.value)
+    mutate(next)
+    draft.value = next
     dirty.value = true
     error.value = ''
   }
 
-  function addWall(start: Point, end: Point): void {
-    if (!layout.value) return
-    apply({
-      walls: [...layout.value.walls, {
-        id: createId('wall'),
-        x1Cm: start.xCm,
-        y1Cm: start.yCm,
-        x2Cm: end.xCm,
-        y2Cm: end.yCm,
-        thicknessCm: 14,
-        heightCm: Math.min(245, layout.value.heightCm),
-      }],
-    }, { history: true })
+  function ensureSelectionExists(): void {
+    if (selection.value && !selectedElement.value) selection.value = null
   }
 
-  function addRoom(boundary: Point[]): void {
-    if (boundary.length >= 3) addRooms([boundary])
+  function select(kind: Selection['kind'], id: string | null): void {
+    selection.value = id ? { kind, id } : null
   }
 
-  function addRooms(boundaries: Point[][]): number {
-    if (!layout.value || boundaries.length === 0) return 0
-    const start = layout.value.rooms.length
-    const rooms: Room[] = boundaries.map((boundary, index) => ({
-      id: createId('room'),
-      name: `房间 ${start + index + 1}`,
-      boundary: copyBoundary(boundary),
-    }))
-    apply({ rooms: [...layout.value.rooms, ...rooms] }, { history: true })
-    return rooms.length
+  function clearSelection(): void {
+    selection.value = null
   }
 
-  function addItem(template: FurnitureType, point: Point): LayoutItem | null {
-    if (!layout.value) return null
-    const item: LayoutItem = {
-      id: createId('item'),
-      furnitureTypeId: template.id,
-      name: template.name,
-      xCm: point.xCm,
-      yCm: point.yCm,
-      zCm: null,
-      rotationDeg: 0,
-      widthCm: template.widthCm,
-      depthCm: template.depthCm,
-      heightCm: template.heightCm,
-      properties: defaultItemProperties(template),
-      roomId: null,
-      deviceId: null,
+  async function initialize(force = false): Promise<void> {
+    if (status.value === 'loading') return
+    if (!force && floor.value && draft.value) return
+    status.value = 'loading'
+    error.value = ''
+    try {
+      let house = await fetchHome()
+      if (!house) house = await createHome()
+      home.value = house
+      const target = house.floors.find(candidate => candidate.id === floor.value?.id)
+        ?? house.floors[0]
+      if (!target) throw new Error('房屋没有可用楼层')
+      const view = await fetchFloorLayout(target.id)
+      floor.value = view
+      draft.value = contentsOf(view)
+      past.value = []
+      future.value = []
+      dirty.value = false
+      conflict.value = null
+      selection.value = null
+      status.value = 'ready'
+    } catch (cause) {
+      error.value = describeError(cause)
+      status.value = 'error'
     }
-    const room = findItemRoom(layout.value.rooms, item)
-    if (!room) return null
-    item.roomId = room.id
-    apply({ items: [...layout.value.items, item] }, { history: true })
-    return item
   }
 
-  function updateItem(
-    id: string,
-    changes: Partial<LayoutItem>,
-    options: { history?: boolean } = {},
-  ): void {
-    if (!layout.value) return
-    apply({
-      items: layout.value.items.map(item => item.id === id ? { ...item, ...changes } : item),
-    }, options)
-  }
-
-  function updateItemPlacement(
-    id: string,
-    changes: Partial<Pick<LayoutItem, 'xCm' | 'yCm' | 'rotationDeg'>>,
-    options: { history?: boolean } = {},
-  ): boolean {
-    const current = layout.value
-    const item = current?.items.find(candidate => candidate.id === id)
-    if (!current || !item) return false
-    const next = { ...item, ...changes }
-    const room = findItemRoom(current.rooms, next)
-    if (!room) return false
-    if (next.xCm !== item.xCm || next.yCm !== item.yCm
-      || next.rotationDeg !== item.rotationDeg || room.id !== item.roomId) {
-      updateItem(id, { ...changes, roomId: room.id }, options)
+  async function reload(): Promise<void> {
+    if (!floor.value) {
+      await initialize(true)
+      return
     }
-    return true
+    status.value = 'loading'
+    error.value = ''
+    try {
+      const view = await fetchFloorLayout(floor.value.id)
+      floor.value = view
+      draft.value = contentsOf(view)
+      past.value = []
+      future.value = []
+      dirty.value = false
+      conflict.value = null
+      selection.value = null
+      status.value = 'ready'
+    } catch (cause) {
+      error.value = describeError(cause)
+      status.value = 'error'
+    }
   }
 
-  function removeItem(id: string): void {
-    if (!layout.value) return
-    apply({ items: layout.value.items.filter(item => item.id !== id) }, { history: true })
+  async function setFloor(floorId: string): Promise<boolean> {
+    if (!home.value || floor.value?.id === floorId) return false
+    status.value = 'loading'
+    try {
+      const view = await fetchFloorLayout(floorId)
+      floor.value = view
+      draft.value = contentsOf(view)
+      past.value = []
+      future.value = []
+      dirty.value = false
+      conflict.value = null
+      selection.value = null
+      status.value = 'ready'
+      return true
+    } catch (cause) {
+      error.value = describeError(cause)
+      status.value = 'error'
+      return false
+    }
   }
 
-  function updateWall(
-    id: string,
-    changes: Partial<Wall>,
-    options: { history?: boolean } = {},
-  ): void {
-    if (!layout.value) return
-    apply({
-      walls: layout.value.walls.map(wall => wall.id === id ? { ...wall, ...changes } : wall),
-    }, options)
+  async function keepLocalDraft(): Promise<void> {
+    if (!floor.value) return
+    try {
+      const latest = await fetchFloorLayout(floor.value.id)
+      floor.value = latest
+      conflict.value = null
+      error.value = ''
+    } catch (cause) {
+      error.value = describeError(cause)
+    }
   }
 
-  function removeWall(id: string): void {
-    if (!layout.value) return
-    apply({ walls: layout.value.walls.filter(wall => wall.id !== id) }, { history: true })
+  async function save(): Promise<boolean> {
+    if (!floor.value || !draft.value || saving.value) return false
+    saving.value = true
+    status.value = 'saving'
+    error.value = ''
+    try {
+      const saved = await saveFloorLayout(floor.value.id, {
+        revision: floor.value.revision,
+        homeRevision: floor.value.homeRevision,
+        ...draft.value,
+      })
+      floor.value = saved
+      draft.value = contentsOf(saved)
+      home.value = home.value
+        ? {
+            ...home.value,
+            revision: saved.homeRevision,
+            floors: home.value.floors.map(entry => (entry.id === saved.id ? saved : entry)),
+          }
+        : home.value
+      dirty.value = false
+      conflict.value = null
+      past.value = []
+      future.value = []
+      status.value = 'ready'
+      return true
+    } catch (cause) {
+      if (cause instanceof HttpError && cause.code === 'REVISION_CONFLICT') {
+        const details = cause.details as { currentRevision?: number } | undefined
+        conflict.value = { currentRevision: details?.currentRevision ?? floor.value.revision + 1 }
+      }
+      error.value = describeError(cause)
+      status.value = 'ready'
+      return false
+    } finally {
+      saving.value = false
+    }
   }
 
-  function updateRoom(
-    id: string,
-    changes: Partial<Room>,
-    options: { history?: boolean } = {},
-  ): void {
-    if (!layout.value) return
-    const roomChanges = changes.boundary ? { ...changes, boundary: copyBoundary(changes.boundary) } : changes
-    apply({
-      rooms: layout.value.rooms.map(room => room.id === id ? { ...room, ...roomChanges } : room),
-    }, options)
-  }
-
-  function removeRoom(id: string): void {
-    if (!layout.value) return
-    apply({ rooms: layout.value.rooms.filter(room => room.id !== id) }, { history: true })
+  async function acceptServerVersion(): Promise<void> {
+    await reload()
   }
 
   function undo(): void {
     const previous = past.value[past.value.length - 1]
-    const current = currentContents()
-    if (!previous || !current || !layout.value) return
+    if (!previous || !draft.value) return
+    future.value = [cloneContents(draft.value), ...future.value].slice(0, MAX_HISTORY)
     past.value = past.value.slice(0, -1)
-    future.value = [cloneContents(current), ...future.value].slice(0, MAX_HISTORY)
-    layout.value = { ...layout.value, ...cloneContents(previous) }
+    draft.value = cloneContents(previous)
     dirty.value = true
-    error.value = ''
+    ensureSelectionExists()
   }
 
   function redo(): void {
     const next = future.value[0]
-    const current = currentContents()
-    if (!next || !current || !layout.value) return
+    if (!next || !draft.value) return
+    past.value = [...past.value, cloneContents(draft.value)].slice(-MAX_HISTORY)
     future.value = future.value.slice(1)
-    past.value = [...past.value, cloneContents(current)].slice(-MAX_HISTORY)
-    layout.value = { ...layout.value, ...cloneContents(next) }
+    draft.value = cloneContents(next)
     dirty.value = true
-    error.value = ''
+    ensureSelectionExists()
   }
 
-  async function save(): Promise<void> {
-    if (!layout.value || status.value === 'saving') return
-    const current = layout.value
-    status.value = 'saving'
-    error.value = ''
-    try {
-      const saved = await saveFloorLayout(current.floorId, {
-        revision: current.revision,
-        homeRevision: current.homeRevision,
-        rooms: current.rooms,
-        walls: current.walls,
-        items: current.items,
-      })
-      const draft = layout.value
-      if (draft === current) {
-        layout.value = saved
-        dirty.value = false
-      } else if (draft?.floorId === saved.floorId && status.value === 'saving') {
-        const confirmedItems = new Map(saved.items.map(item => [item.id, item]))
-        layout.value = {
-          ...draft,
-          revision: saved.revision,
-          homeRevision: saved.homeRevision,
-          items: draft.items === current.items && draft.rooms === current.rooms
-            ? saved.items
-            : draft.items.map(item => {
-              const confirmed = confirmedItems.get(item.id)
-              return confirmed ? { ...item, deviceId: confirmed.deviceId } : item
-            }),
-        }
-      }
-      status.value = 'ready'
-    } catch (cause) {
-      error.value = describeError(cause)
-      status.value = 'ready'
+  function addWall(start: Point, end: Point): Wall | null {
+    if (!draft.value) return null
+    if (Math.hypot(end.xCm - start.xCm, end.yCm - start.yCm) < 10) return null
+    const wall: Wall = {
+      id: createId('wall'),
+      start: { ...start },
+      end: { ...end },
+      thicknessCm: DEFAULT_WALL_THICKNESS,
+      heightCm: floorHeightCm.value,
     }
+    apply(contents => { contents.walls.push(wall) })
+    return wall
   }
 
-  function replaceLayout(updated: Layout): void {
-    layout.value = updated
-    past.value = []
-    future.value = []
-    dirty.value = false
-    error.value = ''
-    status.value = 'ready'
+  function updateWall(wallId: string, changes: Partial<Wall>, history = true): void {
+    apply(contents => {
+      contents.walls = contents.walls.map(wall =>
+        wall.id === wallId ? { ...wall, ...changes } : wall)
+    }, history)
   }
 
-  function setCatalog(types: FurnitureType[]): void {
-    catalog.value = types
+  function removeWall(wallId: string): void {
+    apply(contents => {
+      contents.walls = contents.walls.filter(wall => wall.id !== wallId)
+      contents.doorways = contents.doorways.filter(doorway => doorway.wallId !== wallId)
+      contents.windows = contents.windows.filter(window => window.wallId !== wallId)
+      contents.items = contents.items.filter(item => item.wallId !== wallId)
+    })
+    ensureSelectionExists()
+  }
+
+  function addRoom(vertices: Point[], name?: string): Room | null {
+    if (!draft.value || vertices.length < 3) return null
+    const room: Room = {
+      id: createId('room'),
+      name: name ?? uniqueRoomName(draft.value.rooms),
+      roomType: 'other',
+      floorOffsetCm: 0,
+      ceilingHeightCm: floorHeightCm.value,
+      vertices: vertices.map(point => ({ ...point })),
+    }
+    apply(contents => { contents.rooms.push(room) })
+    return room
+  }
+
+  function updateRoom(roomId: string, changes: Partial<Room>, history = true): void {
+    apply(contents => {
+      contents.rooms = contents.rooms.map(room =>
+        room.id === roomId ? { ...room, ...changes } : room)
+    }, history)
+  }
+
+  function removeRoom(roomId: string): void {
+    apply(contents => {
+      contents.rooms = contents.rooms.filter(room => room.id !== roomId)
+      contents.items = contents.items.filter(item => item.roomId !== roomId)
+      contents.doorways = contents.doorways.filter(doorway => !doorway.roomIds.includes(roomId))
+      contents.windows = contents.windows.map(window =>
+        window.roomId === roomId ? { ...window, roomId: null } : window)
+    })
+    ensureSelectionExists()
+  }
+
+  function detectRooms(): number {
+    if (!draft.value) return 0
+    const candidates = detectClosedRooms(draft.value.walls)
+    const fresh = filterNewRooms(candidates, draft.value.rooms)
+    if (fresh.length === 0) return 0
+    apply(contents => {
+      for (const vertices of fresh) {
+        contents.rooms.push({
+          id: createId('room'),
+          name: uniqueRoomName(contents.rooms),
+          roomType: 'other',
+          floorOffsetCm: 0,
+          ceilingHeightCm: floorHeightCm.value,
+          vertices,
+        })
+      }
+    })
+    return fresh.length
+  }
+
+  function itemRoomFor(candidate: Item): Room | undefined {
+    const wall = wallById(candidate.wallId)
+    return findItemRoom(rooms.value, candidate, wall)
+  }
+
+  function addItem(type: ItemType, target: { point?: Point; wall?: Wall; offsetCm?: number }): PlaceResult<Item> {
+    if (!draft.value) return { error: '布局尚未加载' }
+    const anchorType: AnchorType = type.defaultAnchorType
+    const base = {
+      id: createId('item'),
+      elementKind: 'item' as const,
+      itemTypeId: type.id,
+      name: type.name,
+      properties: defaultProperties(type),
+      anchorType,
+      dimensions: {
+        widthCm: type.widthCm,
+        depthCm: type.depthCm,
+        heightCm: type.heightCm,
+      },
+      rotationDeg: 0,
+      deviceId: null,
+    }
+    let candidate: Item
+    if (anchorType === 'wall') {
+      if (!target.wall || target.offsetCm === undefined) {
+        return { error: '墙面物品需要放在墙体上' }
+      }
+      const wall = target.wall
+      if (target.offsetCm - type.widthCm / 2 < 0
+        || target.offsetCm + type.widthCm / 2 > wallLength(wall)) {
+        return { error: '物品超出墙段长度' }
+      }
+      const roomId = openingRoomId(rooms.value, wall, target.offsetCm, type.widthCm)
+      if (!roomId) return { error: '墙面未与房间相邻' }
+      const room = rooms.value.find(candidateRoom => candidateRoom.id === roomId)
+      const top = (room?.floorOffsetCm ?? 0) + type.heightCm / 2 + type.heightCm / 2
+      if (top > wall.heightCm + 0.01) return { error: '物品高出墙顶' }
+      candidate = {
+        ...base,
+        roomId,
+        wallId: wall.id,
+        position: { offsetCm: target.offsetCm, zCm: type.heightCm / 2 } satisfies WallPosition,
+      }
+    } else {
+      if (!target.point) return { error: '请选择放置位置' }
+      const position = { xCm: target.point.xCm, yCm: target.point.yCm }
+      const item: Item = anchorType === 'ceiling'
+        ? { ...base, roomId: '', position: { ...position, offsetFromCeilingCm: type.heightCm / 2 } satisfies CeilingPosition }
+        : { ...base, roomId: '', position: { ...position, zCm: type.heightCm / 2 } satisfies FloorPosition }
+      const room = rooms.value.find(candidateRoom =>
+        polygonCoversPolygon(candidateRoom.vertices, itemFootprint(item)))
+      if (!room) return { error: '物品需要完整落在同一房间内' }
+      candidate = { ...item, roomId: room.id }
+      if (anchorType === 'floor' && room.floorOffsetCm !== 0) {
+        (candidate.position as FloorPosition).zCm = room.floorOffsetCm + type.heightCm / 2
+      }
+    }
+    apply(contents => { contents.items.push(candidate) })
+    return { value: candidate }
+  }
+
+  function updateItem(itemId: string, changes: Partial<Item>, history = true): void {
+    apply(contents => {
+      contents.items = contents.items.map(item =>
+        item.id === itemId ? { ...item, ...changes } : item)
+    }, history)
+  }
+
+  /** 拖动时使用：只有完整落在某个房间内才接受新位置。 */
+  function moveItem(itemId: string, position: ItemPosition, wallId?: string | null): boolean {
+    const item = items.value.find(candidate => candidate.id === itemId)
+    if (!item || !draft.value) return false
+    const next: Item = {
+      ...item,
+      position,
+      wallId: wallId === undefined ? item.wallId : wallId,
+    }
+    if (item.anchorType !== 'wall') {
+      const room = rooms.value.find(candidateRoom =>
+        polygonCoversPolygon(candidateRoom.vertices, itemFootprint(next)))
+      if (!room) return false
+      next.roomId = room.id
+    } else {
+      const wall = wallById(next.wallId)
+      if (!wall) return false
+      const offset = (position as WallPosition).offsetCm
+      if (offset - item.dimensions.widthCm / 2 < 0
+        || offset + item.dimensions.widthCm / 2 > wallLength(wall)) return false
+    }
+    apply(contents => {
+      contents.items = contents.items.map(candidate =>
+        candidate.id === itemId ? next : candidate)
+    }, false)
+    return true
+  }
+
+  function removeItem(itemId: string): void {
+    apply(contents => { contents.items = contents.items.filter(item => item.id !== itemId) })
+    ensureSelectionExists()
+  }
+
+  function openingConflict(
+    wallId: string,
+    offsetCm: number,
+    widthCm: number,
+    bottomCm: number,
+    heightCm: number,
+    excludeId?: string,
+  ): boolean {
+    const openings = [...doorways.value, ...windows.value]
+      .filter(opening => opening.wallId === wallId && opening.id !== excludeId)
+    return openings.some(opening => {
+      const horizontal = Math.min(offsetCm + widthCm / 2, opening.offsetCm + opening.widthCm / 2)
+        - Math.max(offsetCm - widthCm / 2, opening.offsetCm - opening.widthCm / 2)
+      const vertical = Math.min(bottomCm + heightCm, opening.bottomCm + opening.heightCm)
+        - Math.max(bottomCm, opening.bottomCm)
+      return horizontal > 0.01 && vertical > 0.01
+    })
+  }
+
+  function addDoorway(
+    type: ItemType,
+    wall: Wall,
+    offsetCm: number,
+  ): PlaceResult<Doorway> {
+    const widthCm = type.widthCm
+    if (offsetCm - widthCm / 2 < 0 || offsetCm + widthCm / 2 > wallLength(wall)) {
+      return { error: '门洞超出墙段长度' }
+    }
+    const heightCm = Math.min(type.heightCm, wall.heightCm)
+    if (openingConflict(wall.id, offsetCm, widthCm, 0, heightCm)) {
+      return { error: '同一墙体上的开口会重叠，请先调整已有门窗。' }
+    }
+    const pair = doorwayRoomPair(rooms.value, wall, offsetCm, widthCm)
+    if (!pair) return { error: '门洞全宽需要相邻两个不同房间' }
+    const doorway: Doorway = {
+      id: createId('doorway'),
+      elementKind: 'doorway',
+      itemTypeId: type.id,
+      name: type.name,
+      properties: defaultProperties(type),
+      wallId: wall.id,
+      roomIds: pair,
+      offsetCm,
+      widthCm,
+      bottomCm: 0,
+      heightCm,
+      deviceId: null,
+    }
+    apply(contents => { contents.doorways.push(doorway) })
+    return { value: doorway }
+  }
+
+  function addWindow(
+    type: ItemType,
+    wall: Wall,
+    offsetCm: number,
+  ): PlaceResult<WindowElement> {
+    const widthCm = type.widthCm
+    if (offsetCm - widthCm / 2 < 0 || offsetCm + widthCm / 2 > wallLength(wall)) {
+      return { error: '窗户超出墙段长度' }
+    }
+    const bottomCm = type.heightCm + WINDOW_SILL_CM <= wall.heightCm ? WINDOW_SILL_CM : 0
+    if (openingConflict(wall.id, offsetCm, widthCm, bottomCm, type.heightCm)) {
+      return { error: '同一墙体上的开口会重叠，请先调整已有门窗。' }
+    }
+    const window: WindowElement = {
+      id: createId('window'),
+      elementKind: 'window',
+      itemTypeId: type.id,
+      name: type.name,
+      properties: defaultProperties(type),
+      wallId: wall.id,
+      roomId: openingRoomId(rooms.value, wall, offsetCm, widthCm),
+      offsetCm,
+      widthCm,
+      bottomCm,
+      heightCm: type.heightCm,
+      deviceId: null,
+    }
+    apply(contents => { contents.windows.push(window) })
+    return { value: window }
+  }
+
+  function updateDoorway(doorwayId: string, changes: Partial<Doorway>, history = true): void {
+    apply(contents => {
+      contents.doorways = contents.doorways.map(doorway =>
+        doorway.id === doorwayId ? { ...doorway, ...changes } : doorway)
+    }, history)
+  }
+
+  function updateWindow(windowId: string, changes: Partial<WindowElement>, history = true): void {
+    apply(contents => {
+      contents.windows = contents.windows.map(window =>
+        window.id === windowId ? { ...window, ...changes } : window)
+    }, history)
+  }
+
+  function moveOpening(
+    kind: 'doorway' | 'window',
+    openingId: string,
+    wall: Wall,
+    offsetCm: number,
+  ): boolean {
+    const opening = kind === 'doorway'
+      ? doorways.value.find(item => item.id === openingId)
+      : windows.value.find(item => item.id === openingId)
+    if (!opening) return false
+    const half = opening.widthCm / 2
+    if (offsetCm - half < 0 || offsetCm + half > wallLength(wall)) return false
+    if (openingConflict(wall.id, offsetCm, opening.widthCm,
+      opening.bottomCm, opening.heightCm, opening.id)) return false
+    if (kind === 'doorway') {
+      const pair = doorwayRoomPair(rooms.value, wall, offsetCm, opening.widthCm)
+      if (!pair) return false
+      apply(contents => {
+        contents.doorways = contents.doorways.map(item =>
+          item.id === openingId ? { ...item, wallId: wall.id, offsetCm, roomIds: pair } : item)
+      }, false)
+      return true
+    }
+    const roomId = openingRoomId(rooms.value, wall, offsetCm, opening.widthCm)
+    apply(contents => {
+      contents.windows = contents.windows.map(item =>
+        item.id === openingId ? { ...item, wallId: wall.id, offsetCm, roomId } : item)
+    }, false)
+    return true
+  }
+
+  function removeOpening(kind: 'doorway' | 'window', openingId: string): void {
+    apply(contents => {
+      if (kind === 'doorway') {
+        contents.doorways = contents.doorways.filter(item => item.id !== openingId)
+      } else {
+        contents.windows = contents.windows.filter(item => item.id !== openingId)
+      }
+    })
+    ensureSelectionExists()
+  }
+
+  function roomStats() {
+    return rooms.value.map(room => ({
+      id: room.id,
+      name: room.name,
+      areaM2: polygonArea(room.vertices) / 10000,
+      center: polygonCenter(room.vertices),
+    }))
+  }
+
+  function floorAreaM2(): number {
+    return polygonArea(boundary.value) / 10000
   }
 
   return {
     home,
-    layout,
-    catalog,
+    floor,
+    draft,
+    floors,
+    boundary,
+    floorHeightCm,
+    rooms,
+    walls,
+    doorways,
+    windows,
+    items,
+    selection,
+    selectedElement,
     status,
+    loading,
+    saving,
     error,
     dirty,
+    conflict,
     canUndo,
     canRedo,
     initialize,
+    reload,
+    setFloor,
+    save,
+    acceptServerVersion,
+    keepLocalDraft,
     beginGesture,
-    addWall,
-    addRoom,
-    addRooms,
-    addItem,
-    updateItem,
-    updateItemPlacement,
-    removeItem,
-    updateWall,
-    removeWall,
-    updateRoom,
-    removeRoom,
     undo,
     redo,
-    save,
-    replaceLayout,
-    setCatalog,
+    select,
+    clearSelection,
+    addWall,
+    updateWall,
+    removeWall,
+    addRoom,
+    updateRoom,
+    removeRoom,
+    detectRooms,
+    addItem,
+    updateItem,
+    moveItem,
+    removeItem,
+    addDoorway,
+    addWindow,
+    updateDoorway,
+    updateWindow,
+    moveOpening,
+    removeOpening,
+    openingConflict,
+    wallById,
+    itemRoomFor,
+    roomStats,
+    floorAreaM2,
   }
 })

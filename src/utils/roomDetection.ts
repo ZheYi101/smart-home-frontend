@@ -83,8 +83,8 @@ function buildGraph(walls: readonly Wall[]): { nodes: GraphNode[]; edges: GraphE
   const edges: GraphEdge[] = []
   const edgeKeys = new Set<string>()
   const pointsByWall: Point[][] = walls.map(wall => [
-    { xCm: wall.x1Cm, yCm: wall.y1Cm },
-    { xCm: wall.x2Cm, yCm: wall.y2Cm },
+    { xCm: wall.start.xCm, yCm: wall.start.yCm },
+    { xCm: wall.end.xCm, yCm: wall.end.yCm },
   ])
 
   for (let left = 0; left < walls.length; left++) {
@@ -210,8 +210,8 @@ export function filterNewRooms(candidates: readonly Point[][], existing: readonl
       otherIndex !== index && pointInPolygon(polygonCenter(other), candidate))
     if (containsOtherCandidate) return false
     return !existing.some(room => {
-      const roomCenter = polygonCenter(room.boundary)
-      return pointInPolygon(center, room.boundary) || pointInPolygon(roomCenter, candidate)
+      const roomCenter = polygonCenter(room.vertices)
+      return pointInPolygon(center, room.vertices) || pointInPolygon(roomCenter, candidate)
     })
   })
 }

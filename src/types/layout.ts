@@ -3,61 +3,124 @@ export interface Point {
   yCm: number
 }
 
+export type ElementKind = 'item' | 'doorway' | 'window'
+export type AnchorType = 'floor' | 'wall' | 'ceiling'
+
+export interface FloorPosition extends Point {
+  zCm: number
+}
+
+export interface WallPosition {
+  offsetCm: number
+  zCm: number
+}
+
+export interface CeilingPosition extends Point {
+  offsetFromCeilingCm: number
+}
+
+export type ItemPosition = FloorPosition | WallPosition | CeilingPosition
+
 export interface Room {
   id: string
   name: string
-  boundary: Point[]
+  roomType: string
+  floorOffsetCm: number
+  ceilingHeightCm: number
+  vertices: Point[]
 }
 
 export interface Wall {
   id: string
-  x1Cm: number
-  y1Cm: number
-  x2Cm: number
-  y2Cm: number
+  start: Point
+  end: Point
   thicknessCm: number
   heightCm: number
 }
 
-export interface LayoutItem {
-  id: string
-  furnitureTypeId: string
-  name: string
-  xCm: number
-  yCm: number
-  zCm?: number | null
-  rotationDeg: number
+export interface Dimensions {
   widthCm: number
   depthCm: number
   heightCm: number
-  properties?: Record<string, unknown>
-  roomId?: string | null
+}
+
+export interface Item {
+  id: string
+  elementKind: 'item'
+  itemTypeId: string
+  name: string
+  properties: Record<string, unknown>
+  anchorType: AnchorType
+  roomId: string
+  wallId?: string | null
+  dimensions: Dimensions
+  position: ItemPosition
+  rotationDeg: number
   deviceId?: string | null
 }
+
+export interface Doorway {
+  id: string
+  elementKind: 'doorway'
+  itemTypeId: string
+  name: string
+  properties: Record<string, unknown>
+  wallId: string
+  roomIds: string[]
+  offsetCm: number
+  widthCm: number
+  bottomCm: number
+  heightCm: number
+  deviceId?: string | null
+}
+
+export interface WindowElement {
+  id: string
+  elementKind: 'window'
+  itemTypeId: string
+  name: string
+  properties: Record<string, unknown>
+  wallId: string
+  roomId?: string | null
+  offsetCm: number
+  widthCm: number
+  bottomCm: number
+  heightCm: number
+  deviceId?: string | null
+}
+
+export type Opening = Doorway | WindowElement
+export type LayoutElement = Item | Opening
 
 export interface FloorView {
   id: string
   name: string
   level: number
+  elevationCm: number
+  heightCm: number
   revision: number
   homeRevision: number
   boundary: Point[]
-  heightCm: number
   rooms: Room[]
   walls: Wall[]
-  items: LayoutItem[]
+  doorways: Doorway[]
+  windows: WindowElement[]
+  items: Item[]
 }
 
 export interface HomeView {
   id: string
   name: string
   revision: number
+  schemaVersion: number
+  coordinateSystemVersion: number
+  unit: string
   boundary: Point[]
   defaultFloorHeightCm: number
+  floors: FloorView[]
   widthCm: number
   depthCm: number
   totalHeightCm: number
-  floors: FloorView[]
 }
 
 export interface ConfigProperty {
@@ -75,8 +138,9 @@ export interface ConfigSchema {
   properties: ConfigProperty[]
 }
 
-export interface FurnitureType {
+export interface ItemType {
   id: string
+  elementKind: ElementKind
   name: string
   category: string
   widthCm: number
@@ -84,7 +148,9 @@ export interface FurnitureType {
   heightCm: number
   iconRef: string
   imageRef: string
+  defaultAnchorType: AnchorType
   configSchema: ConfigSchema
+  renderKey: string
   deviceTypeId?: string | null
 }
 
@@ -105,15 +171,15 @@ export interface DeviceType {
   capabilities: DeviceCapability[]
 }
 
-export interface Layout {
-  floorId: string
-  name: string
-  level: number
-  revision: number
-  homeRevision: number
-  boundary: Point[]
-  heightCm: number
+export interface FloorContents {
   rooms: Room[]
   walls: Wall[]
-  items: LayoutItem[]
+  doorways: Doorway[]
+  windows: WindowElement[]
+  items: Item[]
+}
+
+export interface Selection {
+  kind: 'room' | 'wall' | 'item' | 'doorway' | 'window'
+  id: string
 }

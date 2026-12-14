@@ -1,0 +1,100 @@
+.inspector {
+  display: flex;
+  width: 288px;
+  flex: none;
+  flex-direction: column;
+  border-left: 1px solid var(--line);
+  background: var(--paper);
+
+  &__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--line);
+
+    h2 { font-size: 13px; font-weight: 700; }
+  }
+
+  &__clear {
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 600;
+
+    &:hover { color: var(--accent); }
+  }
+
+  &__body {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px;
+    overflow: auto;
+  }
+
+  &__eyebrow {
+    margin-top: 2px;
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+  }
+
+  &__meta { color: var(--muted); font-size: 12px; line-height: 1.5; }
+
+  &__home { font-size: 16px; font-weight: 700; }
+
+  &__group {
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    padding: 8px 10px;
+
+    summary { cursor: pointer; font-size: 12px; font-weight: 650; }
+    &[open] summary { margin-bottom: 8px; }
+  }
+
+  &__actions { display: flex; flex-wrap: wrap; gap: 6px; }
+
+  &__device {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding-top: 10px;
+    border-top: 1px dashed var(--line);
+    color: var(--muted);
+    font-size: 12px;
+  }
+
+  &__overview { display: flex; flex-direction: column; gap: 5px; }
+
+  &__rooms {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+
+    button {
+      display: flex;
+      width: 100%;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 8px;
+      border: 0;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--ink);
+      font-size: 13px;
+      text-align: left;
+
+      &:hover { background: var(--surface); }
+      small { color: var(--muted); font-size: 11px; }
+    }
+  }
+}

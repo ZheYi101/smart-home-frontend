@@ -7,9 +7,7 @@ import {
   sendDeviceCommand,
   setDeviceOnline,
 } from '@/services/devices'
-import { fetchDeviceTypes } from '@/services/layout'
 import type { DeviceCommand, DeviceEvent, DeviceSnapshot } from '@/types/device'
-import type { DeviceType } from '@/types/layout'
 
 const TERMINAL = new Set(['succeeded', 'failed', 'timed_out'])
 
@@ -22,10 +20,10 @@ function newRequestId(): string {
 export const useDeviceStore = defineStore('devices', () => {
   const devices = ref<Record<string, DeviceSnapshot>>({})
   const commands = ref<Record<string, DeviceCommand>>({})
-  const deviceTypes = ref<DeviceType[]>([])
   const connection = ref<'idle' | 'connecting' | 'open' | 'closed'>('idle')
   const error = ref('')
   const loaded = ref(false)
+  const pending = ref<Record<string, boolean>>({})
 
   let socket: WebSocket | null = null
   let reconnectTimer: number | undefined
@@ -34,8 +32,6 @@ export const useDeviceStore = defineStore('devices', () => {
 
   const deviceList = computed(() =>
     Object.values(devices.value).sort((left, right) => left.name.localeCompare(right.name)))
-  const deviceTypesById = computed(() =>
-    new Map(deviceTypes.value.map(type => [type.id, type])))
 
   function applyState(snapshot: DeviceSnapshot): void {
     const current = devices.value[snapshot.deviceId]
@@ -63,7 +59,7 @@ export const useDeviceStore = defineStore('devices', () => {
 
   async function load(): Promise<void> {
     try {
-      const [list, types] = await Promise.all([fetchDevices(), fetchDeviceTypes()])
+      const list = await fetchDevices()
       const next: Record<string, DeviceSnapshot> = {}
       for (const snapshot of list) {
         const current = devices.value[snapshot.deviceId]
@@ -72,7 +68,6 @@ export const useDeviceStore = defineStore('devices', () => {
           : snapshot
       }
       devices.value = next
-      deviceTypes.value = types
       loaded.value = true
       error.value = ''
     } catch (cause) {
@@ -138,21 +133,10 @@ export const useDeviceStore = defineStore('devices', () => {
     connection.value = 'closed'
   }
 
-  async function sendCommand(
-    deviceId: string,
-    capability: string,
-    value: unknown,
-  ): Promise<DeviceCommand> {
-    const requestId = newRequestId()
-    const command = await sendDeviceCommand(deviceId, requestId, capability, value)
-    applyCommand(command)
-    return command
-  }
-
   async function waitForCommand(
     deviceId: string,
     requestId: string,
-    timeoutMs = 7000,
+    timeoutMs = 8000,
   ): Promise<DeviceCommand> {
     const started = Date.now()
     while (Date.now() - started < timeoutMs) {
@@ -173,7 +157,40 @@ export const useDeviceStore = defineStore('devices', () => {
       }
       await new Promise(resolve => window.setTimeout(resolve, 400))
     }
-    throw new Error('等待设备确认超时')
+    return {
+      requestId,
+      deviceId,
+      status: 'timed_out',
+      reason: '等待设备确认超时，请重试或检查模拟故障设置',
+    }
+  }
+
+  async function sendCommand(
+    deviceId: string,
+    capability: string,
+    value: unknown,
+  ): Promise<DeviceCommand> {
+    pending.value = { ...pending.value, [deviceId]: true }
+    try {
+      const requestId = newRequestId()
+      const accepted = await sendDeviceCommand(deviceId, requestId, capability, value)
+      applyCommand(accepted)
+      if (TERMINAL.has(accepted.status)) {
+        if (accepted.status === 'succeeded') await refreshDevice(deviceId)
+        return accepted
+      }
+      return await waitForCommand(deviceId, requestId)
+    } catch (cause) {
+      const reason = cause instanceof Error ? cause.message : '命令发送失败'
+      return {
+        requestId: '',
+        deviceId,
+        status: 'failed',
+        reason,
+      }
+    } finally {
+      pending.value = { ...pending.value, [deviceId]: false }
+    }
   }
 
   async function setOnline(deviceId: string, online: boolean): Promise<void> {
@@ -183,18 +200,16 @@ export const useDeviceStore = defineStore('devices', () => {
   return {
     devices,
     commands,
-    deviceTypes,
-    deviceTypesById,
     deviceList,
     connection,
     error,
     loaded,
+    pending,
     load,
     connect,
     disconnect,
     refreshDevice,
     sendCommand,
-    waitForCommand,
     setOnline,
     subscribe,
   }

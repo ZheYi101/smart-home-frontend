@@ -1,40 +1,35 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import AppButton from '@/components/ui/AppButton/AppButton.vue'
-import { useDeviceStore } from '@/stores/devices'
 import { fetchDeviceHistory } from '@/services/devices'
-import type { DeviceHistoryEntry } from '@/types/device'
+import { useCatalogStore } from '@/stores/catalog'
+import { useDeviceStore } from '@/stores/devices'
 import type { DeviceCapability } from '@/types/layout'
+import type { DeviceHistoryEntry } from '@/types/device'
 
-const props = defineProps<{ deviceId: string }>()
+const props = withDefaults(defineProps<{
+  deviceId: string
+  compact?: boolean
+}>(), {
+  compact: false,
+})
 
-const store = useDeviceStore()
-const { devices, commands, deviceTypesById } = storeToRefs(store)
-const snapshot = computed(() => devices.value[props.deviceId] ?? null)
-const deviceType = computed(() =>
-  snapshot.value ? deviceTypesById.value.get(snapshot.value.typeId) ?? null : null)
+const deviceStore = useDeviceStore()
+const catalogStore = useCatalogStore()
+const { devices, pending } = storeToRefs(deviceStore)
+
+const device = computed(() => devices.value[props.deviceId] ?? null)
+const deviceType = computed(() => (device.value
+  ? catalogStore.deviceTypesById.get(device.value.typeId) ?? null
+  : null))
 const capabilities = computed(() => deviceType.value?.capabilities ?? [])
-const writableCapabilities = computed(() => capabilities.value.filter(capability => capability.writable))
-const readOnlyCapabilities = computed(() => capabilities.value.filter(capability => !capability.writable))
-
-const drafts = ref<Record<string, unknown>>({})
-const errorMessage = ref('')
-const successMessage = ref('')
-const busy = ref(false)
-const pendingRequestId = ref<string | null>(null)
-const showHistory = ref(false)
-const historyLoading = ref(false)
+const busy = computed(() => Boolean(pending.value[props.deviceId]))
+const feedback = ref('')
 const history = ref<DeviceHistoryEntry[]>([])
-let successTimer: number | undefined
+const historyLoading = ref(false)
+const historyOpen = ref(false)
 
-const statusLabels: Record<string, string> = {
-  pending: '等待执行',
-  running: '执行中',
-  succeeded: '已确认',
-  failed: '执行失败',
-  timed_out: '确认超时',
-}
 const capabilityLabels: Record<string, string> = {
   power: '开关',
   brightness: '亮度',
@@ -44,259 +39,136 @@ const capabilityLabels: Record<string, string> = {
   fanSpeed: '风速',
   opening: '开合度',
 }
-const enumLabels: Record<string, string> = {
-  cool: '制冷',
-  heat: '制热',
-  fan: '送风',
-  dry: '除湿',
-  auto: '自动',
-  low: '低',
-  medium: '中',
-  high: '高',
-}
 
-const pendingStatus = computed(() => {
-  if (!pendingRequestId.value) return 'pending'
-  return commands.value[pendingRequestId.value]?.status ?? 'pending'
-})
-
-watch([snapshot, deviceType], () => {
-  const next: Record<string, unknown> = {}
-  for (const capability of capabilities.value) {
-    next[capability.key] = snapshot.value?.values[capability.key] ?? capability.defaultValue
-  }
-  drafts.value = next
-}, { immediate: true })
-
-watch(() => props.deviceId, () => {
-  errorMessage.value = ''
-  successMessage.value = ''
-  pendingRequestId.value = null
-  showHistory.value = false
-  history.value = []
-})
-
-function labelFor(key: string): string {
+function capabilityLabel(key: string): string {
   return capabilityLabels[key] ?? key
 }
 
-function enumLabel(value: unknown): string {
-  return enumLabels[String(value)] ?? String(value)
-}
-
-function currentValue(capability: DeviceCapability): unknown {
-  return snapshot.value?.values[capability.key] ?? capability.defaultValue
-}
-
-function formatCapabilityValue(capability: DeviceCapability, value: unknown): string {
-  if (capability.valueType === 'boolean') return value ? '开启' : '关闭'
-  if (capability.valueType === 'enum') return enumLabel(value)
-  return `${String(value ?? '-')}${capability.unit ? ` ${capability.unit}` : ''}`
-}
-
 function displayValue(capability: DeviceCapability): string {
-  return formatCapabilityValue(capability, currentValue(capability))
+  const value = device.value?.values[capability.key]
+  if (value === undefined || value === null) return '—'
+  if (typeof value === 'boolean') return value ? '开' : '关'
+  return `${value}${capability.unit ?? ''}`
 }
 
-function formatTime(value: string): string {
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString()
+async function send(capability: DeviceCapability, value: unknown) {
+  feedback.value = ''
+  const result = await deviceStore.sendCommand(props.deviceId, capability.key, value)
+  if (result.status === 'succeeded') feedback.value = '已完成'
+  else if (result.status === 'timed_out') feedback.value = result.reason ?? '等待确认超时'
+  else feedback.value = result.reason ? `失败：${result.reason}` : '执行失败'
 }
 
-function summarizeValues(values: Record<string, unknown>): string {
-  if (capabilities.value.length === 0) return JSON.stringify(values)
-  return capabilities.value
-    .map(capability =>
-      `${labelFor(capability.key)} ${formatCapabilityValue(capability, values[capability.key])}`)
-    .join(' · ')
+function toggle(capability: DeviceCapability) {
+  void send(capability, !(device.value?.values[capability.key] === true))
 }
 
-async function send(capability: string, value: unknown): Promise<void> {
-  if (!snapshot.value || busy.value) return
-  errorMessage.value = ''
-  successMessage.value = ''
-  busy.value = true
-  try {
-    const command = await store.sendCommand(snapshot.value.deviceId, capability, value)
-    pendingRequestId.value = command.requestId
-    const final = await store.waitForCommand(snapshot.value.deviceId, command.requestId)
-    if (final.status !== 'succeeded') {
-      errorMessage.value = final.reason ?? `命令${statusLabels[final.status] ?? final.status}`
-    } else {
-      successMessage.value = '命令已确认'
-      if (successTimer) window.clearTimeout(successTimer)
-      successTimer = window.setTimeout(() => { successMessage.value = '' }, 2500)
-    }
-  } catch (cause) {
-    errorMessage.value = cause instanceof Error ? cause.message : '命令下发失败'
-  } finally {
-    busy.value = false
-    pendingRequestId.value = null
-  }
+function onSelect(capability: DeviceCapability, event: Event) {
+  void send(capability, (event.target as HTMLSelectElement).value)
 }
 
-function toggleCapability(capability: DeviceCapability): void {
-  void send(capability.key, !Boolean(currentValue(capability)))
+function onNumberChange(capability: DeviceCapability, event: Event) {
+  const value = (event.target as HTMLInputElement).valueAsNumber
+  if (Number.isFinite(value)) void send(capability, value)
 }
 
-function changeEnum(capability: DeviceCapability, event: Event): void {
-  void send(capability.key, (event.target as HTMLSelectElement).value)
-}
-
-function applyNumber(capability: DeviceCapability): void {
-  const value = drafts.value[capability.key]
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    successMessage.value = ''
-    errorMessage.value = `请输入有效的${labelFor(capability.key)}数值`
-    return
-  }
-  void send(capability.key, value)
-}
-
-async function toggleHistory(): Promise<void> {
-  if (showHistory.value) {
-    showHistory.value = false
-    return
-  }
-  showHistory.value = true
+async function toggleHistory() {
+  historyOpen.value = !historyOpen.value
+  if (!historyOpen.value || history.value.length) return
   historyLoading.value = true
-  errorMessage.value = ''
   try {
-    history.value = (await fetchDeviceHistory(props.deviceId, 20)).items
-  } catch (cause) {
-    errorMessage.value = cause instanceof Error ? cause.message : '历史加载失败'
+    const result = await fetchDeviceHistory(props.deviceId, 20)
+    history.value = result.items
+  } catch {
+    feedback.value = '历史记录加载失败'
   } finally {
     historyLoading.value = false
   }
 }
 
-async function toggleOnline(): Promise<void> {
-  if (!snapshot.value) return
-  errorMessage.value = ''
-  busy.value = true
-  try {
-    await store.setOnline(snapshot.value.deviceId, !snapshot.value.online)
-  } catch (cause) {
-    errorMessage.value = cause instanceof Error ? cause.message : '模拟状态切换失败'
-  } finally {
-    busy.value = false
-  }
+function formatTime(value: string): string {
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleTimeString('zh-CN', { hour12: false })
 }
-
-onMounted(() => {
-  if (!store.loaded || !snapshot.value) void store.load()
-})
-onUnmounted(() => {
-  if (successTimer) window.clearTimeout(successTimer)
-})
 </script>
 
 <template>
-  <section class="device-panel">
-    <p v-if="!snapshot" class="device-panel__empty">设备信息加载中…</p>
-    <template v-else>
-      <header class="device-panel__head">
-        <div>
-          <h2>{{ snapshot.name }}</h2>
-          <p>{{ deviceType?.name ?? snapshot.typeId }}</p>
-        </div>
-        <span :class="['device-panel__badge', snapshot.online ? 'is-online' : 'is-offline']">
-          {{ snapshot.online ? '在线' : '离线' }}
+  <section v-if="device" :class="['control', { 'control--compact': compact }]">
+    <header class="control__head">
+      <div class="control__title">
+        <strong>{{ device.name }}</strong>
+        <span :class="['pill', device.online ? 'pill--good' : 'pill--warn']">
+          {{ device.online ? '在线' : '离线' }}
         </span>
-      </header>
+      </div>
+      <span v-if="busy" class="control__pending" role="status">待确认…</span>
+    </header>
 
-      <p class="device-panel__meta">
-        最近确认 {{ formatTime(snapshot.updatedAt) }} · 版本 v{{ snapshot.version }}
-      </p>
-      <p v-if="errorMessage" class="device-panel__error" role="alert">{{ errorMessage }}</p>
-      <p v-if="successMessage" class="device-panel__success" role="status">{{ successMessage }}</p>
-      <p v-if="busy" class="device-panel__pending" role="status">
-        命令{{ statusLabels[pendingStatus] ?? pendingStatus }}…
-      </p>
-      <p v-if="!snapshot.online" class="device-panel__offline">设备离线，命令会被拒绝。</p>
+    <p v-if="!capabilities.length" class="hint">该设备类型没有可控制的能力。</p>
 
-      <div class="device-panel__capabilities">
-        <div v-for="capability in writableCapabilities" :key="capability.key" class="device-panel__capability">
-          <div class="device-panel__capability-head">
-            <span>{{ labelFor(capability.key) }}</span>
-            <small v-if="capability.unit">{{ capability.unit }}</small>
-          </div>
+    <div v-else class="control__rows">
+      <div v-for="capability in capabilities" :key="capability.key" class="control__row">
+        <span class="control__label">
+          {{ capabilityLabel(capability.key) }}<small v-if="capability.unit">（{{ capability.unit }}）</small>
+        </span>
+        <span class="control__value">{{ displayValue(capability) }}</span>
+        <template v-if="capability.writable">
           <AppButton
             v-if="capability.valueType === 'boolean'"
-            class="device-panel__toggle"
             size="sm"
-            variant="soft"
-            :disabled="busy || !snapshot.online"
-            @click="toggleCapability(capability)"
+            :variant="device.values[capability.key] === true ? 'soft' : 'secondary'"
+            :disabled="!device.online || busy"
+            @click="toggle(capability)"
           >
-            {{ Boolean(currentValue(capability)) ? '关闭' : '开启' }}
+            {{ device.values[capability.key] === true ? '关闭' : '开启' }}
           </AppButton>
           <select
             v-else-if="capability.valueType === 'enum'"
-            :value="String(currentValue(capability) ?? '')"
-            :disabled="busy || !snapshot.online"
-            @change="changeEnum(capability, $event)"
+            class="select control__input"
+            :value="String(device.values[capability.key] ?? '')"
+            :disabled="!device.online || busy"
+            @change="onSelect(capability, $event)"
           >
-            <option v-for="option in capability.options ?? []" :key="option" :value="option">
-              {{ enumLabel(option) }}
-            </option>
+            <option v-for="option in capability.options ?? []" :key="option" :value="option">{{ option }}</option>
           </select>
-          <div v-else class="device-panel__number">
-            <input
-              v-model.number="drafts[capability.key]"
-              type="number"
-              :aria-label="labelFor(capability.key)"
-              :min="capability.minimum ?? undefined"
-              :max="capability.maximum ?? undefined"
-              :disabled="busy || !snapshot.online"
-            />
-            <AppButton size="sm" variant="soft" :disabled="busy || !snapshot.online" @click="applyNumber(capability)">
-              应用
-            </AppButton>
-          </div>
-        </div>
-      </div>
-
-      <dl v-if="readOnlyCapabilities.length" class="device-panel__readonly">
-        <template v-for="capability in readOnlyCapabilities" :key="capability.key">
-          <dt>{{ labelFor(capability.key) }}</dt>
-          <dd>{{ displayValue(capability) }}</dd>
+          <input
+            v-else
+            class="input control__input"
+            type="number"
+            :min="capability.minimum ?? undefined"
+            :max="capability.maximum ?? undefined"
+            :value="Number(device.values[capability.key] ?? 0)"
+            :disabled="!device.online || busy"
+            @change="onNumberChange(capability, $event)"
+          />
         </template>
-      </dl>
-
-      <div class="device-panel__actions">
-        <AppButton size="sm" :aria-expanded="showHistory" @click="toggleHistory">
-          {{ showHistory ? '收起历史' : '查看历史' }}
-        </AppButton>
-        <AppButton size="sm" :disabled="busy" @click="toggleOnline">
-          {{ snapshot.online ? '模拟离线' : '模拟上线' }}
-        </AppButton>
+        <span v-else class="hint">只读</span>
       </div>
+    </div>
 
-      <div v-if="showHistory" class="device-panel__history">
-        <p v-if="historyLoading">正在加载历史…</p>
-        <p v-else-if="history.length === 0">暂无状态历史。</p>
-        <table v-else>
-          <thead>
-            <tr>
-              <th>版本</th>
-              <th>时间</th>
-              <th>在线</th>
-              <th>状态</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="entry in history" :key="entry.version">
-              <td>v{{ entry.version }}</td>
-              <td>{{ formatTime(entry.observedAt) }}</td>
-              <td>{{ entry.online ? '在线' : '离线' }}</td>
-              <td>{{ summarizeValues(entry.values) }}</td>
-            </tr>
-          </tbody>
-        </table>
+    <p v-if="feedback" class="control__feedback" role="status">{{ feedback }}</p>
+    <p v-if="deviceStore.connection !== 'open'" class="hint">实时未连接，状态可能存在延迟。</p>
+
+    <div class="control__history">
+      <button type="button" class="control__history-toggle" @click="toggleHistory">
+        {{ historyOpen ? '收起历史记录' : '查看历史记录' }}
+      </button>
+      <div v-if="historyOpen" class="control__history-list">
+        <p v-if="historyLoading" class="hint">加载中…</p>
+        <p v-else-if="!history.length" class="hint">暂无历史记录。</p>
+        <ul v-else>
+          <li v-for="entry in history" :key="entry.version">
+            <span>{{ formatTime(entry.observedAt) }}</span>
+            <span :class="['pill', entry.online ? 'pill--good' : 'pill--warn']">
+              {{ entry.online ? '在线' : '离线' }}
+            </span>
+            <code>{{ JSON.stringify(entry.values) }}</code>
+          </li>
+        </ul>
       </div>
-    </template>
+    </div>
   </section>
+  <p v-else class="hint">设备信息加载中…</p>
 </template>
 
 <style scoped lang="scss" src="./DeviceControlPanel.scss"></style>

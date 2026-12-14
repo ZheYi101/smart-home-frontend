@@ -3,18 +3,20 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import AppButton from '@/components/ui/AppButton/AppButton.vue'
 import { checkBackend } from '@/services/system/health'
+import { useCatalogStore } from '@/stores/catalog'
 import { useDeviceStore } from '@/stores/devices'
 
 const navigation = [
   { name: 'plan', label: '户型' },
-  { name: 'items', label: '物品' },
-  { name: 'catalog', label: '家具库' },
+  { name: 'items', label: '空间清单' },
+  { name: 'catalog', label: '模板' },
   { name: 'devices', label: '设备' },
   { name: 'scenes', label: '场景' },
 ]
 const backendStatus = ref<'pending' | 'ready' | 'unavailable'>('pending')
 const labels = { pending: '检查后端', ready: '后端已连接', unavailable: '后端连接失败' }
 const deviceStore = useDeviceStore()
+const catalogStore = useCatalogStore()
 const { connection: realtimeConnection } = storeToRefs(deviceStore)
 const realtimeClass = computed(() => {
   if (realtimeConnection.value === 'open') return 'ready'
@@ -44,6 +46,7 @@ onMounted(() => {
   void refreshStatus()
   deviceStore.connect()
   void deviceStore.load()
+  void catalogStore.load()
 })
 onUnmounted(() => {
   request?.abort()
