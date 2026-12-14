@@ -17,6 +17,7 @@ const { itemCenter, itemFootprint, doorwayRoomPair } = await moduleFor('utils/ge
 const { wallPanels, surface } = await moduleFor('utils/sceneGeometry')
 const { houseInput, settingsFor } = await moduleFor('utils/house')
 const { copyItem, readItems, importProblem } = await moduleFor('utils/itemTransfer')
+const { parseCommand } = await moduleFor('utils/voiceCommand')
 const { HttpError } = await moduleFor('services/http/client')
 
 const nativeFetch = globalThis.fetch
@@ -246,4 +247,49 @@ test('场景运行按版本更新详情，迟到的执行中不能覆盖终态',
   scenes.applyRun({ ...run, status: 'succeeded', version: 5 })
   scenes.applyRun(run)
   assert.equal(scenes.latestRunFor('away').status, 'succeeded')
+})
+
+test('中文指令按房间和能力解析，重名不默认选中，越界和多意图拒绝', () => {
+  const level = floor()
+  level.rooms[0].name = '客厅'
+  level.rooms[1].name = '小客厅'
+  const lights = ['甲', '甲', '乙'].map((roomId, i) => ({
+    deviceId: String(i), roomId, floorId: 'f', typeId: 'builtin.light', name: '智能灯',
+  }))
+  const ac = { deviceId: 'ac', roomId: '乙', floorId: 'f', typeId: 'builtin.air_conditioner', name: '空调' }
+  const types = new Map([
+    ['builtin.light', { capabilities: [
+      { key: 'brightness', valueType: 'number', writable: true, minimum: 0, maximum: 100 },
+      { key: 'power', valueType: 'boolean', writable: true },
+    ] }],
+    ['builtin.air_conditioner', { capabilities: [
+      { key: 'targetTemperature', valueType: 'number', writable: true, minimum: 16, maximum: 30 },
+      { key: 'mode', valueType: 'enum', writable: true, options: ['cool', 'heat'] },
+    ] }],
+  ])
+  const parse = text => parseCommand(text, [...lights, ac], [level], types)
+  assert.equal(parse('请帮我打开客厅的灯').length, 2)
+  assert.equal(parse('把小客厅的灯亮度调到百分之六十')[0].value, 60)
+  assert.equal(parse('小客厅灯调到七成')[0].device.deviceId, '2')
+  assert.equal(parse('小客厅空调设为二十六度')[0].value, 26)
+  assert.equal(parse('空调切换到制冷模式')[0].value, 'cool')
+  assert.throws(() => parse('灯亮度调到120%'), /超出范围/)
+  assert.throws(() => parse('关闭客厅灯然后打开小客厅灯'))
+  assert.throws(() => parse('不要打开灯'))
+  assert.throws(() => parse('空调温度设为25%'))
+  assert.throws(() => parse('空调切换到除湿模式'))
+  assert.throws(() => parse('所有灯关闭'))
+})
+
+test('门锁和开门指令标记为二次确认，未授权的能力不可下发', () => {
+  const level = floor()
+  level.doorways.push({ id: 'door', roomIds: ['甲', '乙'] })
+  const door = { typeId: 'builtin.smart-door', floorId: 'f', name: '智能门', itemId: 'door' }
+  const caps = [{ key: 'locked', valueType: 'boolean', writable: true }, { key: 'open', valueType: 'boolean', writable: true }]
+  const parse = text => parseCommand(text, [door], [level], new Map([[door.typeId, { capabilities: caps }]]))[0]
+  assert.equal(parse('甲的智能门解锁').sensitive, true)
+  assert.equal(parse('打开乙的门').sensitive, true)
+  assert.equal(parse('上锁智能门').sensitive, false)
+  caps[0].writable = false
+  assert.throws(() => parse('解锁智能门'))
 })

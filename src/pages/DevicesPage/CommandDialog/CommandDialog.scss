@@ -1,0 +1,17 @@
+.command {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  &__option {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px;
+    background: var(--surface);
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    &:has(:checked) { border-color: var(--accent); }
+    input { accent-color: var(--accent); }
+    small { display: block; color: var(--muted); margin-top: 4px; }
+  }
+}

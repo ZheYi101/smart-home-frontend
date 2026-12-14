@@ -3,6 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import AppButton from '@/components/ui/AppButton/AppButton.vue'
 import DeviceControlPanel from '@/components/devices/DeviceControlPanel/DeviceControlPanel.vue'
+import CommandDialog from './CommandDialog/CommandDialog.vue'
 import { setDeviceFault } from '@/services/devices'
 import { useCatalogStore } from '@/stores/catalog'
 import { useDeviceStore } from '@/stores/devices'
@@ -17,6 +18,14 @@ const layoutStore = useLayoutStore()
 const { deviceList, devices, connection, loaded, error } = storeToRefs(deviceStore)
 const rooms = computed(() => layoutStore.floors.flatMap(floor =>
   floor.rooms.map(room => ({ id: room.id, name: layoutStore.floors.length > 1 ? floor.name + ' · ' + room.name : room.name }))))
+
+const commandOpen = ref(false)
+function focusDevice(id: string) {
+  roomFilter.value = ''
+  typeFilter.value = ''
+  keyword.value = ''
+  selectedId.value = id
+}
 
 const keyword = ref('')
 const roomFilter = ref('')
@@ -125,8 +134,10 @@ onMounted(() => {
         {{ connection === 'open' ? '实时已连接' : '实时未连接' }}
       </span>
       <AppButton size="sm" variant="secondary" @click="deviceStore.load()">刷新</AppButton>
+      <AppButton size="sm" variant="primary" @click="commandOpen = true">中文指令</AppButton>
     </header>
 
+    <CommandDialog v-if="commandOpen" @select="focusDevice" @close="commandOpen = false" />
     <p v-if="error" class="notice notice--error" role="alert">{{ error }}</p>
 
     <div class="devices__body">
