@@ -64,7 +64,12 @@
     }
   }
 
+  // 落笔、保存或撤销后文字会变长。给文字和等待图标留出位置，避免换行挪动画布。
+  &__house { display: contents; }
+  &__save { flex: 0 0 68px; }
   &__save-state {
+    flex: 0 0 6em;
+    text-align: right;
     color: var(--muted);
     font-size: 12px;
     white-space: nowrap;
@@ -173,4 +178,14 @@
     border: 0;
     border-top: 1px solid var(--line);
   }
+}
+
+@media (max-width: 520px) {
+  .plan__house { display: flex; align-items: center; order: -1; gap: 4px; }
+  .plan__floor select { max-width: min(25vw, 100px); }
+  .plan__save-state { order: -1; margin-left: auto; }
+}
+
+@media (max-width: 355px) {
+  .plan__toolbar :deep(.app-button) { padding-inline: 4px; }
 }

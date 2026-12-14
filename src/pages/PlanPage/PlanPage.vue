@@ -76,7 +76,6 @@ const pendingFloor = ref<string | null>(null)
 let noticeTimer: number | undefined
 
 const toolHint = computed(() => tools.find(choice => choice.value === tool.value)?.hint ?? '')
-const saveLabel = computed(() => (saving.value ? '保存中…' : '保存'))
 const canSave = computed(() => session.admin && dirty.value && !saving.value && !store.loading && !unfinished.value)
 const saveState = computed(() => {
   if (unfinished.value) return '轮廓待闭合'
@@ -300,16 +299,18 @@ onUnmounted(() => {
 <template>
   <section class="plan">
     <header class="plan__toolbar">
-      <label class="plan__floor">
-        <span class="visually-hidden">编辑楼层</span>
-        <select aria-label="编辑楼层" :disabled="saving || store.loading || !floor" :value="floor?.id" @change="changeFloor">
-          <option v-for="entry in floors" :key="entry.id" :value="entry.id">{{ entry.name }}</option>
-        </select>
-      </label>
-      <AppButton v-if="session.admin" size="sm" :disabled="!store.home || saving || store.loading || floors.length >= 100"
-        @click="openSettings(true)">＋ 新增楼层</AppButton>
-      <AppButton v-if="session.admin" size="sm" variant="ghost" :disabled="!store.home || saving || store.loading"
-        @click="openSettings(false)">房屋设置</AppButton>
+      <div class="plan__house">
+        <label class="plan__floor">
+          <span class="visually-hidden">编辑楼层</span>
+          <select aria-label="编辑楼层" :disabled="saving || store.loading || !floor" :value="floor?.id" @change="changeFloor">
+            <option v-for="entry in floors" :key="entry.id" :value="entry.id">{{ entry.name }}</option>
+          </select>
+        </label>
+        <AppButton v-if="session.admin" size="sm" :disabled="!store.home || saving || store.loading || floors.length >= 100"
+          @click="openSettings(true)">＋ 新增楼层</AppButton>
+        <AppButton v-if="session.admin" size="sm" variant="ghost" :disabled="!store.home || saving || store.loading"
+          @click="openSettings(false)">房屋设置</AppButton>
+      </div>
       <div v-if="session.admin" class="plan__group" role="group" aria-label="编辑工具">
         <AppButton
           v-for="choice in tools"
@@ -353,8 +354,8 @@ onUnmounted(() => {
       <span v-if="session.admin" :class="['plan__save-state', { 'plan__save-state--dirty': dirty || unfinished }]" role="status">
         {{ saveState }}
       </span>
-      <AppButton v-if="session.admin" size="sm" variant="primary" :disabled="!canSave" :loading="saving" @click="save">
-        {{ saveLabel }}
+      <AppButton v-if="session.admin" class="plan__save" size="sm" variant="primary" :disabled="!canSave" :loading="saving" @click="save">
+        保存
       </AppButton>
     </header>
 
