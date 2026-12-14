@@ -101,7 +101,7 @@ flowchart LR
 | 户型编辑 | `src/pages/PlanPage/` | SVG 渲染、指针坐标转换、吸附、选取。绘图组件向草稿提交编辑意图 |
 | 3D 预览 | `src/pages/PlanPage/Plan3D/` | 动态加载 Babylon.js，集中维护相机、图元映射、状态表现、尺寸变化及资源清理 |
 | 属性、目录、设备与场景 | `src/pages/`、`src/components/<领域>/` | 根据模板元数据组装控件，设备控制面板在平面图、3D 和设备页复用 |
-| 数据状态 | `src/stores/` | `auth` 管会话和角色，`layout` 管保存版本和草稿，`catalog` 管类型，`devices` 管确认状态和待返回命令，`scenes` 管运行与环境摘要 |
+| 数据状态 | `src/stores/` | `session` 管会话和角色，`layout` 管保存版本和草稿，`catalog` 管类型，`devices` 管确认状态和待返回命令，`scenes` 管运行与环境摘要 |
 | 通信与类型 | `src/services/`、`src/types/` | 统一请求、事件解析和错误归一。协议字段和枚举与后端设计同源 |
 
 页面根据 URL 和草稿标记决定如何恢复显示。视图类型、当前选择、相机角度、SVG 缩放与面板开合是界面状态。Pinia 只保存可序列化的业务数据和必要的界面状态，Babylon.js 的场景和网格由三维组件持有。
@@ -121,9 +121,10 @@ flowchart LR
 ## 3 二维和三维的一致性
 
 - 地面坐标以厘米记录，原点在左上，X 向右、Y 向下。物品位置取边界框中心，旋转角度为绕中心的顺时针度数。墙保存两个端点以及厚度。
-- SVG 将尺寸和指针事件转换到世界坐标后再吸附。缩放和平移只改变视口。网格间距默认 10 cm，可切换吸附开关。端点捕捉范围按屏幕像素计算。
+- SVG 将尺寸和指针事件转换到世界坐标后再吸附。缩放和平移只改变视口。网格间距默认 20 cm，可切换吸附开关。端点捕捉范围按屏幕像素计算。
 - Babylon.js 将平面点 `(x,y)` 转成地面点 `(x/100,0,y/100)`，高度沿三维 Y 轴。用中心和同一物品的正方向点求 mesh 朝向。3D 资源局部坐标、尺寸和模型朝向由投影模块统一归一化。
-- 三维图元用物品 ID 关联 2D 选择。渲染时按坐标变化更新位置和旋转。灯亮度、窗帘开合、空调目标温度和运行状态根据确认值更新。无 WebGL 或模型加载失败时保留二维入口。
+- 墙挂物品沿墙偏移后向所属房间平移半墙厚加半物深。地面与墙挂物品的 `zCm` 相对房间地面。吊顶偏移相对天花板向下。拖动墙段时共线顶点联动，门窗与挂件沿用墙段编号和局部坐标。
+- 三维墙按门窗宽度切分，保留开口上、下的实体。物品与门窗按元素 ID 选择，设备材质按 `deviceId` 分配，互不覆盖。无 WebGL 时保留二维入口。
 - 仅在进入三维预览时加载引擎和模型。离开页面时释放场景、渲染循环和事件监听。首屏从二维加载。正式演示所用图标、示意图和模型随部署提供。
 
 固定一个位于 `(300,160)` cm、朝右的非对称图元。2D 中顺时针旋转 90° 后应朝屏幕下方，3D 中方向应从 +X 转向 +Z。加载同一个对象时以这个案例检查轴、角度、前向和比例。确认项目数据经过接口保存后，刷新并重开 2D、3D 验证位置与朝向。
@@ -134,25 +135,27 @@ flowchart LR
 
 | 接口 | 对应页面与动作 |
 | --- | --- |
+| `POST /api/auth/setup`、`POST /api/auth/members` | 本机创建首位管理员，管理员新增成员。未登录时不挂载工作区 |
 | `POST /api/auth/login`、`GET /api/auth/me`、`POST /api/auth/logout` | 登录、刷新或直达受保护路由时校验身份、退出会话 |
-| `GET /api/floors` | 获取首版唯一楼层的 ID，供户型和设备页加载 |
-| `GET/PUT /api/floors/{floorId}/layout` | 读取户型或提交带基准 `revision` 的整层草稿 |
-| `PATCH /api/floors/{floorId}/layout/items/{itemId}` | 提交三维拖动后的单个物品坐标和基准 `revision` |
+| `GET/POST/PUT /api/home` | 读取完整房屋，首次创建，按房屋及各楼层版本提交整屋设置。既有楼层顺序不变，新楼层追加在末尾 |
+| `PUT /api/floors/{floorId}/layout` | 提交整层草稿，携带楼层 `revision` 与房屋 `homeRevision` |
 | `GET /api/floors/{floorId}/items/export`、`POST /api/floors/{floorId}/items/import` | 导出已保存物品，按版本和当前修订号批量导入 |
-| `GET/POST /api/furniture-types`、`PUT /api/furniture-types/{typeId}` | 查询与管理模板，按模板配置生成家具库、属性和设备能力控件 |
+| `GET/POST /api/item-types`、`PUT /api/item-types/{typeId}` | 查询与管理模板，按模板配置生成家具库、属性和设备能力控件 |
 | `GET/POST /api/device-types`、`PUT /api/device-types/{typeId}` | 管理员注册和维护设备能力元数据，从家具模板中关联设备类型 |
 | `GET /api/devices`、`GET /api/devices/{deviceId}/history` | 查询设备确认状态、更新时间和历史序列 |
 | `POST /api/devices/{deviceId}/commands`、`GET /api/devices/{deviceId}/commands/{requestId}` | 提交 `{requestId, capability, value}`，接受后显示等待，断线时查询命令结果 |
 | `GET /api/scenes`、`POST /api/scenes`、`PUT /api/scenes/{sceneId}`、`POST /api/scenes/{sceneId}/run` | 查询、新建、配置和执行场景。新建场景提交名称、启用状态、条件和动作。运行提交 `{requestId}` 并记录返回的 `runId`。手动确认无人时额外提交 `context.confirmedEmpty` |
 | `GET /api/scene-runs/{runId}`、`GET /api/scenes/{sceneId}/runs`、`GET /api/env/latest`、`GET /api/temperature/sessions` | 补查运行进度、最近运行、环境输入和活动温控会话；场景页据此显示步骤结果、温控依据和滞回决策 |
 | `POST /api/simulation/environment` | 管理员在场景页的演示面板录入指定房间的室内外温度、湿度和可选季节，用于验收动态温控 |
-| `/ws/state` | 接收 `device.state`、`device.command`、`scene.run`、`env.updated` 和 `temperature.session`。WebSocket 不通时用 REST 补查 |
+| `/ws/state` | 接收 `device.state`、`device.command`、`scene.run`、`env.updated`、`temperature.session` 和 `workspace.changed`。WebSocket 不通时用 REST 补查 |
 
 ### 保存及批量操作
 
-用户点保存后发送 `{revision, rooms, walls, items}`。成功时使用服务端回包替换基准快照并更新版本。字段错误显示到相应表单。收到 409 `REVISION_CONFLICT` 时保留本地草稿，按回包中的 `details.currentRevision` 提示用户重新读取服务器版本或下载草稿备份。保存期间暂锁编辑入口，成功或失败后解锁。离开带未保存修改的路由前显示保存提示。
+整层提交包含 `rooms`、`walls`、`items`、`doorways`、`windows` 和双版本。保存期间有新编辑时，回包仅更新基准和已分配的设备编号，界面仍提示待保存。切换楼层前检查草稿，未保存时关闭页面有浏览器提示。
 
-物品导入采用版本化 JSON。开始前处理未保存的布局变更。校验预览展示将新增的物品及可发现的房间、类别或设备引用错误。确认时提交 `{revision, formatVersion, items}`。服务端以事务处理新增批次，ID 冲突或引用无效时整批拒绝。成功后重读楼层快照更新修订号。服务端导出包含已保存物品和类型引用，便于重新导入。账户、会话及运行历史不进入导出文件。
+遇到 409 时按元素编号比对基准、本地、服务器，保留互不冲突的增加、修改和删除。同一对象的冲突必须显式选择，不能沿用已归档编号。合并后回到草稿待检查，用户再保存。重连或收到布局更新时，干净的草稿自动重读，已有改动继续保留。
+
+版本 2 物品交换不含门窗和设备运行状态。原编号导入禁止重复。复制时重建物品 ID 并清空设备绑定，按目标位置计算房间，墙挂物品可映射墙段和相邻房间。失败按错误详情定位行，成功显示本批新增数并刷新设备。
 
 ### 命令反馈与重连
 
@@ -161,6 +164,12 @@ flowchart LR
 设备事件按 ID 与 `version` 合并，去掉重复或旧版本事件。断线时保留已确认值并标注更新时间，按需查询等待中的命令。重连先订阅并暂存新事件，同时拉取设备及进行中场景快照，再以版本和运行进度顺序合并。应用外壳复用一条 WS 连接。场景页面按步骤区分等待、执行、成功、跳过和失败，动态温控展示后端返回的取值与理由。
 
 管理员可在场景对话框维护名称、条件和动作。动作列表支持增删和调整顺序。每步选择设备、操作、动作值和延时。温控参数随对应动作显示。保存后下一次运行使用新配置，正在执行的实例继续展示启动时的步骤。
+
+### 可选联动与中文指令
+
+环境面板以 `illuminanceLux`、`occupied` 和 `adaptive` 提交单次模拟采样。界面显示最近读数和 `decisions` 中的冲突、跳过或执行原因。默认关闭联动，手动操作后 10 分钟内优先保护。
+
+中文指令支持识别楼层、房间、设备、开关、亮度、开合、模式与温度。浏览器本地规则只生成预览。控制前按可写能力、数值范围和选项检查，重名必选，敏感操作二次确认，发送前重查设备。最终由同一设备命令接口鉴权与确认。
 
 ## 5 联调与验收顺序
 
