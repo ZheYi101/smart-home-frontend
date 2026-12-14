@@ -10,6 +10,19 @@
     background: var(--paper);
   }
 
+  &__mapping {
+    margin: 12px 0;
+    padding: 0;
+    list-style: none;
+    li {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+      gap: 8px;
+      padding: 10px 0;
+      border-top: 1px solid var(--line);
+    }
+  }
+
   &__search { width: 240px; }
   &__toolbar .select { width: auto; min-width: 120px; }
 

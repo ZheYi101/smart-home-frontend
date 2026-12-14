@@ -1,11 +1,14 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import AppButton from '@/components/ui/AppButton/AppButton.vue'
 import AppDialog from '@/components/ui/AppDialog/AppDialog.vue'
+import { formError } from '@/services/http/client'
+import { useSessionStore } from '@/stores/session'
 import { useCatalogStore } from '@/stores/catalog'
 import type { AnchorType, DeviceCapability, DeviceType, ElementKind, ItemType } from '@/types/layout'
 
+const session = useSessionStore()
 const catalogStore = useCatalogStore()
 const { itemTypes, deviceTypes, loading, error } = storeToRefs(catalogStore)
 const tab = ref<'items' | 'devices'>('items')
@@ -44,8 +47,8 @@ const itemForm = reactive<ItemForm>({
   depthCm: '60',
   heightCm: '80',
   defaultAnchorType: 'floor',
-  iconRef: '',
-  imageRef: '',
+  iconRef: '/template.svg',
+  imageRef: '/template.svg',
   renderKey: 'box',
   deviceTypeId: '',
   configSchemaText: '{"properties": []}',
@@ -76,6 +79,10 @@ function categoryLabel(category: string): string {
 const visibleItemTypes = computed(() =>
   itemTypes.value.filter(type => kindFilter.value === 'all' || type.elementKind === kindFilter.value))
 
+watch(() => itemForm.elementKind, kind => {
+  if (kind !== 'item') itemForm.defaultAnchorType = 'wall'
+})
+
 function resetItemForm(): void {
   Object.assign(itemForm, {
     id: '',
@@ -86,8 +93,8 @@ function resetItemForm(): void {
     depthCm: '60',
     heightCm: '80',
     defaultAnchorType: 'floor',
-    iconRef: '',
-    imageRef: '',
+    iconRef: '/template.svg',
+    imageRef: '/template.svg',
     renderKey: 'box',
     deviceTypeId: '',
     configSchemaText: '{"properties": []}',
@@ -133,9 +140,17 @@ async function submitItem(): Promise<void> {
     dialogError.value = '尺寸需要是正数。'
     return
   }
+  if (!itemForm.iconRef.trim() || !itemForm.imageRef.trim()) {
+    dialogError.value = '图标和图片均为必填项，可使用内置的 /template.svg。'
+    return
+  }
   let configSchema: ItemType['configSchema']
   try {
     configSchema = JSON.parse(itemForm.configSchemaText || '{"properties": []}')
+    if (!Array.isArray(configSchema?.properties)) {
+      dialogError.value = '属性定义需要包含 properties 数组。'
+      return
+    }
   } catch {
     dialogError.value = '属性 schema 不是合法 JSON。'
     return
@@ -163,7 +178,7 @@ async function submitItem(): Promise<void> {
     }
     itemDialog.value = null
   } catch (cause) {
-    dialogError.value = cause instanceof Error ? cause.message : '保存模板失败'
+    dialogError.value = formError(cause, '保存模板失败')
   } finally {
     busy.value = false
   }
@@ -222,7 +237,7 @@ async function submitDevice(): Promise<void> {
     }
     deviceDialog.value = null
   } catch (cause) {
-    dialogError.value = cause instanceof Error ? cause.message : '保存设备类型失败'
+    dialogError.value = formError(cause, '保存设备类型失败')
   } finally {
     busy.value = false
   }
@@ -265,9 +280,9 @@ function deviceTypeName(deviceTypeId?: string | null): string {
           <option value="doorway">门洞</option>
           <option value="window">窗户</option>
         </select>
-        <AppButton size="sm" variant="primary" @click="openCreateItem">新增物品模板</AppButton>
+        <AppButton v-if="session.admin" size="sm" variant="primary" @click="openCreateItem">新增物品模板</AppButton>
       </template>
-      <AppButton v-else size="sm" variant="primary" @click="openCreateDevice">新增设备类型</AppButton>
+      <AppButton v-else-if="session.admin" size="sm" variant="primary" @click="openCreateDevice">新增设备类型</AppButton>
     </header>
 
     <p v-if="loading" class="notice">正在加载模板…</p>
@@ -290,7 +305,7 @@ function deviceTypeName(deviceTypeId?: string | null): string {
           <p class="catalog__size">{{ type.widthCm }} × {{ type.depthCm }} × {{ type.heightCm }} cm</p>
           <p class="hint">设备：{{ deviceTypeName(type.deviceTypeId) }} · 渲染：{{ type.renderKey }}</p>
           <p class="hint">属性：{{ type.configSchema.properties.length }} 项</p>
-          <AppButton size="sm" variant="secondary" @click="openEditItem(type)">编辑</AppButton>
+          <AppButton v-if="session.admin" size="sm" variant="secondary" @click="openEditItem(type)">编辑</AppButton>
         </article>
       </div>
     </template>
@@ -312,7 +327,7 @@ function deviceTypeName(deviceTypeId?: string | null): string {
               <span v-if="!capability.writable" class="hint">只读</span>
             </li>
           </ul>
-          <AppButton size="sm" variant="secondary" @click="openEditDevice(type)">编辑</AppButton>
+          <AppButton v-if="session.admin" size="sm" variant="secondary" @click="openEditDevice(type)">编辑</AppButton>
         </article>
       </div>
     </template>
@@ -350,7 +365,7 @@ function deviceTypeName(deviceTypeId?: string | null): string {
           </label>
           <label class="field">
             默认安装方式
-            <select v-model="itemForm.defaultAnchorType" class="select">
+            <select v-model="itemForm.defaultAnchorType" class="select" :disabled="itemForm.elementKind !== 'item'">
               <option value="floor">落地</option>
               <option value="wall">墙挂</option>
               <option value="ceiling">吊顶</option>
@@ -379,12 +394,14 @@ function deviceTypeName(deviceTypeId?: string | null): string {
         </div>
         <div class="field-row">
           <label class="field">
-            图标地址
-            <input v-model="itemForm.iconRef" class="input" placeholder="可选" />
+            图标地址（必填）
+            <input v-model="itemForm.iconRef" class="input" placeholder="/template.svg" required />
+            <small v-if="!itemForm.iconRef.trim()" role="alert">请填写地址</small>
           </label>
           <label class="field">
-            图片地址
-            <input v-model="itemForm.imageRef" class="input" placeholder="可选" />
+            图片地址（必填）
+            <input v-model="itemForm.imageRef" class="input" placeholder="/template.svg" required />
+            <small v-if="!itemForm.imageRef.trim()" role="alert">请填写地址</small>
           </label>
         </div>
         <label class="field">

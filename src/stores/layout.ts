@@ -7,6 +7,7 @@ import { HttpError } from '@/services/http/client'
 import {
   createHome,
   fetchHome,
+  importFloorItems,
   saveFloorLayout,
 } from '@/services/layout'
 import type {
@@ -366,6 +367,23 @@ export const useLayoutStore = defineStore('layout', () => {
     } finally {
       status.value = 'ready'
       saving.value = false
+    }
+  }
+
+  async function appendItems(batch: Item[]) {
+    if (!floor.value || dirty.value || loading.value || saving.value) throw new Error('请先完成当前布局保存。')
+    const base = floor.value
+    ++readSequence
+    status.value = 'loading'
+    try {
+      const saved = await importFloorItems(base.id, {
+        formatVersion: 2, revision: base.revision, homeRevision: base.homeRevision, items: batch,
+      })
+      rememberFloor(saved)
+      activate(home.value!, saved)
+      await useDeviceStore().load()
+    } finally {
+      status.value = 'ready'
     }
   }
 
@@ -758,6 +776,7 @@ export const useLayoutStore = defineStore('layout', () => {
     setFloor,
     save,
     acceptServerVersion,
+    appendItems,
     combineChanges,
     syncHome,
     beginGesture,

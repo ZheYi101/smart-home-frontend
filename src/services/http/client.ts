@@ -16,6 +16,17 @@ export class HttpError extends Error {
   }
 }
 
+export function formError(error: unknown, fallback: string): string {
+  if (!(error instanceof HttpError)) return error instanceof Error ? error.message : fallback
+  if (!Array.isArray(error.details)) return error.message
+  const issues = error.details.flatMap(issue => {
+    if (!Array.isArray(issue?.location)) return []
+    const path = issue.location.filter((part: unknown) => part !== 'body').join('.')
+    return [path + ' · ' + issue.message]
+  })
+  return issues.length ? issues.join('，') : error.message
+}
+
 async function errorFrom(response: Response): Promise<HttpError> {
   let payload: ApiErrorPayload = {}
   try {
