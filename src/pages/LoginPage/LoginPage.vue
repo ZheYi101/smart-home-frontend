@@ -103,7 +103,7 @@ async function exit() {
           <AppButton :variant="creating ? 'ghost' : 'secondary'" :aria-pressed="!creating" :disabled="working" @click="switchMode(false)">登录</AppButton>
           <AppButton :variant="creating ? 'secondary' : 'ghost'" :aria-pressed="creating" :disabled="working" @click="switchMode(true)">注册新账号</AppButton>
         </div>
-        <p class="hint">{{ session.setup ? '首次使用，请在本机创建第一个账号。' : creating ? '新账号有独立的住宅，从一张空白图开始。' : '登录后查看全景、设计户型和控制设备。' }}</p>
+        <p class="hint">{{ session.setup ? '请在本机创建首个账号。如有旧版户型，将保留在此账号下。' : creating ? '新账号有独立的住宅，从一张空白图开始。' : '登录后查看全景、设计户型和控制设备。' }}</p>
         <form class="account__fields" @submit.prevent="submit">
           <label class="field">用户名
             <input v-model.trim="username" class="input" name="username" autocomplete="username" required minlength="2" maxlength="40" placeholder="2 至 40 个字符" />
