@@ -9,6 +9,7 @@ import { useDeviceStore } from '@/stores/devices'
 import { ROOM_TYPES, useLayoutStore } from '@/stores/layout'
 import type {
   CeilingPosition,
+  DoorSwing,
   Doorway,
   FloorPosition,
   Item,
@@ -233,6 +234,22 @@ function rotateItem(degrees: number) {
   updateItem({ rotationDeg: ((item.rotationDeg + degrees) % 360 + 360) % 360 })
 }
 
+const facings = [
+  { label: '朝上', value: 0 },
+  { label: '朝右', value: 90 },
+  { label: '朝下', value: 180 },
+  { label: '朝左', value: 270 },
+]
+
+const facing = computed(() => {
+  const rotation = selectedItem.value?.rotationDeg ?? 0
+  return ((rotation % 360) + 360) % 360
+})
+
+function setFacing(degrees: number) {
+  updateItem({ rotationDeg: degrees })
+}
+
 const placementWarning = computed(() => {
   const item = selectedItem.value
   if (!item) return ''
@@ -304,6 +321,26 @@ function setOpeningRoom(slot: 'single' | 0 | 1, event: Event) {
   if (selectedWindow.value) {
     store.updateWindow(selectedWindow.value.id, { roomId: roomId || null })
   }
+}
+
+const doorwaySwing = computed<DoorSwing | null>(() => {
+  const doorway = selectedDoorway.value
+  if (!doorway) return null
+  return {
+    roomId: doorway.swing?.roomId ?? doorway.roomIds[1] ?? null,
+    hinge: doorway.swing?.hinge ?? 'start',
+  }
+})
+
+function doorwayRoomName(id?: string | null): string {
+  return rooms.value.find(room => room.id === id)?.name ?? '未指定房间'
+}
+
+function setDoorwaySwing(changes: Partial<DoorSwing>) {
+  const doorway = selectedDoorway.value
+  const swing = doorwaySwing.value
+  if (!doorway || !swing) return
+  store.updateDoorway(doorway.id, { swing: { ...swing, ...changes } })
 }
 
 function renameOpening(event: Event) {
@@ -427,7 +464,10 @@ const openingWarning = computed(() => {
       <!-- 墙体 -->
       <template v-else-if="selectedWall">
         <p class="inspector__eyebrow">墙体</p>
-        <p class="inspector__meta">长度 {{ Math.round(wallLengthCm) }} cm · 拖动墙段可联动相邻房间与挂件</p>
+        <p class="inspector__meta">
+          长度 {{ Math.round(wallLengthCm) }} cm · 高度 {{ selectedWall.heightCm }} cm
+          <template v-if="selectedWall.heightCm < (floor?.heightCm ?? 0)">· 矮墙</template>
+        </p>
         <div class="field-row">
           <label class="field">
             厚度 (cm)
@@ -549,6 +589,15 @@ const openingWarning = computed(() => {
           </div>
         </template>
 
+        <div v-if="selectedItem.anchorType !== 'wall'" class="field">
+          朝向
+          <div class="inspector__chips" role="group" aria-label="物品朝向">
+            <AppButton v-for="option in facings" :key="option.value" size="sm"
+              :variant="facing === option.value ? 'soft' : 'secondary'"
+              @click="setFacing(option.value)">{{ option.label }}</AppButton>
+          </div>
+        </div>
+
         <details class="inspector__group">
           <summary>尺寸</summary>
           <div class="field-row">
@@ -628,7 +677,23 @@ const openingWarning = computed(() => {
               </select>
             </label>
           </div>
-          <p class="hint">门洞全宽需要同时贴近两侧不同的房间。</p>
+          <label class="field">
+            开向房间
+            <select class="select" :value="doorwaySwing?.roomId ?? ''"
+              @change="setDoorwaySwing({ roomId: textValue($event) })">
+              <option v-for="id in selectedDoorway.roomIds" :key="id" :value="id">{{ doorwayRoomName(id) }}</option>
+            </select>
+          </label>
+          <div class="field">
+            铰链端
+            <div class="inspector__chips">
+              <AppButton size="sm" variant="secondary"
+                @click="setDoorwaySwing({ hinge: doorwaySwing?.hinge === 'start' ? 'end' : 'start' })">
+                换铰链边
+              </AppButton>
+            </div>
+          </div>
+          <p class="hint">门洞全宽需要同时贴近两侧不同的房间。二维图会把门扇和开启弧线画在开向的房间一侧，换铰链边可改变转轴位置。</p>
         </template>
         <label v-else class="field">
           所属房间
@@ -664,7 +729,7 @@ const openingWarning = computed(() => {
             </button>
           </li>
         </ul>
-        <p v-else class="hint">还没有房间。用“画墙”围合后点“识别房间”，用“画房间”勾勒轮廓，也可以点“拍照画房”导入图纸或照片。</p>
+        <p v-else class="hint">还没有房间。用“画墙”把墙连成闭合区域会自动生成房间，用“画房间”勾勒轮廓，也可以点“拍照画房”导入图纸或照片。</p>
         <p class="hint">在画布中点选房间、墙体、门窗或物品，可在此检查并修改属性。</p>
       </template>
       <template v-if="controlled">

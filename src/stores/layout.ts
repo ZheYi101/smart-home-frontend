@@ -805,6 +805,8 @@ export const useLayoutStore = defineStore('layout', () => {
       widthCm,
       bottomCm: 0,
       heightCm,
+      // 默认开向门洞另一侧的房间，铰链靠起点端；可在检查器里换开向和铰链端。
+      swing: { roomId: pair[1], hinge: 'start' },
       deviceId: null,
     }
     apply(contents => { contents.doorways.push(doorway) })
@@ -844,8 +846,15 @@ export const useLayoutStore = defineStore('layout', () => {
 
   function updateDoorway(doorwayId: string, changes: Partial<Doorway>, history = true): void {
     apply(contents => {
-      contents.doorways = contents.doorways.map(doorway =>
-        doorway.id === doorwayId ? { ...doorway, ...changes } : doorway)
+      contents.doorways = contents.doorways.map(doorway => {
+        if (doorway.id !== doorwayId) return doorway
+        const next = { ...doorway, ...changes }
+        // 换房间后旧的开向可能不再属于门洞两侧，退回默认的另一侧。
+        if (next.swing?.roomId && !next.roomIds.includes(next.swing.roomId)) {
+          next.swing = { ...next.swing, roomId: next.roomIds[1] ?? null }
+        }
+        return next
+      })
     }, history)
   }
 
@@ -875,8 +884,13 @@ export const useLayoutStore = defineStore('layout', () => {
       const pair = doorwayRoomPair(rooms.value, wall, offsetCm, opening.widthCm)
       if (!pair) return false
       apply(contents => {
-        contents.doorways = contents.doorways.map(item =>
-          item.id === openingId ? { ...item, wallId: wall.id, offsetCm, roomIds: pair } : item)
+        contents.doorways = contents.doorways.map(item => {
+          if (item.id !== openingId) return item
+          const swing = item.swing?.roomId && !pair.includes(item.swing.roomId)
+            ? { ...item.swing, roomId: pair[1] }
+            : item.swing
+          return { ...item, wallId: wall.id, offsetCm, roomIds: pair, swing }
+        })
       }, history)
       return true
     }

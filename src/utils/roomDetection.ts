@@ -280,7 +280,13 @@ export function recognizeRooms(
     }
     next.rooms = all
     moves.forEach(({ item, to }) => { item.roomId = to!.id })
-    doors.forEach(({ door, pair }) => { door.roomIds = pair! })
+    doors.forEach(({ door, pair }) => {
+      door.roomIds = pair!
+      // 隔墙分割房间后，原来的开向房间可能已不存在，退回另一侧。
+      if (door.swing?.roomId && !pair!.includes(door.swing.roomId)) {
+        door.swing = { ...door.swing, roomId: pair![1] }
+      }
+    })
     windows.forEach(({ win, id }) => { win.roomId = id! })
     divided.push(room.name)
   }

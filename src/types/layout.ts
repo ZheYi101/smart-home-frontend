@@ -59,6 +59,12 @@ export interface Item {
   deviceId?: string | null
 }
 
+/** 门扇开启方向：开向哪个房间，铰链在门洞的哪一端。 */
+export interface DoorSwing {
+  roomId?: string | null
+  hinge: 'start' | 'end'
+}
+
 export interface Doorway {
   id: string
   elementKind: 'doorway'
@@ -71,6 +77,7 @@ export interface Doorway {
   widthCm: number
   bottomCm: number
   heightCm: number
+  swing?: DoorSwing | null
   deviceId?: string | null
 }
 
