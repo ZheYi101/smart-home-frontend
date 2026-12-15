@@ -16,7 +16,7 @@ const provider = computed(() => options.value.find(p => p.baseUrl === pref.baseU
 const needsWorkspace = computed(() => pref.baseUrl.includes('{workspace}'))
 const remembered = computed(() => !cleared.value && hasKey(pref))
 const address = computed(() => serviceAddress(pref))
-const canSave = computed(() => provider.value && (!needsWorkspace.value || /^[\w-]+$/.test(pref.workspace)) &&
+const canSave = computed(() => provider.value && (!needsWorkspace.value || /^[a-zA-Z0-9][a-zA-Z0-9-]{0,62}$/.test(pref.workspace)) &&
   pref.model.trim() && (!provider.value.requiresKey || remembered.value || key.value.trim()))
 
 function changeProvider() {

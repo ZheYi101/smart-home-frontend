@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import AppButton from '@/components/ui/AppButton/AppButton.vue'
 import AppDialog from '@/components/ui/AppDialog/AppDialog.vue'
 import AppIcon from '@/components/ui/AppIcon/AppIcon.vue'
@@ -70,6 +70,9 @@ function moveRoom() {
   if (nextFrame.value) frame.value = { ...nextFrame.value }
 }
 const isReview = computed(() => review.value.length > 0)
+const content = ref<HTMLElement>()
+// 窄屏下识别按钮在原图下方，进入核对页时先完整展示预览。
+watch(isReview, () => content.value?.scrollIntoView({ block: 'start' }), { flush: 'post' })
 const showFrame = computed(() => isReview.value ? review.value.some(r => r.enabled && !r.targetId) : !!image.value && !photo.value)
 const proposal = computed(() => buildProposal(source, floor.boundary, floor.heightCm, review.value,
   frame.value, types.value, snap.value))
@@ -230,7 +233,7 @@ onBeforeUnmount(() => {
 <template>
   <AppDialog class="photo-assist" :title="isReview ? '核对识别结果' : '拍照画房'" size="wide"
     :busy="!!busy" @close="emit('close')">
-    <div class="assist">
+    <div ref="content" class="assist">
       <div class="assist__left">
         <div v-if="isReview" class="assist__preview">
           <RecognitionPreview :plan="proposal" :source="source" :boundary="floor.boundary" />

@@ -1,6 +1,7 @@
 .photo-assist.app-dialog { --dialog-width: 910px; }
 .assist {
   display: grid;
+  scroll-margin-top: 20px;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   align-items: start;
   gap: clamp(18px, 2vw, 28px);

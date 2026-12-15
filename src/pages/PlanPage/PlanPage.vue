@@ -42,6 +42,7 @@ const store = useLayoutStore()
 const { floor, floors, status, error, dirty, canUndo, canRedo, selection, saving } = storeToRefs(store)
 const previewFloors = computed(() => floor.value && store.draft ? [{ ...floor.value, ...store.draft }] : [])
 const mode = ref<ViewMode>('2d')
+const compactMode = computed({ get: () => mode.value, set: setMode })
 const tool = ref<EditorTool>('select')
 const canvas = ref<InstanceType<typeof Plan2D> | null>(null)
 const withWalls = ref(true)
@@ -370,6 +371,10 @@ onUnmounted(() => {
             :variant="mode === choice.value ? 'soft' : 'ghost'" :aria-pressed="mode === choice.value"
             @click="setMode(choice.value)">{{ choice.label }}</AppButton>
         </div>
+        <select v-model="compactMode" class="plan__compact-mode" aria-label="视图模式">
+          <option v-for="choice in modes" :key="choice.value" :value="choice.value"
+            :disabled="unfinished && choice.value === '3d'">{{ choice.label }}</option>
+        </select>
       </div>
       <div class="plan__actions">
         <div class="plan__history" role="group" aria-label="历史操作">

@@ -56,6 +56,7 @@
     border: 1px solid var(--line);
     box-shadow: var(--shadow-card);
   }
+  &__compact-mode { display: none; }
   &__separator { width: 1px; height: 17px; background: var(--line); margin-inline: 2px; }
   &__floor {
     flex: 1;
@@ -241,4 +242,19 @@
   .plan__save { flex-basis: 52px; }
   .plan__controls { flex-wrap: wrap; }
   .plan__trace .hint { display: none; }
+}
+@media (max-width: 365px) {
+  .plan__modes { display: none; }
+  .plan__compact-mode {
+    display: block;
+    min-height: 37px;
+    padding: 0 6px;
+    border-radius: 11px;
+    border: 1px solid var(--line);
+    box-shadow: var(--shadow-card);
+    background: var(--paper);
+    color: var(--accent-hover);
+    font-size: 12px;
+    font-weight: 600;
+  }
 }
