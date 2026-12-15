@@ -11,6 +11,7 @@ import { hasKey, listProviders, readPreferences, recognize, serviceAddress } fro
 import { prepareImage, scanCanvas } from '@/utils/vision/image'
 import { FULL, type Crop } from '@/utils/vision/linePlan'
 import { bounds, matchRooms } from '@/utils/vision/matching'
+import { freeFrames, suggestPhotoRoom, turnFurniture } from '@/utils/vision/photoRoom'
 import { buildProposal, validFrame } from '@/utils/vision/proposal'
 import type { Provider, ReviewRoom, SourceMode, Trace, VisionResult } from '@/types/vision'
 import RecognitionPreview from './RecognitionPreview.vue'
@@ -53,9 +54,18 @@ const frame = ref(initialFrame())
 let controller: AbortController | undefined
 
 function initialFrame() {
-  const full = bounds(floor.boundary)
-  if (photo.value) return { ...full, widthCm: Math.min(400, full.widthCm), depthCm: Math.min(300, full.depthCm) }
-  return full
+  return photo.value ? suggestPhotoRoom(floor.boundary, source.rooms) : bounds(floor.boundary)
+}
+const free = computed(() => photo.value && showFrame.value
+  ? freeFrames(floor.boundary, source.rooms, frame.value.widthCm, frame.value.depthCm) : [])
+const nextFrame = computed(() => {
+  const f = frame.value
+  const i = free.value.findIndex(option => option.xCm === f.xCm && option.yCm === f.yCm)
+  if (!free.value.length || (free.value.length === 1 && i === 0)) return
+  return free.value[(i + 1) % free.value.length]
+})
+function moveRoom() {
+  if (nextFrame.value) frame.value = { ...nextFrame.value }
 }
 const isReview = computed(() => review.value.length > 0)
 const showFrame = computed(() => isReview.value ? review.value.some(r => r.enabled && !r.targetId) : !!image.value && !photo.value)
@@ -237,6 +247,12 @@ onBeforeUnmount(() => {
         <details v-else class="assist__original">
           <summary>对照原图</summary><img :src="image?.url" alt="识别原图" />
         </details>
+        <div v-if="isReview && photo" class="assist__file">
+          <AppButton v-if="nextFrame" size="sm" @click="moveRoom">换个空位</AppButton>
+          <AppButton v-if="review.some(r => r.enabled && r.furniture.length)" size="sm" @click="turnFurniture(review)">
+            <AppIcon name="reset" :size="16" />家具转向 90°
+          </AppButton>
+        </div>
         <template v-if="showFrame">
           <div class="field-row">
             <label class="field">{{ photo ? '房间宽度' : '图纸宽度' }}（cm）
@@ -309,7 +325,7 @@ onBeforeUnmount(() => {
       <div v-else class="assist__options">
         <header class="assist__summary">
           <strong>{{ floor.name }} · {{ review.length }} 个候选房间</strong>
-          <p class="hint">{{ photo ? '实景照片只提供布局参考，新房间尺寸为建议值。匹配已有房间可沿用原轮廓。' : '核对尺寸、用途和家具。勾选的内容将加入本层草稿，可一次撤销。' }}</p>
+          <p class="hint">{{ photo ? '照片提供布局参考，请核对实际尺寸。新房间会尝试避开已有房间，加入草稿后可拖动家具。' : '核对尺寸、用途和家具。勾选的内容将加入本层草稿，可一次撤销。' }}</p>
           <p v-if="skipped" class="notice notice--warn">另有 {{ skipped }} 项结果缺少有效轮廓或属性，已跳过。</p>
           <p v-if="catalog.error" class="notice notice--warn">模板暂时无法读取，稍后重试可匹配家具。</p>
           <label v-if="!photo && showFrame"><input v-model="snap" type="checkbox" />对齐相距 6 cm 内的墙角</label>

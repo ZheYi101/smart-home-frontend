@@ -3,6 +3,7 @@ import { ROOM_TYPES } from '@/stores/layout'
 import type { FloorContents, ItemType } from '@/types/layout'
 import type { ReviewRoom, ReviewItem } from '@/types/vision'
 import type { Proposal } from '@/utils/vision/proposal'
+import { retargetRoom } from '@/utils/vision/matching'
 import { polygonArea } from '@/utils/geometry'
 
 const reviews = defineModel<ReviewRoom[]>({ required: true })
@@ -12,15 +13,11 @@ function chooseType(item: ReviewItem, room: ReviewRoom, event: Event) {
   item.typeId = (event.target as HTMLSelectElement).value
   const type = props.types.find(t => t.id === item.typeId)
   const duplicate = props.source.items.some(it => it.roomId === room.targetId && it.itemTypeId === type?.id)
+  item.excluded = false
   item.enabled = !!type && !type.deviceTypeId && !duplicate
 }
 function chooseRoom(room: ReviewRoom, event: Event) {
-  room.targetId = (event.target as HTMLSelectElement).value
-  room.updateDetails = false
-  for (const item of room.furniture) {
-    const duplicate = props.source.items.some(it => it.roomId === room.targetId && it.itemTypeId === item.typeId)
-    if (duplicate || props.types.find(t => t.id === item.typeId)?.deviceTypeId) item.enabled = false
-  }
+  retargetRoom(room, (event.target as HTMLSelectElement).value, props.source, props.types)
 }
 </script>
 
@@ -55,7 +52,7 @@ function chooseRoom(room: ReviewRoom, event: Event) {
       <p v-if="plan.checks[i].error" class="room-review__error">{{ plan.checks[i].error }}</p>
       <div v-for="(item, j) in room.furniture" :key="j" class="room-review__item">
         <label>
-          <input v-model="item.enabled" type="checkbox" :aria-label="'加入' + item.name" />
+          <input v-model="item.enabled" type="checkbox" @change="item.excluded = !item.enabled" :aria-label="'加入' + item.name" />
           {{ item.name }}
         </label>
         <select :value="item.typeId" class="select" @change="chooseType(item, room, $event)" :aria-label="item.name + '模板'">

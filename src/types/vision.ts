@@ -24,6 +24,7 @@ export interface VisionResult {
 
 export interface ReviewItem extends SeenItem {
   enabled: boolean
+  excluded?: boolean
   typeId: string
 }
 

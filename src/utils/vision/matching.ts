@@ -45,6 +45,16 @@ export function matchType(item: SeenItem, types: ItemType[]) {
   return similar.length === 1 ? similar[0] : undefined
 }
 
+export function retargetRoom(room: ReviewRoom, targetId: string, draft: FloorContents, types: ItemType[]) {
+  room.targetId = targetId
+  room.updateDetails = false
+  for (const item of room.furniture) {
+    const type = types.find(t => t.id === item.typeId)
+    const duplicate = draft.items.some(i => i.roomId === targetId && i.itemTypeId === item.typeId)
+    item.enabled = !!type && !type.deviceTypeId && !item.excluded && item.confidence >= .5 && !duplicate
+  }
+}
+
 export function matchRooms(result: VisionResult, draft: FloorContents, types: ItemType[], frame: Frame,
                            mode: SourceMode, selectedId?: string): ReviewRoom[] {
   const taken = new Set<string>()
@@ -53,15 +63,14 @@ export function matchRooms(result: VisionResult, draft: FloorContents, types: It
     const matched = chosen ?? bestRoom(room, draft.rooms, frame, mode)
     const targetId = matched && !taken.has(matched.id) ? matched.id : ''
     if (targetId) taken.add(targetId)
-    return {
+    const review = {
       ...room, targetId, enabled: room.confidence >= .5, updateDetails: false,
-      furniture: room.furniture.map(item => {
-        const type = matchType(item, types)
-        const duplicate = type && draft.items.some(i => i.roomId === targetId && i.itemTypeId === type.id)
-        // 智能模板在保存后会创建设备，默认由用户逐件确认。
-        const enabled = !!type && !type.deviceTypeId && item.confidence >= .5 && !duplicate
-        return { ...item, enabled, typeId: type?.id ?? '' }
-      }),
+      furniture: room.furniture.map(item => ({
+        ...item, enabled: false, typeId: matchType(item, types)?.id ?? '',
+      })),
     }
+    // 智能模板在保存后会创建设备，换房也要重新确认。
+    retargetRoom(review, targetId, draft, types)
+    return review
   })
 }

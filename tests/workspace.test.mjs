@@ -31,7 +31,8 @@ const { polygonArea } = await moduleFor('utils/geometry')
 const { levelsOf, locationLabel, sceneFrame, insideNormal } = await moduleFor('utils/panorama')
 
 const { detectLinePlan } = await moduleFor('utils/vision/linePlan')
-const { matchRooms, matchType } = await moduleFor('utils/vision/matching')
+const { freeFrames, suggestPhotoRoom, turnFurniture } = await moduleFor('utils/vision/photoRoom')
+const { matchRooms, matchType, retargetRoom } = await moduleFor('utils/vision/matching')
 const { buildProposal } = await moduleFor('utils/vision/proposal')
 const { savePreferences, clearVisionKey, readPreferences, hasKey } = await moduleFor('services/vision/index')
 const { bindAccount } = await moduleFor('services/http/client')
@@ -776,6 +777,48 @@ test('照片按用途匹配已有房间并保留墙体、房名、原物品和�
   assert.equal(proposed.next.items[1].deviceId, null)
   const again = matchRooms({ rooms: [detectedRoom()] }, proposed.next, [couch], imageFrame, 'photo')
   assert.equal(again[0].furniture[0].enabled, false)
+})
+
+test('连续拍照避开已有房间与凹口，保留手调尺寸，没有空地时拒绝覆盖', () => {
+  const { boundary, rooms } = floor()
+  const target = suggestPhotoRoom(boundary, [rooms[0]])
+  assert.deepEqual(target, { xCm: 400, yCm: 0, widthCm: 400, depthCm: 300 })
+  const available = freeFrames(boundary, [rooms[0]], 350, 270)
+  assert.equal(available.length, 4)
+  assert.ok(available.every(f => f.xCm >= 400 && f.widthCm === 350 && f.depthCm === 270))
+  assert.deepEqual(freeFrames(boundary, rooms, 400, 300), [])
+  assert.deepEqual(freeFrames(boundary, [], '', 300), [])
+  const corner = [pt(0, 300), pt(400, 300), pt(400, 0), pt(800, 0), pt(800, 600), pt(0, 600)]
+  assert.deepEqual(suggestPhotoRoom(corner, []), target)
+  const plan = { ...floor(), rooms: [rooms[0]] }
+  const match = matchRooms({ rooms: [detectedRoom()] }, plan, [couch], target, 'photo')
+  const proposed = buildProposal(plan, boundary, 280, match, target, [couch], true)
+  assert.equal(proposed.valid, true)
+  assert.equal(proposed.newRooms, 1)
+  assert.equal(proposed.next.walls.length - plan.walls.length, 2)
+})
+
+test('识图候选能改朝向，换房恢复原先因重复而跳过的家具，保留手动取消并重新确认智能物品', () => {
+  const plan = floor()
+  plan.items.push({ roomId: '甲', itemTypeId: couch.id })
+  const seen = detectedRoom()
+  seen.furniture.push({ ...seen.furniture[0], name: '空调', kind: 'ac', center: [200, 100] })
+  const reviews = matchRooms({ rooms: [seen] }, plan, [couch, air], imageFrame, 'photo', '甲')
+  const [sofaItem, device] = reviews[0].furniture
+  assert.equal(sofaItem.enabled, false)
+  device.enabled = true
+  turnFurniture(reviews)
+  assert.equal(sofaItem.rotation, 90)
+  assert.deepEqual(device.center, [900, 200])
+  for (let i = 0; i < 3; i++) turnFurniture(reviews)
+  assert.equal(sofaItem.rotation, 0)
+  assert.deepEqual(device.center, [200, 100])
+  retargetRoom(reviews[0], '', plan, [couch, air])
+  assert.equal(sofaItem.enabled, true)
+  assert.equal(device.enabled, false)
+  sofaItem.excluded = true
+  retargetRoom(reviews[0], '乙', plan, [couch, air])
+  assert.equal(sofaItem.enabled, false)
 })
 
 test('模板尺寸、设备确认和重叠保护决定识图草稿能否应用', () => {
