@@ -102,7 +102,8 @@ function armType(type: ItemType): void {
   if (drawingHeld()) return
   selectTool('select')
   armedType.value = type
-  mode.value = '2d'
+  // 从三维点选模板时保留三维，用分屏放置，避免视图直接退回二维。
+  if (mode.value === '3d') mode.value = 'split'
   showStatus(`已选中“${type.name}”，点击画布放置，按住 Shift 连续放置。`)
 }
 
@@ -112,7 +113,7 @@ function disarm(): void {
 
 function selectTool(value: EditorTool): void {
   if (tool.value !== value && drawingHeld()) return
-  if (value !== 'select' && mode.value === '3d') mode.value = '2d'
+  if (value !== 'select' && mode.value === '3d') mode.value = 'split'
   if (value !== 'select') store.clearSelection()
   tool.value = value
   armedType.value = null
