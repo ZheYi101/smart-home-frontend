@@ -13,8 +13,12 @@ import { useLayoutStore } from '@/stores/layout'
 import type { CeilingPosition, FloorPosition, ItemType, WallPosition } from '@/types/layout'
 import HomeSettings from './HomeSettings/HomeSettings.vue'
 import Plan2D from './Plan2D/Plan2D.vue'
+import type { Trace } from '@/types/vision'
 import type { EditorTool, ViewMode } from './types'
 
+const PhotoAssist = defineAsyncComponent(() => import('./PhotoAssist/PhotoAssist.vue'))
+const assistOpen = ref(false)
+const trace = ref<Trace>()
 const Plan3D = defineAsyncComponent({
   loader: () => import('@/components/layout/Plan3D/Plan3D.vue'),
   timeout: 15000,
@@ -118,6 +122,22 @@ function setMode(value: ViewMode) {
     selectTool('select')
   }
   mode.value = value
+}
+
+function openPhoto() {
+  if (drawingHeld() || !store.draft || store.conflict) return
+  selectTool('select')
+  assistOpen.value = true
+}
+
+function applied(message: string, layer?: Trace) {
+  assistOpen.value = false
+  if (layer) {
+    trace.value = layer
+    mode.value = '2d'
+    selectTool('wall')
+  } else if (mode.value === '3d') mode.value = 'split'
+  showStatus(message)
 }
 
 function outerWalls() {
@@ -267,7 +287,12 @@ function openSettings(add: boolean) {
 }
 
 watch(() => store.floor?.id, (id, previous) => {
-  if (previous && id !== previous) { selectTool('select'); canvas.value?.resetDrawing() }
+  if (previous && id !== previous) {
+    selectTool('select')
+    canvas.value?.resetDrawing()
+    trace.value = undefined
+    assistOpen.value = false
+  }
 })
 
 watch([() => route.query.place, () => catalog.itemTypes, () => store.floor?.id], ([typeId]) => {
@@ -321,6 +346,8 @@ onUnmounted(() => {
           </AppButton>
           <span class="plan__separator"></span>
           <AppButton size="sm" variant="ghost" title="根据已闭合的墙体生成房间" :disabled="!store.walls.length" @click="detectRooms">识别房间</AppButton>
+          <AppButton size="sm" class="plan__photo" variant="ghost" :disabled="saving || store.loading || !store.draft || !!store.conflict"
+            @click="openPhoto"><AppIcon name="camera" :size="16" />拍照画房</AppButton>
         </div>
         <div class="plan__group plan__modes" role="group" aria-label="视图模式">
           <AppButton v-for="choice in modes" :key="choice.value" size="sm"
@@ -348,6 +375,11 @@ onUnmounted(() => {
       <AppButton size="sm" variant="ghost" @click="disarm">取消（Esc）</AppButton>
     </div>
 
+    <div v-if="trace && mode !== '3d'" class="plan__trace">
+      <label>底图透明度<input v-model.number="trace.opacity" type="range" min="0" max="1" step=".05" /></label>
+      <span class="hint">仅本页可见</span>
+      <AppButton size="sm" variant="ghost" @click="trace = undefined">移除底图</AppButton>
+    </div>
     <p v-if="error" class="plan__error" role="alert">{{ error }}</p>
 
     <div v-if="!floor && status !== 'error'" class="plan__loading" role="status">正在加载户型…</div>
@@ -361,6 +393,7 @@ onUnmounted(() => {
       <div :class="['plan__views', { 'plan__views--split': mode === 'split' }]">
         <Plan2D
           ref="canvas"
+          :trace="trace"
           :with-walls="withWalls"
           @finish="selectTool('select')"
           @outer-walls="outerWalls"
@@ -392,6 +425,8 @@ onUnmounted(() => {
         <AppButton variant="danger" @click="resolveLeave(true)">放弃轮廓并离开</AppButton>
       </template>
     </AppDialog>
+
+    <PhotoAssist v-if="assistOpen && floor && store.draft" @close="assistOpen = false" @applied="applied" />
 
     <HomeSettings v-if="settingsOpen && store.home" :home="store.home" :add-level="addLevel" @close="settingsOpen = false"
       @saved="settingsOpen = false; showStatus('房屋与楼层已保存。')" />

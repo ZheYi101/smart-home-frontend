@@ -30,6 +30,12 @@ const { detectClosedRooms, filterNewRooms } = await moduleFor('utils/roomDetecti
 const { polygonArea } = await moduleFor('utils/geometry')
 const { levelsOf, locationLabel, sceneFrame, insideNormal } = await moduleFor('utils/panorama')
 
+const { detectLinePlan } = await moduleFor('utils/vision/linePlan')
+const { matchRooms, matchType } = await moduleFor('utils/vision/matching')
+const { buildProposal } = await moduleFor('utils/vision/proposal')
+const { savePreferences, clearVisionKey, readPreferences, hasKey } = await moduleFor('services/vision/index')
+const { bindAccount } = await moduleFor('services/http/client')
+
 const nativeFetch = globalThis.fetch
 const previousWindow = globalThis.window
 globalThis.window = globalThis
@@ -709,4 +715,126 @@ test('外墙随视角升降，反向画墙的室内方向相同，共墙始终�
   assert.equal(insideNormal(level, right).x, -1)
   assert.equal(insideNormal(level, { ...right, start: right.end, end: right.start }).x, -1)
   assert.equal(insideNormal(level, middle), null)
+})
+
+const imageFrame = { xCm: 0, yCm: 0, widthCm: 800, depthCm: 600 }
+const emptyPlan = () => ({ walls: [], rooms: [], doorways: [], windows: [], items: [] })
+const detectedRoom = () => ({
+  name: '客厅', roomType: 'living', confidence: .9,
+  outline: [[0, 0], [1000, 0], [1000, 1000], [0, 1000]],
+  furniture: [{ name: '沙发', center: [500, 500], kind: 'sofa', rotation: 0, confidence: .9 }],
+})
+const couch = { ...type('floor', 80), id: 'builtin.sofa', widthCm: 160, depthCm: 80, name: '基础沙发' }
+const air = { ...type('wall'), id: 'builtin.air-conditioner', deviceTypeId: 'builtin.ac', name: '空调' }
+
+function scanDrawing() {
+  const data = new Uint8ClampedArray(440 * 340 * 4).fill(255)
+  const stroke = (left, top, right, bottom) => {
+    for (let y = top - 2; y <= bottom + 2; y++)
+      for (let x = left - 2; x <= right + 2; x++) data.fill(20, (y * 440 + x) * 4, (y * 440 + x) * 4 + 3)
+  }
+  for (const x of [20, 220, 420]) stroke(x, 20, x, 320)
+  for (const y of [20, 320]) stroke(20, y, 420, y)
+  stroke(220, 170, 310, 170)
+  stroke(324, 170, 420, 170)
+  return { data, width: 440, height: 340 }
+}
+
+test('从对比线图检测相邻空间、补齐小断口、去白边并共用墙线', () => {
+  const { result, crop } = detectLinePlan(scanDrawing())
+  assert.equal(result.rooms.length, 3)
+  assert.ok(Math.abs(crop.left - 20 / 440) < 1e-6)
+  const plan = emptyPlan()
+  const review = matchRooms(result, plan, [], imageFrame, 'floorplan')
+  const proposed = buildProposal(plan, rect(0, 800), 280, review, imageFrame, [], true)
+  assert.equal(proposed.valid, true)
+  assert.equal(proposed.newRooms, 3)
+  assert.deepEqual(proposed.next.rooms.map(r => Math.round(polygonArea(r.vertices))), [240000, 120000, 120000])
+  const length = proposed.next.walls.reduce((n, w) => n + Math.hypot(w.start.xCm - w.end.xCm, w.start.yCm - w.end.yCm), 0)
+  assert.equal(Math.round(length), 3800)
+  assert.deepEqual(plan, emptyPlan())
+  const blank = scanDrawing()
+  blank.data.fill(255)
+  assert.throws(() => detectLinePlan(blank), /没有找到闭合房间/)
+})
+
+test('照片按用途匹配已有房间并保留墙体、房名、原物品和设备标识', () => {
+  const plan = floor()
+  plan.rooms[0].roomType = 'living'
+  plan.items.push(lamp)
+  const review = matchRooms({ rooms: [detectedRoom()] }, plan, [couch], imageFrame, 'photo')
+  assert.equal(review[0].targetId, '甲')
+  const proposed = buildProposal(plan, plan.boundary, 280, review, imageFrame, [couch], true)
+  assert.equal(proposed.valid, true)
+  assert.equal(proposed.newRooms, 0)
+  assert.equal(proposed.newItems, 1)
+  assert.deepEqual(proposed.next.rooms, plan.rooms)
+  assert.deepEqual(proposed.next.walls, plan.walls)
+  assert.equal(proposed.next.items[0].deviceId, 'd1')
+  assert.equal(proposed.next.items[1].itemTypeId, 'builtin.sofa')
+  assert.equal(proposed.next.items[1].roomId, '甲')
+  assert.equal(proposed.next.items[1].deviceId, null)
+  const again = matchRooms({ rooms: [detectedRoom()] }, proposed.next, [couch], imageFrame, 'photo')
+  assert.equal(again[0].furniture[0].enabled, false)
+})
+
+test('模板尺寸、设备确认和重叠保护决定识图草稿能否应用', () => {
+  const candidate = detectedRoom()
+  candidate.furniture.push({ ...candidate.furniture[0] }, { name: '空调', kind: 'ac', center: [100, 0], confidence: .9, rotation: 0 })
+  const plan = emptyPlan()
+  const review = matchRooms({ rooms: [candidate] }, plan, [couch, air], imageFrame, 'floorplan')
+  const ac = review[0].furniture[2]
+  assert.equal(ac.enabled, false)
+  assert.equal(ac.typeId, air.id)
+  ac.enabled = true
+  const proposed = buildProposal(plan, rect(0, 800), 280, review, imageFrame, [couch, air], true)
+  assert.equal(proposed.newItems, 3)
+  assert.equal(proposed.valid, true)
+  assert.ok(proposed.next.items[2].wallId)
+  assert.notDeepEqual(proposed.next.items[0].position, proposed.next.items[1].position)
+  const tooSmall = buildProposal(plan, rect(0, 800), 280, review, { ...imageFrame, widthCm: 110 }, [couch, air], true)
+  assert.equal(tooSmall.valid, false)
+  assert.match(tooSmall.checks[0].items[0], /位置/)
+  const collision = buildProposal(floor(), rect(0, 800), 280, review, imageFrame, [couch, air], true)
+  assert.equal(collision.valid, false)
+  assert.match(collision.checks[0].error, /重叠/)
+  assert.equal(matchType({ name: '其他', kind: 'other' }, [air, couch]), undefined)
+})
+
+test('识图只能一次加入当前草稿，可整批撤销，之前打开的预览不能覆盖新草稿', () => {
+  useSessionStore().user = { id: 'test', role: 'admin' }
+  const old = store.draft
+  const review = matchRooms({ rooms: [detectedRoom()] }, old, [couch], imageFrame, 'photo', '乙')
+  const proposed = buildProposal(old, store.boundary, 280, review, imageFrame, [couch], true)
+  assert.equal(store.acceptRecognition(old, proposed.next), true)
+  assert.equal(store.items[0].roomId, '乙')
+  assert.equal(store.dirty, true)
+  store.undo()
+  assert.equal(store.dirty, false)
+  assert.equal(store.items.length, 0)
+  assert.equal(store.acceptRecognition(old, proposed.next), false)
+})
+
+test('识图密钥限定当前账号和目标服务，不写入本地存储', () => {
+  const saved = new Map()
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    setItem: (k, v) => saved.set(k, v), getItem: k => saved.get(k) ?? null,
+  } })
+  try {
+    const conf = { model: 'vision-test', baseUrl: 'https://example.org/v1', workspace: '' }
+    bindAccount('a')
+    savePreferences(conf, 'test-only')
+    assert.equal(hasKey(conf), true)
+    assert.equal(hasKey({ ...conf, baseUrl: 'https://example.net/v1' }), false)
+    assert.equal([...saved.values()][0], JSON.stringify({ baseUrl: conf.baseUrl, workspace: '', model: conf.model }))
+    bindAccount('b')
+    assert.equal(hasKey(conf), false)
+    assert.equal(readPreferences().model, '')
+  } finally {
+    clearVisionKey()
+    bindAccount('')
+    if (original) Object.defineProperty(globalThis, 'localStorage', original)
+    else delete globalThis.localStorage
+  }
 })

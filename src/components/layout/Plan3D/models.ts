@@ -48,6 +48,59 @@ export function modelData(key: string): VertexData {
       block(.992, .116, .11, 0, .192, .36, [.93, .69, .5])
       for (const side of [-1, 1]) block(.39, .15, .205, side * .218, .205, -.304, 1.2)
       break
+    case 'builtin.chair':
+      block(1, .12, 1, 0, -.01, 0)
+      block(.96, .12, .88, 0, .067, .042, [1.09, 1.14, 1.24])
+      block(.98, .24, .12, 0, .38, -.44)
+      for (const x of [-.4, .4]) {
+        block(.1, .93, .1, x, -.035, -.425, .73)
+        block(.1, .45, .1, x, -.275, .4, .73)
+      }
+      break
+    case 'builtin.tv':
+      block(1, .86, .19, 0, .07, 0, [.19, .22, .26])
+      block(.956, .79, .02, 0, .078, .101, [.28, .42, .55])
+      block(.19, .1, .26, 0, -.41, 0, .29)
+      block(.51, .05, 1, 0, -.475, 0, .46)
+      break
+    case 'builtin.plant':
+      add(CreateCylinderVertexData({ diameterBottom: .53, diameterTop: .78, height: .34, tessellation: 20 }),
+        [1, .73, .62], 0, -.33, 0)
+      cylinder(.68, .68, .025, -.154, .25)
+      cylinder(.06, .04, .47, .075, .55)
+      for (let i = 0; i < 9; i++) {
+        const angle = i * Math.PI * 2 / 9
+        const offset = i % 3 === 1 ? .15 : .26
+        const leaf = CreateCylinderVertexData({ diameterBottom: .065, diameterTop: .305, height: .37, tessellation: 7 })
+        leaf.transform(Matrix.RotationZ(-.62).multiply(Matrix.RotationY(-angle)))
+        add(leaf, i % 2 ? [.27, .54, .31] : [.42, .68, .4],
+          Math.cos(angle) * offset, .085 + (i % 3) * .095, Math.sin(angle) * offset)
+      }
+      break
+    case 'builtin.coffee-table':
+      block(1, .13, 1, 0, .435, 0)
+      block(.93, .07, .82, 0, -.27, 0, .81)
+      for (const x of [-.42, .42]) for (const z of [-.4, .4]) block(.07, .88, .09, x, -.06, z, .56)
+      break
+    case 'builtin.fridge':
+      block(1, 1, .83, 0, 0, -.085, .82)
+      block(1, .64, .12, 0, .18, .39, 1.04)
+      block(1, .35, .12, 0, -.325, .39, 1.01)
+      for (const offset of [.085, -.28]) block(.037, .17, .055, -.38, offset, .47, .49)
+      break
+    case 'builtin.toilet': {
+      block(.99, .84, .29, 0, .08, -.355)
+      const ring = (width: number, depth: number, height: number, y: number, shade: number) => {
+        const oval = CreateCylinderVertexData({ diameter: 1, height, tessellation: 18 })
+        oval.transform(Matrix.Scaling(width, 1, depth))
+        add(oval, shade, 0, y, .14)
+      }
+      ring(.74, .49, .28, -.36, .84)
+      ring(.98, .72, .25, -.105, .94)
+      ring(.97, .71, .047, .046, 1.03)
+      ring(.7, .49, .015, .071, .78)
+      break
+    }
     case 'builtin.dining-table':
       block(1, .12, 1, 0, .44, 0)
       for (const edge of [-1, 1]) for (const side of [-1, 1]) {

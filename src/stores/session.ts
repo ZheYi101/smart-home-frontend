@@ -1,6 +1,7 @@
 import { computed, onScopeDispose, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { currentAccount, submitAccount, type Account } from '@/services/account'
+import { clearVisionKey } from '@/services/vision'
 import { bindAccount, HttpError } from '@/services/http/client'
 
 export const useSessionStore = defineStore('session', () => {
@@ -21,6 +22,7 @@ export const useSessionStore = defineStore('session', () => {
   function accept(account: Account) {
     if ((user.value?.id ?? previousId ?? account.id) !== account.id) {
       // 先卸载工作区，旧草稿和请求不能流入另一个账号。
+      clearVisionKey()
       user.value = null
       location.replace('/')
       return
@@ -33,6 +35,7 @@ export const useSessionStore = defineStore('session', () => {
 
   function expire() {
     ++sequence
+    clearVisionKey()
     if (user.value) previousId = user.value.id
     user.value = null
     loading.value = false

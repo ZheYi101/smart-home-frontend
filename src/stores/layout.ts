@@ -44,6 +44,7 @@ import {
   wallLength,
 } from '@/utils/geometry'
 import { recognizeRooms, type Detection } from '@/utils/roomDetection'
+import { createId, defaultProperties } from '@/utils/layoutDefaults'
 import { edges, geometryIssue, missingWallParts, moveCorner, roomIssue, wallIssue } from '@/utils/drawing'
 
 type Status = 'idle' | 'empty' | 'loading' | 'ready' | 'saving' | 'error'
@@ -89,23 +90,6 @@ function describeError(cause: unknown): string {
   }
   if (cause instanceof TypeError) return '暂时无法连接，请检查网络后重试。'
   return cause instanceof Error ? cause.message : '请求失败，请稍后重试'
-}
-
-function createId(prefix: string): string {
-  const suffix = typeof crypto.randomUUID === 'function'
-    ? crypto.randomUUID().slice(0, 8)
-    : Math.random().toString(36).slice(2, 10)
-  return `${prefix}-${suffix}`
-}
-
-function defaultProperties(type: ItemType): Record<string, unknown> {
-  const properties: Record<string, unknown> = {}
-  for (const property of type.configSchema?.properties ?? []) {
-    if (property.default !== undefined && property.default !== null) {
-      properties[property.key] = property.default
-    }
-  }
-  return properties
 }
 
 function uniqueRoomName(rooms: readonly Room[]): string {
@@ -568,6 +552,14 @@ export const useLayoutStore = defineStore('layout', () => {
     return result
   }
 
+  function acceptRecognition(base: FloorContents, proposal: FloorContents) {
+    if (draft.value !== base || !useSessionStore().admin || loading.value || saving.value || conflict.value) return false
+    // 与画房间共用一次历史记录。只有显式保存时才向后端提交，设备由后端绑定。
+    apply(contents => Object.assign(contents, cloneContents(proposal)))
+    clearSelection()
+    return true
+  }
+
   function itemRoomFor(candidate: Item): Room | undefined {
     const wall = wallById(candidate.wallId)
     return findItemRoom(rooms.value, candidate, wall)
@@ -874,6 +866,7 @@ export const useLayoutStore = defineStore('layout', () => {
     updateRoom,
     removeRoom,
     detectRooms,
+    acceptRecognition,
     addItem,
     updateItem,
     moveItem,

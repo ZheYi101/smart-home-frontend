@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import AppButton from '@/components/ui/AppButton/AppButton.vue'
+import VisionSettings from '@/components/layout/VisionSettings/VisionSettings.vue'
 import AppDialog from '@/components/ui/AppDialog/AppDialog.vue'
 import AppIcon from '@/components/ui/AppIcon/AppIcon.vue'
 import { signOut } from '@/services/account'
@@ -17,6 +18,8 @@ const confirmation = ref('')
 const working = ref(false)
 const warning = ref('')
 const confirmExit = ref(false)
+const settings = ref(false)
+const configured = ref(false)
 // 登录页可能在异步路由就绪前挂载，退出并注册时按实际 URL 初始化。
 const registering = ref(new URLSearchParams(location.search).get('register') === '1')
 const creating = computed(() => session.setup || registering.value)
@@ -86,6 +89,8 @@ async function exit() {
         <AppButton variant="soft" @click="router.push({ name: layout.home ? 'home' : 'plan' })">
           {{ layout.home ? '返回全景首页' : '创建我的户型' }}
         </AppButton>
+        <AppButton @click="settings = true"><AppIcon name="camera" :size="18" />AI 识图设置</AppButton>
+        <p v-if="configured" class="hint" role="status">设置已保存，进入户型设计即可使用拍照画房。</p>
         <div class="account__other">
           <h2 class="panel__title">想从空白开始？</h2>
           <p class="hint">每个账号拥有一套住宅。用新账号画另一套，当前账号已保存的户型和设备都会保留。</p>
@@ -115,6 +120,7 @@ async function exit() {
       <p v-if="warning || session.error" class="notice notice--error" role="alert">{{ warning || session.error }}</p>
       <AppButton v-if="session.error && !session.user" variant="ghost" @click="session.check()">重新连接</AppButton>
     </section>
+    <VisionSettings v-if="settings" @close="settings = false" @saved="settings = false; configured = true" />
     <AppDialog v-if="confirmExit" title="退出登录会放弃未保存的户型" size="compact" :busy="working" @close="confirmExit = false">
       <p>可先回到户型页保存，再退出登录。</p>
       <template #footer>

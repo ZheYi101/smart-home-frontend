@@ -30,6 +30,7 @@ import {
   wallAngleDeg,
   wallLength,
 } from '@/utils/geometry'
+import type { Trace } from '@/types/vision'
 import type { EditorTool } from '../types'
 import AppButton from '@/components/ui/AppButton/AppButton.vue'
 import { useDrawing } from './useDrawing'
@@ -40,6 +41,7 @@ const props = defineProps<{
   armedType: ItemType | null
   snapEnabled: boolean
   withWalls: boolean
+  trace?: Trace
 }>()
 
 const emit = defineEmits<{ status: [message: string]; finish: []; outerWalls: []; placing: [] }>()
@@ -629,6 +631,7 @@ defineExpose({ fitView, zoom, unfinished, hasPath: computed(() => path.value.len
       @drop.prevent="onDrop"
     >
       <defs>
+        <clipPath v-if="trace" id="trace-boundary"><polygon :points="polygonPoints(boundary)" /></clipPath>
         <pattern id="plan-grid" :width="GRID_CM" :height="GRID_CM" patternUnits="userSpaceOnUse">
           <path :d="`M ${GRID_CM} 0 L 0 0 0 ${GRID_CM}`" class="plan2d__grid-line" />
         </pattern>
@@ -652,6 +655,8 @@ defineExpose({ fitView, zoom, unfinished, hasPath: computed(() => path.value.len
         :points="polygonPoints(boundary)"
       />
 
+      <image v-if="trace" :href="trace.image" :opacity="trace.opacity" preserveAspectRatio="none" pointer-events="none"
+        :x="trace.xCm" :y="trace.yCm" :width="trace.widthCm" :height="trace.depthCm" clip-path="url(#trace-boundary)" />
       <polygon v-if="boundary.length >= 3" :points="polygonPoints(boundary)" fill="url(#plan-grid-major)" pointer-events="none" />
 
       <g v-for="room in rooms" :key="room.id">

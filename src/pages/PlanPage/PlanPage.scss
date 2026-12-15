@@ -98,6 +98,19 @@
     &--dirty { color: var(--warning); font-weight: 600; }
   }
 
+  .plan__photo { color: var(--accent); }
+  &__trace {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--surface);
+    border-bottom: 1px solid var(--line);
+    font-size: 12px;
+    gap: 10px;
+    label { display: flex; align-items: center; gap: 6px; }
+    input { width: clamp(72px, 13vw, 155px); accent-color: var(--accent); }
+  }
+
   &__armed {
     display: flex;
     flex: none;
@@ -176,6 +189,9 @@
   }
 }
 
+@media (min-width: 1021px) and (max-width: 1100px) {
+  .plan__toolbar :deep(.app-button) { padding-inline: 6px; }
+}
 @media (max-width: 1020px) {
   .plan__body {
     flex-direction: column;
@@ -216,9 +232,10 @@
   .plan__toolbar :deep(.app-button) { padding-inline: 5px; }
   .plan__statusbar { gap: 7px; padding-inline: 7px; }
 }
-@media (max-width: 420px) {
+@media (max-width: 480px) {
   .plan__toolbar :deep(.app-button) { padding-inline: 4px; font-size: 11px; }
   .plan__separator { margin-inline: 0; }
   .plan__save { flex-basis: 52px; }
   .plan__controls { flex-wrap: wrap; }
+  .plan__trace .hint { display: none; }
 }

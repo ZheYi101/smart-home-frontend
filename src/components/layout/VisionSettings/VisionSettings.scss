@@ -1,0 +1,6 @@
+.vision-settings {
+  display: grid;
+  gap: 15px;
+  &__url { margin-top: -6px; overflow-wrap: anywhere; }
+  .app-button { justify-self: start; }
+}
