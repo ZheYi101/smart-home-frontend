@@ -423,11 +423,12 @@ function applyDeviceStates(): void {
     material.diffuseColor = Color3.FromHexString(color)
     material.emissiveColor = material.diffuseColor.scale(glow)
     mesh.material = material
-    // 只有窗帘用横向收拢表示开合；窗户保持完整宽度，否则会在墙洞里留下空隙。
+    // 缩放按元素实际尺寸换算；只有窗帘用横向收拢表示开合，窗户保持整宽填满墙洞。
     const opening = state?.values.opening
+    const widthCm = element.elementKind === 'item' ? element.dimensions.widthCm : element.widthCm
     mesh.scaling.x = element.itemTypeId === 'builtin.curtain' && typeof opening === 'number'
-      ? Math.max(0.18, 1 - Math.min(100, Math.max(0, opening)) / 125)
-      : 1
+      ? widthCm / 100 * Math.max(.18, 1 - Math.min(100, Math.max(0, opening)) / 125)
+      : widthCm / 100
   }
   for (const [key, material] of materials) {
     if ((key.startsWith('device:') || key.startsWith('static:')) && !used.has(key)) {
