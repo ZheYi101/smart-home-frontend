@@ -47,7 +47,7 @@ const props = defineProps<{
   preview?: boolean
 }>()
 const emit = defineEmits<{ pick: [target: Selection | null]; floor: [id: string]; unavailable: [] }>()
-const apart = ref(true)
+const apart = ref(false)
 const levels = computed(() => levelsOf(props.floors, apart.value))
 const elements = computed(() => levels.value.flatMap(entry => entry.elements))
 const stacked = computed(() => levels.value.length > 1)
@@ -586,6 +586,9 @@ onUnmounted(() => {
         <AppButton size="icon" variant="ghost" aria-label="缩小" title="缩小" @click="zoomBy(1/.81)"><AppIcon name="minus" /></AppButton>
       </div>
       <div v-else-if="!panorama" class="plan-3d__tools">
+        <AppButton v-if="stacked" size="sm" :aria-pressed="apart" @click="apart = !apart">
+          {{ apart ? '拼接楼层' : '分开楼层' }}
+        </AppButton>
         <AppButton size="sm" @click="setView(!overhead)">{{ overhead ? '立体视角' : '俯视' }}</AppButton>
         <AppButton size="sm" :aria-pressed="!cutaway" @click="cutaway = !cutaway">
           {{ cutaway ? '完整墙体' : '低墙预览' }}

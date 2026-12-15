@@ -127,6 +127,15 @@ function setWallField(field: 'thicknessCm' | 'heightCm', event: Event) {
   store.updateWall(selectedWall.value.id, { [field]: value })
 }
 
+const wallPresets = [
+  { label: '矮墙 100', value: 100 },
+  { label: '半墙 140', value: 140 },
+]
+
+function setWallHeight(value: number) {
+  if (selectedWall.value) store.updateWall(selectedWall.value.id, { heightCm: value })
+}
+
 function setWallEndpoint(endpoint: 'start' | 'end', axis: 'xCm' | 'yCm', event: Event) {
   if (!selectedWall.value) return
   const value = numberValue(event)
@@ -428,6 +437,11 @@ const openingWarning = computed(() => {
             高度 (cm)
             <input class="input" type="number" min="1" :value="selectedWall.heightCm" @change="setWallField('heightCm', $event)" />
           </label>
+        </div>
+        <div class="inspector__chips">
+          <AppButton v-for="preset in wallPresets" :key="preset.value" size="sm"
+            :variant="selectedWall.heightCm === preset.value ? 'soft' : 'secondary'"
+            @click="setWallHeight(preset.value)">{{ preset.label }}</AppButton>
         </div>
         <div class="field-row">
           <label class="field">
