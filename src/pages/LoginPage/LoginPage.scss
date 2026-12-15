@@ -10,11 +10,41 @@
     background: radial-gradient(ellipse at 50% 36%, #fffcf8, var(--canvas) 70%);
   }
 
-  &__mark { width: 42px; fill: var(--accent-wash); stroke: var(--accent); stroke-width: 3; stroke-linejoin: round; }
+  &__header {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    > div { min-width: 0; }
+    .hint { overflow-wrap: anywhere; }
+  }
+  &__mark {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    flex: none;
+    color: white;
+    background: var(--accent);
+    border-radius: 14px;
+  }
+  &__modes {
+    display: grid;
+    gap: 4px;
+    grid-template-columns: 1fr 1fr;
+    background: var(--surface);
+    padding: 4px;
+    border-radius: 13px;
+    [aria-pressed='true'] { color: var(--accent-hover); box-shadow: var(--shadow-card); }
+  }
+  &__other {
+    border-block: 1px solid var(--line);
+    padding-block: 18px;
+    display: grid;
+    gap: 12px;
+  }
   h1 { font-size: 24px; overflow-wrap: anywhere; }
-  &__panel { width: min(100%, 400px); display: grid; gap: 16px; padding: clamp(20px, 4vw, 34px); }
-  &__identity { display: flex; justify-content: space-between; align-items: center; }
+  &__panel { width: min(100%, 422px); min-width: 0; display: grid; gap: 16px; padding: clamp(20px, 4vw, 34px); }
   &__fields { display: grid; gap: 14px; }
   .input { min-height: 42px; font-size: 15px; }
-  a { font-size: 14px; }
+  &__fields .app-button { margin-top: 4px; min-height: 44px; }
 }

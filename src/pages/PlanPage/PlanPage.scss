@@ -21,59 +21,80 @@
   min-height: 0;
   overflow: hidden;
 
+  --library: clamp(216px, 19vw, 250px);
+  --inspector: clamp(238px, 21vw, 288px);
+  &__body :deep(.library) { width: var(--library); }
+  &__body :deep(.inspector) { width: var(--inspector); }
   &__toolbar {
-    display: flex;
-    flex: none;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
-    padding: 7px 12px;
-    :deep(.app-button) { padding-inline: 9px; }
-    border-bottom: 1px solid var(--line);
+    display: grid;
+    grid-template-columns: var(--library) minmax(0, 1fr) var(--inspector);
     background: var(--paper);
+    :deep(.app-button) { min-height: 32px; border-radius: 8px; padding: 5px 8px; gap: 5px; }
   }
-
-  &__group {
+  &__house, &__actions, &__history, &__controls, &__group, &__floor, &__snap {
     display: flex;
-    gap: 2px;
-    padding: 2px;
-    border-radius: 9px;
-    background: var(--surface);
-
-    &--end { margin-left: auto; }
-  }
-
-  &__snap,
-  &__floor {
-    display: inline-flex;
     align-items: center;
-    gap: 6px;
+    min-width: 0;
+  }
+  &__house, &__actions {
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--line);
+  }
+  &__house { border-right: 1px solid var(--line); }
+  &__actions { border-left: 1px solid var(--line); justify-content: space-between; gap: 6px; }
+  &__controls {
+    justify-content: space-between;
+    padding: 8px clamp(8px, 1vw, 18px) 4px;
+    gap: 8px;
+    background: var(--canvas);
+  }
+  &__group {
+    gap: 1px;
+    padding: 3px;
+    border-radius: 12px;
+    background: var(--paper);
+    border: 1px solid var(--line);
+    box-shadow: var(--shadow-card);
+  }
+  &__separator { width: 1px; height: 17px; background: var(--line); margin-inline: 2px; }
+  &__floor {
+    flex: 1;
+    padding-left: 4px;
+    gap: 4px;
     color: var(--muted);
-    font-size: 12px;
-    white-space: nowrap;
-
+    svg { flex: none; }
     select {
-      max-width: 118px;
+      min-width: 0;
+      max-width: 100%;
       min-height: 32px;
-      padding: 3px 8px;
-      border: 1px solid var(--line);
+      padding: 3px 4px;
+      border: 0;
       border-radius: 7px;
       background: var(--paper);
       color: var(--ink);
-      font-size: 12px;
+      font-size: 13px;
+      font-weight: 650;
+      text-overflow: ellipsis;
+      cursor: pointer;
+      &:hover { background: var(--surface); }
     }
   }
-
-  // 落笔、保存或撤销后文字会变长。给文字和等待图标留出位置，避免换行挪动画布。
-  &__house { display: contents; }
-  &__save { flex: 0 0 68px; }
-  &__save-state {
-    flex: 0 0 6em;
-    text-align: right;
+  &__snap {
+    gap: 5px;
     color: var(--muted);
     font-size: 12px;
     white-space: nowrap;
-
+    cursor: pointer;
+    flex-shrink: 0;
+    input { margin: 0; }
+  }
+  &__save { flex: 0 0 66px; }
+  &__save-state {
+    margin-left: auto;
+    margin-right: 5px;
+    color: var(--muted);
+    font-size: 12px;
+    white-space: nowrap;
     &--dirty { color: var(--warning); font-weight: 600; }
   }
 
@@ -145,6 +166,7 @@
   }
 
   &__status-text {
+    margin-right: auto;
     min-width: 0;
     overflow: hidden;
     color: var(--muted);
@@ -166,7 +188,11 @@
     &--split { flex-direction: column; min-height: 670px; }
     &--split > * + * { border-left: 0; border-top: 1px solid var(--line); }
   }
-  .plan__toolbar { gap: 4px; padding: 6px; }
+  .plan__toolbar { grid-template-columns: 1fr 1fr; }
+  .plan__house { border-right: 0; }
+  .plan__floor { flex: initial; }
+  .plan__actions { justify-content: end; border-left: 0; }
+  .plan__controls { grid-column: 1 / -1; grid-row: 2; padding-block: 5px; }
   .plan__toolbar :deep(.app-button) { min-height: 31px; padding-inline: 7px; }
   .plan__toast { bottom: 34px; }
   .plan { min-height: 470px; }
@@ -180,12 +206,19 @@
   }
 }
 
-@media (max-width: 520px) {
-  .plan__house { display: flex; align-items: center; order: -1; gap: 4px; }
-  .plan__floor select { max-width: min(25vw, 100px); }
-  .plan__save-state { order: -1; margin-left: auto; }
+@media (max-width: 640px) {
+  .plan__toolbar { grid-template-columns: minmax(0, 1fr) auto; }
+  .plan__house, .plan__actions { padding: 4px; }
+  .plan__house .app-button span, .plan__group :deep(svg), .plan__save-state { display: none; }
+  .plan__floor select { max-width: min(20vw, 95px); }
+  .plan__group { padding: 2px; gap: 0; }
+  .plan__controls { padding-inline: 5px; gap: 3px; }
+  .plan__toolbar :deep(.app-button) { padding-inline: 5px; }
+  .plan__statusbar { gap: 7px; padding-inline: 7px; }
 }
-
-@media (max-width: 355px) {
-  .plan__toolbar :deep(.app-button) { padding-inline: 4px; }
+@media (max-width: 420px) {
+  .plan__toolbar :deep(.app-button) { padding-inline: 4px; font-size: 11px; }
+  .plan__separator { margin-inline: 0; }
+  .plan__save { flex-basis: 52px; }
+  .plan__controls { flex-wrap: wrap; }
 }

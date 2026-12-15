@@ -4,6 +4,7 @@ import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { useCatalogStore } from '@/stores/catalog'
 import { storeToRefs } from 'pinia'
 import AppButton from '@/components/ui/AppButton/AppButton.vue'
+import AppIcon from '@/components/ui/AppIcon/AppIcon.vue'
 import AppDialog from '@/components/ui/AppDialog/AppDialog.vue'
 import InspectorPanel from '@/components/layout/InspectorPanel/InspectorPanel.vue'
 import LibraryPanel from '@/components/layout/LibraryPanel/LibraryPanel.vue'
@@ -26,10 +27,10 @@ const modes: { value: ViewMode; label: string }[] = [
   { value: 'split', label: '分屏' },
   { value: '3d', label: '三维' },
 ]
-const tools: { value: EditorTool; label: string; hint: string }[] = [
-  { value: 'select', label: '选择', hint: '选择房间、墙体、门窗或物品，拖动可移动。' },
-  { value: 'wall', label: '画墙', hint: '拖动画单墙，连续点选画相连墙段。Shift 锁方向，Esc 结束，围合后点识别房间。' },
-  { value: 'room', label: '画房间', hint: '拖出矩形或逐点画房间，Enter 闭合，退格撤回一点，Esc 取消。' },
+const tools: { value: EditorTool; icon: 'cursor' | 'wall' | 'plan'; label: string; hint: string }[] = [
+  { value: 'select', icon: 'cursor', label: '选择', hint: '选择房间、墙体、门窗或物品，拖动可移动。' },
+  { value: 'wall', icon: 'wall', label: '画墙', hint: '拖动画单墙，连续点选画相连墙段。Shift 锁方向，Esc 结束，围合后点识别房间。' },
+  { value: 'room', icon: 'plan', label: '画房间', hint: '拖出矩形或逐点画房间，Enter 闭合，退格撤回一点，Esc 取消。' },
 ]
 
 const session = useSessionStore()
@@ -298,66 +299,48 @@ onUnmounted(() => {
 
 <template>
   <section class="plan">
-    <header class="plan__toolbar">
+    <div class="plan__toolbar">
       <div class="plan__house">
         <label class="plan__floor">
-          <span class="visually-hidden">编辑楼层</span>
-          <select aria-label="编辑楼层" :disabled="saving || store.loading || !floor" :value="floor?.id" @change="changeFloor">
+          <AppIcon name="layers" :size="17" />
+          <select aria-label="编辑楼层" :title="floor?.name" :disabled="saving || store.loading || !floor" :value="floor?.id" @change="changeFloor">
             <option v-for="entry in floors" :key="entry.id" :value="entry.id">{{ entry.name }}</option>
           </select>
         </label>
-        <AppButton v-if="session.admin" size="sm" :disabled="!store.home || saving || store.loading || floors.length >= 100"
-          @click="openSettings(true)">＋ 新增楼层</AppButton>
-        <AppButton v-if="session.admin" size="sm" variant="ghost" :disabled="!store.home || saving || store.loading"
-          @click="openSettings(false)">房屋设置</AppButton>
+        <AppButton size="sm" variant="ghost" title="新增楼层" aria-label="新增楼层" :disabled="!store.home || saving || store.loading || floors.length >= 100"
+          @click="openSettings(true)"><AppIcon name="plus" :size="18" /></AppButton>
+        <AppButton size="sm" variant="ghost" :disabled="!store.home || saving || store.loading" title="房屋与楼层设置" aria-label="楼层设置"
+          @click="openSettings(false)"><AppIcon name="manage" :size="16" /><span>楼层设置</span></AppButton>
       </div>
-      <div v-if="session.admin" class="plan__group" role="group" aria-label="编辑工具">
-        <AppButton
-          v-for="choice in tools"
-          :key="choice.value"
-          size="sm"
-          :variant="tool === choice.value ? 'soft' : 'ghost'"
-          :aria-pressed="tool === choice.value"
-          @click="selectTool(choice.value)"
-        >
-          {{ choice.label }}
-        </AppButton>
+      <div class="plan__controls">
+        <div class="plan__group" role="group" aria-label="编辑工具">
+          <AppButton v-for="choice in tools" :key="choice.value" size="sm"
+            :variant="tool === choice.value ? 'soft' : 'ghost'" :aria-pressed="tool === choice.value"
+            :title="choice.hint" @click="selectTool(choice.value)">
+            <AppIcon :name="choice.icon" :size="16" />{{ choice.label }}
+          </AppButton>
+          <span class="plan__separator"></span>
+          <AppButton size="sm" variant="ghost" title="根据已闭合的墙体生成房间" :disabled="!store.walls.length" @click="detectRooms">识别房间</AppButton>
+        </div>
+        <div class="plan__group plan__modes" role="group" aria-label="视图模式">
+          <AppButton v-for="choice in modes" :key="choice.value" size="sm"
+            :variant="mode === choice.value ? 'soft' : 'ghost'" :aria-pressed="mode === choice.value"
+            @click="setMode(choice.value)">{{ choice.label }}</AppButton>
+        </div>
       </div>
-      <AppButton v-if="session.admin" size="sm" variant="secondary" :disabled="!store.walls.length" @click="detectRooms">
-        识别房间
-      </AppButton>
-
-      <div class="plan__group" role="group" aria-label="视图模式">
-        <AppButton
-          v-for="choice in modes"
-          :key="choice.value"
-          size="sm"
-          :variant="mode === choice.value ? 'soft' : 'ghost'"
-          :aria-pressed="mode === choice.value"
-          @click="setMode(choice.value)"
-        >
-          {{ choice.label }}
-        </AppButton>
+      <div class="plan__actions">
+        <div class="plan__history" role="group" aria-label="历史操作">
+          <AppButton size="sm" aria-label="撤销" title="撤销 (Ctrl+Z)" variant="ghost" :disabled="!canUndo && !canvas?.hasPath" @click="undo">
+            <AppIcon name="undo" :size="18" />
+          </AppButton>
+          <AppButton size="sm" aria-label="重做" title="重做 (Ctrl+Y)" variant="ghost" :disabled="!canRedo && !canvas?.hasRedo" @click="redo">
+            <AppIcon name="redo" :size="18" />
+          </AppButton>
+        </div>
+        <span :class="['plan__save-state', { 'plan__save-state--dirty': dirty || unfinished }]" role="status">{{ saveState }}</span>
+        <AppButton class="plan__save" size="sm" variant="primary" :disabled="!canSave" :loading="saving" @click="save">保存</AppButton>
       </div>
-
-      <label v-if="session.admin && mode !== '3d'" class="plan__snap">
-        <input v-model="snapEnabled" type="checkbox" />吸附网格
-      </label>
-      <label v-if="tool === 'room'" class="plan__snap">
-        <input v-model="withWalls" type="checkbox" />同步建墙
-      </label>
-
-      <div v-if="session.admin" class="plan__group plan__group--end" role="group" aria-label="历史操作">
-        <AppButton size="sm" variant="ghost" :disabled="!canUndo && !canvas?.hasPath" @click="undo">撤销</AppButton>
-        <AppButton size="sm" variant="ghost" :disabled="!canRedo && !canvas?.hasRedo" @click="redo">重做</AppButton>
-      </div>
-      <span v-if="session.admin" :class="['plan__save-state', { 'plan__save-state--dirty': dirty || unfinished }]" role="status">
-        {{ saveState }}
-      </span>
-      <AppButton v-if="session.admin" class="plan__save" size="sm" variant="primary" :disabled="!canSave" :loading="saving" @click="save">
-        保存
-      </AppButton>
-    </header>
+    </div>
 
     <div v-if="armedType" class="plan__armed" role="status">
       正在放置 <strong>{{ armedType.name }}</strong>
@@ -397,7 +380,9 @@ onUnmounted(() => {
     <div v-if="notice" class="plan__toast" role="status">{{ notice }}</div>
     <footer class="plan__statusbar">
       <span class="plan__status-text" role="status">{{ toolHint }}</span>
-      <span v-if="session.admin" class="hint">滚轮缩放 · 中键平移 · Ctrl+S 保存 · Ctrl+Z 撤销</span>
+      <label v-if="mode !== '3d'" class="plan__snap"><input v-model="snapEnabled" type="checkbox" />吸附网格</label>
+      <label v-if="tool === 'room'" class="plan__snap"><input v-model="withWalls" type="checkbox" />同步建墙</label>
+      <span class="hint">滚轮缩放 · 中键平移 · Ctrl+S 保存</span>
     </footer>
 
     <AppDialog v-if="leaving" title="房间轮廓还未闭合" size="compact" @close="resolveLeave(false)">

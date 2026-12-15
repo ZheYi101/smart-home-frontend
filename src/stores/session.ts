@@ -1,7 +1,7 @@
-import { computed, ref } from 'vue'
+import { computed, onScopeDispose, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { currentAccount, submitAccount, type Account } from '@/services/account'
-import { HttpError } from '@/services/http/client'
+import { bindAccount, HttpError } from '@/services/http/client'
 
 export const useSessionStore = defineStore('session', () => {
   const user = ref<Account | null>(null)
@@ -10,8 +10,29 @@ export const useSessionStore = defineStore('session', () => {
   const setup = ref(false)
   const error = ref('')
   let previousId: string | undefined
+  let sequence = 0
+  const tabs = typeof document === 'undefined' || typeof BroadcastChannel === 'undefined'
+    ? null : new BroadcastChannel('home-account')
+  onScopeDispose(() => tabs?.close())
+
+  function notifyTabs() { tabs?.postMessage('changed') }
+  if (tabs) tabs.onmessage = () => { void check() }
+
+  function accept(account: Account) {
+    if ((user.value?.id ?? previousId ?? account.id) !== account.id) {
+      // 先卸载工作区，旧草稿和请求不能流入另一个账号。
+      user.value = null
+      location.replace('/')
+      return
+    }
+    bindAccount(account.id)
+    user.value = account
+    setup.value = false
+    error.value = ''
+  }
 
   function expire() {
+    ++sequence
     if (user.value) previousId = user.value.id
     user.value = null
     loading.value = false
@@ -19,15 +40,13 @@ export const useSessionStore = defineStore('session', () => {
   }
 
   async function check() {
+    const attempt = ++sequence
     error.value = ''
     try {
       const account = await currentAccount()
-      if ((user.value?.id ?? previousId ?? account.id) !== account.id) {
-        location.reload()
-        return
-      }
-      user.value = account
+      if (attempt === sequence) accept(account)
     } catch (e) {
+      if (attempt !== sequence) return
       if (e instanceof HttpError && e.status === 401) {
         setup.value = e.code === 'SETUP_REQUIRED'
         if (user.value) expire()
@@ -39,16 +58,13 @@ export const useSessionStore = defineStore('session', () => {
     }
   }
 
-  async function authenticate(username: string, password: string) {
-    const account = await submitAccount(setup.value ? 'setup' : 'login', username, password)
-    if (previousId && previousId !== account.id) {
-      location.replace('/')
-      return
-    }
-    user.value = account
-    setup.value = false
-    error.value = ''
+  async function authenticate(username: string, password: string, register = false) {
+    const mode = setup.value ? 'setup' : register ? 'register' : 'login'
+    const account = await submitAccount(mode, username, password)
+    ++sequence
+    accept(account)
+    notifyTabs()
   }
 
-  return { user, admin, setup, error, loading, check, expire, authenticate }
+  return { notifyTabs, user, admin, setup, error, loading, check, expire, authenticate }
 })

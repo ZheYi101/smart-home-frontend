@@ -1,3 +1,4 @@
+import { currentAccountId } from '@/services/http/client'
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import {
@@ -95,7 +96,7 @@ export const useDeviceStore = defineStore('devices', () => {
     manualClose = false
     connection.value = 'connecting'
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const current = new WebSocket(`${protocol}//${location.host}/ws/state`)
+    const current = new WebSocket(`${protocol}//${location.host}/ws/state?account=${encodeURIComponent(currentAccountId())}`)
     socket = current
     current.onopen = () => {
       if (socket !== current) return

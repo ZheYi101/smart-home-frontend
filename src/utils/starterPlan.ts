@@ -6,7 +6,7 @@ const point = (xCm: number, yCm: number) => ({ xCm, yCm })
 const box = (x: number, y: number, w: number, d: number) =>
   [point(x, y), point(x + w, y), point(x + w, y + d), point(x, y + d)]
 
-/** 新家庭的参考户型。没有设备标识，只有用户主动保存后才由系统分配设备。 */
+/** 新账号的参考户型。没有设备标识，只有用户主动保存后才由系统分配设备。 */
 export function starterPlan(): FloorView {
   const { widthCm: width, depthCm: depth, heightCm } = STARTER
   const room = (id: string, name: string, roomType: string, vertices: Room['vertices']): Room =>

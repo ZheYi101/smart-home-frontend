@@ -134,10 +134,10 @@ onUnmounted(() => window.removeEventListener('keydown', onEscape))
         </nav>
       </template>
       <div v-if="needsSetup && !quiet" class="panorama__welcome">
-        <p v-if="preview">{{ session.admin ? '旋转查看参考户型，或从空白房屋开始。' : '这是参考户型，请等待管理员设置房屋。' }}</p>
+        <p v-if="preview">这是参考户型。你的账号还没有住宅。</p>
         <p v-else>{{ current ? current.name : '我的家' }}还没有房间。{{ layout.dirty ? '全景会在保存后更新。' : '' }}</p>
         <RouterLink v-if="session.admin" :to="{ name: 'plan', query: current && !preview ? { floor: current.id } : {} }">
-          {{ preview ? '设置我的家' : '前往户型设计' }} <AppIcon name="next" :size="16" />
+          {{ preview ? '创建我的户型' : '前往户型设计' }} <AppIcon name="next" :size="16" />
         </RouterLink>
       </div>
       <div v-if="layout.home" v-show="!quiet"><SceneDock /></div>

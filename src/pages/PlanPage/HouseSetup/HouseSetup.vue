@@ -34,10 +34,10 @@ async function create() {
 <template>
   <form class="setup panel" @submit.prevent="create">
     <header>
-      <h1>设置我的家</h1>
-      <p class="hint">同一家庭的成员共享这套户型。建好后可以追加楼层，单独调整每层的高度和轮廓。</p>
+      <h1>创建你的户型</h1>
+      <p class="hint">每个账号有一套独立住宅。选好画布大小，就可以开始画墙和房间。</p>
     </header>
-    <label class="field">家庭名称
+    <label class="field">住宅名称
       <input v-model.trim="name" class="input" required maxlength="128" />
     </label>
     <div class="field-row" role="group" aria-label="起始户型">
@@ -62,9 +62,9 @@ async function create() {
         <input v-else :value="size.heightCm" readonly class="input" />
       </label>
     </div>
-    <p class="hint">共 {{ count || 0 }} 层，整屋高 {{ Math.round(size.heightCm * count) / 100 }} 米。现有楼层无法删除，建议按需添加。</p>
+    <p class="hint">共 {{ count || 0 }} 层，整屋高 {{ Math.round(size.heightCm * count) / 100 }} 米。建好后可以在楼层设置里调整。</p>
     <p v-if="layout.error" class="notice notice--error" role="alert">{{ layout.error }}</p>
-    <AppButton type="submit" variant="primary" :loading="working" :disabled="!name">创建房屋并进入设计</AppButton>
+    <AppButton type="submit" variant="primary" :loading="working" :disabled="!name">{{ sample ? '使用参考户型' : '从空白开始画' }}</AppButton>
   </form>
 </template>
 

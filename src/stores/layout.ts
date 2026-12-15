@@ -247,7 +247,7 @@ export const useLayoutStore = defineStore('layout', () => {
     try {
       const created = await createHome(input)
       activate(created, created.floors[0])
-      // 参考户型只作为首层的可撤销草稿，必须由管理员显式保存。
+      // 参考户型只作为首层的可撤销草稿，必须由用户手动保存。
       if (starter) {
         const { rooms, walls, doorways, windows, items } = cloneContents(starter)
         apply(contents => Object.assign(contents, { rooms, walls, doorways, windows, items }))
@@ -284,7 +284,7 @@ export const useLayoutStore = defineStore('layout', () => {
       if (!updated || seq !== readSequence || saving.value || current !== floor.value
           || updated.revision <= current.homeRevision || updated.revision < (home.value?.revision ?? 0)) return
       if (dirty.value || conflict.value) {
-        // 首页与场景按家庭的最新版本展示。保留编辑基线，保存时仍可进行三方合并。
+        // 首页与场景按最新保存的版本展示。保留编辑基线，保存时仍可进行三方合并。
         home.value = updated
         return
       }

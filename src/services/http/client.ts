@@ -1,3 +1,8 @@
+// Cookie 在各标签页共享。每个已打开的页面还要声明草稿属于哪个账号。
+let boundAccount = ''
+export function bindAccount(id: string) { boundAccount = id }
+export function currentAccountId() { return boundAccount }
+
 export interface ApiErrorPayload {
   code?: string
   message?: string
@@ -53,6 +58,8 @@ async function request<T>(
     credentials: 'same-origin',
     headers: {
       Accept: 'application/json',
+      ...(boundAccount && (!path.startsWith('/api/auth/') || path === '/api/auth/logout')
+        ? { 'X-Account-Id': boundAccount } : {}),
       ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -62,7 +69,7 @@ async function request<T>(
     throw cause
   })
   if (!response.ok) {
-    if (response.status === 401 && !path.startsWith('/api/auth/')) {
+    if (response.status === 401 && (!path.startsWith('/api/auth/') || path === '/api/auth/logout')) {
       window.dispatchEvent(new Event('session-expired'))
     }
     throw await errorFrom(response)

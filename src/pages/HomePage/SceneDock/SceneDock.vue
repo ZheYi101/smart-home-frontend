@@ -100,7 +100,7 @@ onMounted(() => { void scenes.load() })
   </AppDialog>
   <AppDialog v-if="panel === 'details' && selected" :title="selected.name" @close="panel = null">
     <p class="panel__title">场景动作</p>
-    <p v-if="!selected.actions.length" class="empty">添加适用的设备或在家庭管理中配置动作。</p>
+    <p v-if="!selected.actions.length" class="empty">添加适用的设备或在场景与环境中配置动作。</p>
     <div v-for="action in selected.actions" :key="action.position" class="scene-row">
       <div>
         <strong>{{ action.deviceName ?? devices.devices[action.deviceId]?.name ?? '设备已移除' }}</strong>
