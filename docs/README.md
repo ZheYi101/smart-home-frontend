@@ -13,6 +13,7 @@
 
 按日期记录实际发生的变更、决策原因、验证结果和待办，最近的条目放在最上面。有源码、验证证据或 PR 时附链接。影响长期规则的决策同时更新对应的 `reference/` 文档，并从记录链接过去。
 
+- [独立账号、拍照画房和楼层归档验收](records/2026-12-15-accounts-and-photo.md)
 - [全景首页、多楼层与画图验收](records/2026-12-14-panorama.md)
 - [双页冲突、控制与重连验收](records/2026-12-14-acceptance.md)
 - [开发与联调记录](records/development-log.md)
