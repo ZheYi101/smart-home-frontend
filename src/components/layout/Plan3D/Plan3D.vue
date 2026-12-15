@@ -29,8 +29,8 @@ import '@babylonjs/core/Shaders/outline.vertex'
 import '@babylonjs/core/Shaders/outline.fragment'
 import '@babylonjs/core/Rendering/outlineRenderer'
 import { surface, wallPanels } from '@/utils/sceneGeometry'
-import type { Item, Room, Selection, LayoutElement, Point, FloorView } from '@/types/layout'
-import { pointOnWall, wallAngleDeg, itemCenter } from '@/utils/geometry'
+import type { Item, Room, Selection, LayoutElement, Point, FloorView, Opening, Wall } from '@/types/layout'
+import { adjacentRoomIds, clampValue, pointOnWall, rotatePoint, wallAngleDeg, itemCenter } from '@/utils/geometry'
 
 const colors = {
   canvas: '#F4F1EBFF',
@@ -90,6 +90,15 @@ let rebuildTimer: number | undefined
 let resizeObserver: ResizeObserver | undefined
 const meshes = new Map<string, Mesh>()
 const materials = new Map<string, StandardMaterial>()
+// 门窗闭合时的位置与铰链端，开门/开窗时按设备状态绕铰链转动。
+interface OpeningPose {
+  center: Point
+  hinge: Point
+  angle: number
+  hingeStart: boolean
+  side: number
+}
+const openingPoses = new Map<string, OpeningPose>()
 
 function fitProjection() {
   if (!camera || !canvas.value || !overhead.value) return
@@ -198,6 +207,28 @@ function disposeMesh(id: string): void {
   meshes.get(id)?.dispose()
   meshes.delete(id)
   profiles.delete(id)
+}
+
+/** 门窗以哪一端为铰链、朝墙的哪一侧打开，闭合时回到墙洞中央。 */
+function openingPose(opening: Opening, wall: Wall, floor: FloorView): OpeningPose {
+  const half = opening.widthCm / 2
+  const hingeStart = opening.elementKind === 'doorway'
+    ? (opening.swing?.hinge ?? 'start') === 'start'
+    : true
+  const sides = adjacentRoomIds(floor.rooms, wall, opening.offsetCm, opening.widthCm)
+  // 门按“开向房间”打开；窗户向外开，避开室内家具。
+  const roomId = opening.elementKind === 'doorway'
+    ? opening.swing?.roomId ?? opening.roomIds[1] ?? null
+    : opening.roomId ?? null
+  let side = roomId && roomId === sides.negative ? -1 : 1
+  if (opening.elementKind === 'window') side = -side
+  return {
+    center: pointOnWall(wall, opening.offsetCm),
+    hinge: pointOnWall(wall, opening.offsetCm + (hingeStart ? -half : half)),
+    angle: wallAngleDeg(wall),
+    hingeStart,
+    side,
+  }
 }
 
 function model(id: string, width: number, height: number, depth: number, key = 'wall'): Mesh {
@@ -359,6 +390,7 @@ function syncLevel(keep: Set<string>, floor: FloorView, lift: number) {
       mesh.position.set(center.xCm / 100, (lift + opening.bottomCm + opening.heightCm / 2) / 100, center.yCm / 100)
       mesh.rotation.y = angle
       mesh.metadata = { kind: opening.elementKind, id: opening.id, wallId: wall.id, floorId: floor.id }
+      openingPoses.set(id, openingPose(opening, wall, floor))
     }
   }
 
@@ -398,6 +430,7 @@ function syncLevel(keep: Set<string>, floor: FloorView, lift: number) {
 function syncScene(): void {
   if (!scene) return
   wallViews.length = 0
+  openingPoses.clear()
   const keep = new Set<string>()
   for (const { floor, lift } of levels.value) syncLevel(keep, floor, lift)
   for (const id of [...meshes.keys()]) {
@@ -429,6 +462,17 @@ function applyDeviceStates(): void {
     mesh.scaling.x = element.itemTypeId === 'builtin.curtain' && typeof opening === 'number'
       ? widthCm / 100 * Math.max(.18, 1 - Math.min(100, Math.max(0, opening)) / 125)
       : widthCm / 100
+    const pose = openingPoses.get(element.elementKind + ':' + element.id)
+    if (!pose) continue
+    // 门用开关状态、窗户用开合度，绕铰链转到开向一侧；关闭时回到墙洞中央。
+    const amount = element.elementKind === 'doorway'
+      ? state?.values.open === true ? 72 : 0
+      : clampValue(Number(opening ?? 0), 0, 100) / 100 * 65
+    const delta = amount * (pose.hingeStart ? pose.side : -pose.side)
+    const center = rotatePoint(pose.center, pose.hinge, delta)
+    mesh.position.x = center.xCm / 100
+    mesh.position.z = center.yCm / 100
+    mesh.rotation.y = -(pose.angle + delta) * Math.PI / 180
   }
   for (const [key, material] of materials) {
     if ((key.startsWith('device:') || key.startsWith('static:')) && !used.has(key)) {
