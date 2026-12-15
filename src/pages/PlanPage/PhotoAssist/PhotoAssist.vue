@@ -8,13 +8,14 @@ import { useLayoutStore } from '@/stores/layout'
 import { useCatalogStore } from '@/stores/catalog'
 import { localStatus, prepareLocalModel, recognizePhoto, type LocalStatus } from '@/services/vision'
 import { hasKey, listProviders, readPreferences, recognize, serviceAddress } from '@/services/vision'
-import { prepareImage, scanCanvas } from '@/utils/vision/image'
+import { prepareImage, rotateImage, scanCanvas, type PreparedImage } from '@/utils/vision/image'
 import { FULL, type Crop } from '@/utils/vision/linePlan'
 import { bounds, matchRooms } from '@/utils/vision/matching'
 import { freeFrames, suggestPhotoRoom, turnFurniture } from '@/utils/vision/photoRoom'
 import { buildProposal, validFrame } from '@/utils/vision/proposal'
 import type { Provider, ReviewRoom, SourceMode, Trace, VisionResult } from '@/types/vision'
 import RecognitionPreview from './RecognitionPreview.vue'
+import PaperCorners from './PaperCorners.vue'
 import RoomReview from './RoomReview.vue'
 
 const emit = defineEmits<{ close: []; applied: [message: string, trace?: Trace] }>()
@@ -28,9 +29,10 @@ const mode = ref<SourceMode>(store.selection?.kind === 'room' ? 'photo' : 'floor
 const photo = computed(() => mode.value === 'photo')
 const filePicker = ref<HTMLInputElement | null>(null)
 const camera = ref<HTMLInputElement | null>(null)
-const image = shallowRef<Awaited<ReturnType<typeof prepareImage>>>()
+const image = shallowRef<PreparedImage>()
 const file = shallowRef<File>()
-const turns = ref(0)
+const corners = ref(false)
+const edited = ref(false)
 const settings = ref(false)
 const services = ref<Provider[]>([])
 const prefs = ref(readPreferences())
@@ -95,15 +97,25 @@ function changeMode(value: SourceMode) {
   restart()
   frame.value = initialFrame()
 }
-async function pick(sourceFile?: File, rotate = false) {
+function replaceImage(changed: PreparedImage) {
+  image.value = changed
+  corners.value = false
+  edited.value = true
+  restart()
+}
+function rotate() {
+  if (!image.value) return
+  try { replaceImage(rotateImage(image.value.canvas)) }
+  catch (e) { error.value = e instanceof Error ? e.message : '旋转失败。' }
+}
+async function pick(sourceFile?: File) {
   if (!sourceFile || busy.value) return
   busy.value = 'prepare'
   restart()
-  const count = rotate ? (turns.value + 1) % 4 : 0
   try {
-    image.value = await prepareImage(sourceFile, count)
+    image.value = await prepareImage(sourceFile)
     file.value = sourceFile
-    turns.value = count
+    edited.value = false
   } catch (e) {
     image.value = undefined
     file.value = undefined
@@ -111,7 +123,7 @@ async function pick(sourceFile?: File, rotate = false) {
   } finally { busy.value = '' }
 }
 function pasted(event: ClipboardEvent) {
-  if (settings.value || busy.value || isReview.value) return
+  if (settings.value || corners.value || busy.value || isReview.value) return
   const selected = event.clipboardData?.files[0]
   if (!selected?.type.startsWith('image/')) return
   event.preventDefault()
@@ -239,9 +251,11 @@ onBeforeUnmount(() => {
           <div class="assist__file">
             <AppButton size="sm" :disabled="!!busy" @click="filePicker?.click()"><AppIcon name="image" :size="16" />{{ image ? '换图' : '选择图片' }}</AppButton>
             <AppButton size="sm" :disabled="!!busy" @click="camera?.click()"><AppIcon name="camera" :size="16" />拍照</AppButton>
-            <AppButton v-if="image" size="sm" variant="ghost" :disabled="!!busy" @click="pick(file, true)">
+            <AppButton v-if="image" size="sm" variant="ghost" :disabled="!!busy" @click="rotate">
               <AppIcon name="reset" :size="16" />旋转
             </AppButton>
+            <AppButton v-if="image && !photo" size="sm" :disabled="!!busy" @click="corners = true">校正纸张</AppButton>
+            <AppButton v-if="edited && image" size="sm" variant="ghost" :disabled="!!busy" @click="pick(file)">还原原图</AppButton>
           </div>
         </template>
         <details v-else class="assist__original">
@@ -276,7 +290,7 @@ onBeforeUnmount(() => {
           <AppButton :aria-pressed="!photo" :variant="photo ? 'ghost' : 'secondary'" :disabled="!!busy" @click="changeMode('floorplan')">户型图</AppButton>
           <AppButton :aria-pressed="photo" :variant="photo ? 'secondary' : 'ghost'" :disabled="!!busy" @click="changeMode('photo')">室内照片</AppButton>
         </div>
-        <p class="hint">{{ photo ? '拍清家具和墙角。AI 将判断房间用途和家具位置，实际长宽请自行核对。' : '尽量正对单层平面图拍摄，裁去标题和白边。识别结果按填写的尺寸换算。' }}</p>
+        <p class="hint">{{ photo ? '拍清家具和墙角。AI 将判断房间用途和家具位置，实际长宽请自行核对。' : '拍摄单层平面图。纸张倾斜时，先用“校正纸张”框选四角，再核对尺寸。' }}</p>
         <div v-if="!photo" class="assist__method">
           <h3><AppIcon name="scan" :size="17" />本地识别</h3>
           <p class="hint">从清晰的横竖墙线生成房间，图片留在本机。</p>
@@ -354,6 +368,7 @@ onBeforeUnmount(() => {
       </template>
     </template>
   </AppDialog>
+  <PaperCorners v-if="image && corners" :image="image" @close="corners = false" @apply="replaceImage" />
   <VisionSettings v-if="settings" @close="configSaved" @saved="configSaved" />
 </template>
 

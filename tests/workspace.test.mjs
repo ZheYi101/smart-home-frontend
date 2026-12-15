@@ -30,6 +30,7 @@ const { detectClosedRooms, filterNewRooms } = await moduleFor('utils/roomDetecti
 const { polygonArea } = await moduleFor('utils/geometry')
 const { levelsOf, locationLabel, sceneFrame, insideNormal } = await moduleFor('utils/panorama')
 
+const { cornersIssue, rectifyPixels } = await moduleFor('utils/vision/perspective')
 const { detectLinePlan } = await moduleFor('utils/vision/linePlan')
 const { freeFrames, suggestPhotoRoom, turnFurniture } = await moduleFor('utils/vision/photoRoom')
 const { matchRooms, matchType, retargetRoom } = await moduleFor('utils/vision/matching')
@@ -740,6 +741,42 @@ function scanDrawing() {
   stroke(324, 170, 420, 170)
   return { data, width: 440, height: 340 }
 }
+
+function tiltedPaper() {
+  const width = 681, height = 521
+  const data = new Uint8ClampedArray(width * height * 4)
+  // 梯形纸张近边宽 600，远边宽 500。用参数方程生成试纸，独立于校正算法。
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const v = (y - 60) / 400
+    const paperX = .5 + (x - 340) / (500 + 100 * v)
+    const paperY = 1.2 * v / (1 + .2 * v)
+    const onPaper = Math.min(paperX, paperY) >= 0 && Math.max(paperX, paperY) <= 1
+    const line = (a, b) => Math.abs(a - b) <= .008
+    const ink = paperX >= .052 && paperX <= .948 && paperY >= .052 && paperY <= .948 && (
+      line(paperX, .06) || line(paperX, .94) || line(paperX, .5) ||
+      line(paperY, .06) || line(paperY, .94) || (paperX >= .5 && line(paperY, .5)))
+    const index = (y * width + x) * 4
+    data.fill(ink ? 20 : onPaper ? 255 : 168, index, index + 3)
+    data[index + 3] = 255
+  }
+  return { width, height, data }
+}
+
+test('校正倾斜纸张后找回三间房的面积比例，拒绝交叉或退化的角点', () => {
+  const paper = tiltedPaper()
+  const quad = [{ x: 90, y: 60 }, { x: 590, y: 60 }, { x: 640, y: 460 }, { x: 40, y: 460 }]
+  const corrected = rectifyPixels(paper, quad)
+  const { result } = detectLinePlan(corrected)
+  assert.equal(result.rooms.length, 3)
+  const reviews = matchRooms(result, emptyPlan(), [], imageFrame, 'floorplan')
+  const proposed = buildProposal(emptyPlan(), rect(0, 800), 280, reviews, imageFrame, [], true)
+  assert.equal(proposed.valid, true)
+  const areas = proposed.next.rooms.map(r => Math.round(polygonArea(r.vertices) / 10000)).sort((a, b) => b - a)
+  assert.deepEqual(areas, [24, 12, 12])
+  assert.match(cornersIssue([quad[0], quad[2], quad[1], quad[3]], paper.width, paper.height), /交叉/)
+  assert.throws(() => rectifyPixels(paper, [quad[0], quad[0], quad[2], quad[3]]), /太小/)
+  assert.throws(() => rectifyPixels(paper, [{ x: -1, y: 0 }, ...quad.slice(1)]), /图片内/)
+})
 
 test('从对比线图检测相邻空间、补齐小断口、去白边并共用墙线', () => {
   const { result, crop } = detectLinePlan(scanDrawing())
