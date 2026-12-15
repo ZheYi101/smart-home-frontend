@@ -20,7 +20,7 @@ export function valueLabel(capability: DeviceCapability, value: unknown) {
 }
 
 export function deviceSummary(device?: DeviceSnapshot) {
-  if (!device) return '待同步'
+  if (!device) return '暂无状态'
   if (!device.online) return '离线'
   const values = device.values
   const parts: string[] = []

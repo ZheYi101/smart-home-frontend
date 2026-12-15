@@ -44,6 +44,7 @@ import {
   wallLength,
 } from '@/utils/geometry'
 import { recognizeRooms, type Detection } from '@/utils/roomDetection'
+import { copyDraft, houseInput, settingsFor } from '@/utils/house'
 import { createId, defaultProperties } from '@/utils/layoutDefaults'
 import { edges, geometryIssue, missingWallParts, moveCorner, roomIssue, wallIssue } from '@/utils/drawing'
 
@@ -120,6 +121,7 @@ export const useLayoutStore = defineStore('layout', () => {
   const items = computed(() => draft.value?.items ?? [])
 
   const floors = computed(() => home.value?.floors ?? [])
+  const archived = computed(() => !!floor.value && !!home.value && !floors.value.some(f => f.id === floor.value?.id))
   const boundary = computed<Point[]>(() => floor.value?.boundary ?? home.value?.boundary ?? [])
   const floorHeightCm = computed(() => floor.value?.heightCm ?? home.value?.defaultFloorHeightCm ?? 280)
 
@@ -185,6 +187,15 @@ export const useLayoutStore = defineStore('layout', () => {
   }
 
   let readSequence = 0
+  let refreshRequested = false
+
+  // 事务提交事件可能早于 HTTP 响应。保存期间只记一次，完成后补读全屋。
+  function flushRefresh() {
+    if (refreshRequested && !loading.value && !saving.value) {
+      refreshRequested = false
+      void syncHome()
+    }
+  }
 
   function activate(house: HomeView, target: FloorView) {
     home.value = house
@@ -219,6 +230,8 @@ export const useLayoutStore = defineStore('layout', () => {
       if (seq !== readSequence) return
       error.value = describeError(cause)
       status.value = 'error'
+    } finally {
+      if (floor.value) flushRefresh()
     }
   }
 
@@ -247,6 +260,7 @@ export const useLayoutStore = defineStore('layout', () => {
       return false
     } finally {
       provisioning.value = false
+      flushRefresh()
     }
   }
 
@@ -257,7 +271,7 @@ export const useLayoutStore = defineStore('layout', () => {
 
   async function syncHome(): Promise<void> {
     const current = floor.value
-    if (saving.value || loading.value) return
+    if (saving.value || loading.value) { refreshRequested = true; return }
     if (!current) {
       if (status.value === 'empty' || status.value === 'error') await initialize(true)
       return
@@ -266,14 +280,23 @@ export const useLayoutStore = defineStore('layout', () => {
     try {
       const updated = await fetchHome()
       if (!updated || seq !== readSequence || saving.value || current !== floor.value
-          || updated.revision <= current.homeRevision || updated.revision < (home.value?.revision ?? 0)) return
-      if (dirty.value || conflict.value) {
-        // 首页与场景按最新保存的版本展示。保留编辑基线，保存时仍可进行三方合并。
+          || updated.revision < current.homeRevision || updated.revision < (home.value?.revision ?? 0)) return
+      const next = updated.floors.find(entry => entry.id === current.id)
+      if (next && next.revision === current.revision) {
+        // 仅兄弟楼层变化，不中断当前画墙、识图或撤销历史。
         home.value = updated
+        floor.value = next
         return
       }
-      const next = updated.floors.find(entry => entry.id === current.id)
-      if (!next) return
+      if (dirty.value || conflict.value) {
+        home.value = updated
+        if (!next) conflict.value = null
+        return
+      }
+      if (!next) {
+        activate(updated, updated.floors[0])
+        return
+      }
       const oldSelection = selection.value
       activate(updated, next)
       selection.value = oldSelection
@@ -299,12 +322,20 @@ export const useLayoutStore = defineStore('layout', () => {
       error.value = describeError(cause)
       status.value = 'ready'
       return false
+    } finally {
+      flushRefresh()
     }
   }
 
   function rememberFloor(view: FloorView) {
     floor.value = view
     if (home.value && home.value.revision <= view.homeRevision) {
+      if (view.homeRevision > home.value.revision + 1) {
+        // 不以本层的单独响应伪造其他楼层的版本。漏掉事件时补读最新整屋。
+        refreshRequested = true
+        home.value.floors = home.value.floors.map(f => f.id === view.id ? view : f)
+        return
+      }
       home.value.revision = view.homeRevision
       home.value.floors = home.value.floors.map(entry => entry.id === view.id
         ? view : { ...entry, homeRevision: view.homeRevision })
@@ -345,7 +376,7 @@ export const useLayoutStore = defineStore('layout', () => {
   }
 
   async function save(): Promise<boolean> {
-    if (!floor.value || !draft.value || saving.value || loading.value || conflict.value) return false
+    if (!floor.value || !draft.value || saving.value || loading.value || conflict.value || archived.value) return false
     ++readSequence
     const base = floor.value
     const sent = draft.value
@@ -377,12 +408,12 @@ export const useLayoutStore = defineStore('layout', () => {
     } catch (cause) {
       error.value = describeError(cause)
       locateError(cause)
-      if (cause instanceof HttpError && cause.code === 'REVISION_CONFLICT') {
+      if (cause instanceof HttpError && (cause.code === 'REVISION_CONFLICT' || cause.code === 'FLOOR_NOT_FOUND')) {
         try {
           const latestHome = await fetchHome()
           const latest = latestHome?.floors.find(entry => entry.id === base.id)
+          if (latestHome) home.value = latestHome
           if (latest && latestHome) {
-            home.value = latestHome
             const { collisions } = mergeFloor(contentsOf(base), draft.value, latest)
             conflict.value = { latest, collisions }
           }
@@ -394,6 +425,33 @@ export const useLayoutStore = defineStore('layout', () => {
     } finally {
       status.value = 'ready'
       saving.value = false
+      flushRefresh()
+    }
+  }
+
+  async function recoverDraft() {
+    if (!archived.value || !home.value || !floor.value || !draft.value || loading.value || saving.value) return false
+    if (floors.value.length >= 100) {
+      error.value = '已有 100 个楼层，暂时无法另存。'
+      return false
+    }
+    const input = houseInput(home.value, settingsFor(home.value))
+    const copy = copyDraft(floor.value, draft.value)
+    input.floors.push(copy)
+    ++readSequence
+    status.value = 'loading'
+    try {
+      const saved = await saveHome(input)
+      activate(saved, saved.floors.find(f => f.id === copy.id)!)
+      await useDeviceStore().load()
+      return true
+    } catch (cause) {
+      error.value = describeError(cause)
+      refreshRequested = true
+      return false
+    } finally {
+      status.value = 'ready'
+      flushRefresh()
     }
   }
 
@@ -409,6 +467,7 @@ export const useLayoutStore = defineStore('layout', () => {
       await useDeviceStore().load()
     } finally {
       status.value = 'ready'
+      flushRefresh()
     }
   }
 
@@ -426,6 +485,7 @@ export const useLayoutStore = defineStore('layout', () => {
       await useDeviceStore().load()
     } finally {
       status.value = 'ready'
+      flushRefresh()
     }
   }
 
@@ -850,6 +910,8 @@ export const useLayoutStore = defineStore('layout', () => {
     appendItems,
     updateHouse,
     combineChanges,
+    archived,
+    recoverDraft,
     syncHome,
     beginGesture,
     endGesture,

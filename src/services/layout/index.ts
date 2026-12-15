@@ -66,7 +66,24 @@ export interface HomeFloorInput extends FloorContents {
   boundary: Point[]
 }
 
+export interface ArchiveImpact {
+  token: string
+  floorNames: string[]
+  roomCount: number
+  elementCount: number
+  deviceCount: number
+  sessionCount: number
+  sceneNames: string[]
+  actionCount: number
+}
+
+export function previewArchive(revision: number, removedFloorIds: string[]) {
+  return sendJson<ArchiveImpact>('POST', '/api/home/archive-preview', { revision, removedFloorIds })
+}
+
 export interface SaveHomeInput {
+  removedFloorIds?: string[]
+  archiveToken?: string
   name: string
   revision: number
   boundary: Point[]

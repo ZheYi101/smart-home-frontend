@@ -15,6 +15,8 @@ const rooms = computed(() => layoutStore.floors.flatMap(floor => floor.rooms.map
   id: room.id, name: layoutStore.floors.length > 1 ? floor.name + ' · ' + room.name : room.name,
 }))))
 
+const roomNames = computed(() => new Map(rooms.value.map(room => [room.id, room.name])))
+
 const form = reactive({
   roomId: '',
   indoorTemperature: '26',
@@ -106,11 +108,12 @@ function fillFromRoom(): void {
     <ul v-if="environment.length" class="environment__readings">
       <li v-for="reading in environment" :key="reading.roomId">
         <div class="environment__room">
-          <strong>{{ reading.roomName }}</strong>
-          <span v-if="reading.stale" class="pill pill--warn">数据陈旧</span>
+          <strong>{{ roomNames.get(reading.roomId) ?? reading.roomName }}</strong>
+          <span v-if="!reading.observedAt" class="hint">暂无读数</span>
+          <span v-else-if="reading.stale" class="pill pill--warn">读数已过期</span>
           <span v-else class="pill pill--good">有效</span>
         </div>
-        <p class="environment__values">
+        <p v-if="reading.observedAt" class="environment__values">
           室内 {{ reading.indoorTemperature ?? '—' }}°C ·
           室外 {{ reading.outdoorTemperature ?? '—' }}°C ·
           湿度 {{ reading.humidityPercent ?? '—' }}%

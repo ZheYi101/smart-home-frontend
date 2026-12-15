@@ -21,7 +21,7 @@ const { mergeFloor } = await moduleFor('utils/layoutMerge')
 const { itemCenter, itemFootprint, doorwayRoomPair } = await moduleFor('utils/geometry')
 const { slabGeometry, placeTags } = await moduleFor('utils/planProjection')
 const { wallPanels, surface } = await moduleFor('utils/sceneGeometry')
-const { houseInput, settingsFor } = await moduleFor('utils/house')
+const { copyDraft, houseInput, settingsFor, moveLevel, renumber } = await moduleFor('utils/house')
 const { copyItem, readItems, importProblem } = await moduleFor('utils/itemTransfer')
 const { parseCommand } = await moduleFor('utils/voiceCommand')
 const { HttpError } = await moduleFor('services/http/client')
@@ -837,4 +837,89 @@ test('识图密钥限定当前账号和目标服务，不写入本地存储', ()
     if (original) Object.defineProperty(globalThis, 'localStorage', original)
     else delete globalThis.localStorage
   }
+})
+
+test('重排和删除按楼层标识绑定原物品与版本，默认层名跟随编号', () => {
+  house.floors[0].name = '1 层'
+  house.floors[0].items.push(lamp)
+  house.floors.push({ ...floor(), id: 'b', name: '阁楼', revision: 9, rooms: [], walls: [], items: [] })
+  const settings = settingsFor(house)
+  moveLevel(settings.levels, 0, 1)
+  const input = houseInput(house, settings)
+  assert.deepEqual(input.floors.map(f => [f.id, f.name, f.revision]), [['b', '阁楼', 9], ['f', '2 层', 1]])
+  assert.deepEqual(input.floors[0].items, [])
+  assert.equal(input.floors[1].items[0].deviceId, 'd1')
+  settings.levels.splice(0, 1)
+  renumber(settings.levels)
+  assert.equal(settings.levels[0].name, '1 层')
+  assert.deepEqual(houseInput(house, settings).removedFloorIds, ['b'])
+  settings.levels[0].id = 'new'
+  assert.throws(() => houseInput(house, settings), /至少保留/)
+})
+
+test('跨层保存发生版本跳跃后补读整屋，其他楼层同步不替换当前草稿', async () => {
+  store.updateRoom('甲', { name: '本地修改' })
+  const old = store.draft
+  house = { ...home({ ...floor(), homeRevision: 2 }), floors: [
+    { ...floor(), homeRevision: 2 }, { ...floor(), id: 'b', revision: 8, homeRevision: 2 },
+  ] }
+  await store.syncHome()
+  assert.equal(store.draft, old)
+  assert.equal(store.canUndo, true)
+  request = (_, method, body) => {
+    assert.equal(method, 'PUT')
+    const result = { ...floor(), ...body, revision: 2, homeRevision: 4 }
+    house = { ...home(result), floors: [result, { ...floor(), id: 'b', revision: 9, homeRevision: 4 }] }
+    return response(result)
+  }
+  assert.ok(await store.save())
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(store.home.revision, 4)
+  assert.equal(store.floors[1].revision, 9)
+  assert.equal(store.rooms[0].name, '本地修改')
+})
+
+test('归档时空闲窗口切到保留层，脏草稿允许另存且不复用旧身份', async () => {
+  const saved = house
+  house = home({ ...floor(), id: 'b', name: '书房', homeRevision: 2 })
+  await store.syncHome()
+  assert.equal(store.floor.id, 'b')
+  assert.equal(store.archived, false)
+  store.updateRoom('甲', { name: '想保留的名字' })
+  house = home({ ...saved.floors[0], revision: 2, homeRevision: 3 })
+  await store.syncHome()
+  assert.equal(store.archived, true)
+  assert.equal(store.dirty, true)
+  assert.equal(await store.save(), false)
+  request = (path, method, body) => {
+    assert.equal(path, '/api/home')
+    assert.equal(method, 'PUT')
+    assert.equal(body.revision, 3)
+    assert.equal(body.floors[0].id, 'f')
+    assert.notEqual(body.floors[1].id, 'b')
+    assert.notEqual(body.floors[1].rooms[0].id, '甲')
+    house = { ...house, revision: 4, floors: body.floors.map(f => ({ ...f, homeRevision: 4, revision: 3 })) }
+    return response(house)
+  }
+  assert.ok(await store.recoverDraft())
+  assert.equal(store.archived, false)
+  assert.equal(store.dirty, false)
+  assert.equal(store.rooms[0].name, '想保留的名字')
+  assert.equal(store.floor.id, house.floors[1].id)
+})
+
+test('重建已归档层的草稿副本时，房间、墙和门窗引用指向副本，设备不复用', () => {
+  const initial = floor()
+  initial.items.push(lamp)
+  initial.doorways.push({ id: 'd', wallId: 'middle', roomIds: ['甲', '乙'], deviceId: 'old' })
+  initial.windows.push({ id: 'w', wallId: 'right', roomId: '乙' })
+  const copy = copyDraft(initial, initial)
+  assert.notEqual(copy.id, initial.id)
+  assert.equal(copy.items[0].deviceId, null)
+  assert.equal(copy.items[0].roomId, copy.rooms[0].id)
+  assert.equal(copy.doorways[0].deviceId, null)
+  assert.equal(copy.doorways[0].wallId, copy.walls[1].id)
+  assert.deepEqual(copy.doorways[0].roomIds, copy.rooms.map(r => r.id))
+  assert.equal(copy.windows[0].roomId, copy.rooms[1].id)
+  assert.equal(copy.windows[0].wallId, copy.walls[2].id)
 })

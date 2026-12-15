@@ -77,12 +77,14 @@ const snapEnabled = ref(true)
 const armedType = ref<ItemType | null>(null)
 const notice = ref('')
 const settingsOpen = ref(false)
+const recoverOpen = ref(false)
 const pendingFloor = ref<string | null>(null)
 let noticeTimer: number | undefined
 
 const toolHint = computed(() => tools.find(choice => choice.value === tool.value)?.hint ?? '')
-const canSave = computed(() => session.admin && dirty.value && !saving.value && !store.loading && !unfinished.value)
+const canSave = computed(() => session.admin && dirty.value && !store.archived && !saving.value && !store.loading && !unfinished.value)
 const saveState = computed(() => {
+  if (store.archived) return '本层已归档'
   if (unfinished.value) return '轮廓待闭合'
   if (saving.value) return '正在保存'
   if (dirty.value) return '有未保存改动'
@@ -254,6 +256,16 @@ function onKeyDown(event: KeyboardEvent): void {
   else if (event.key === 'ArrowDown') { event.preventDefault(); nudgeSelected(0, step) }
 }
 
+async function recover() {
+  if (await store.recoverDraft()) showStatus('已将草稿另存为新楼层。')
+  recoverOpen.value = false
+}
+
+function rememberLocation(id?: string) {
+  if (!id || route.name !== 'plan' || route.query.place || id === route.query.floor) return
+  void router.replace({ name: 'plan', query: { floor: id } })
+}
+
 async function changeFloor(event: Event): Promise<void> {
   const select = event.target as HTMLSelectElement
   const id = select.value
@@ -292,6 +304,8 @@ watch(() => store.floor?.id, (id, previous) => {
     canvas.value?.resetDrawing()
     trace.value = undefined
     assistOpen.value = false
+    recoverOpen.value = false
+    rememberLocation(id)
   }
 })
 
@@ -300,17 +314,18 @@ watch([() => route.query.place, () => catalog.itemTypes, () => store.floor?.id],
   const type = catalog.itemTypesById.get(typeId)
   if (type) armType(type)
   else showStatus('该模板已不可用，请重新选择。')
-  void router.replace({ name: 'plan' })
+  void router.replace({ name: 'plan', query: { floor: store.floor.id } })
 }, { immediate: true })
 
 onMounted(() => {
   void store.initialize()
   const target = route.query.floor
   if (typeof target === 'string' && target !== floor.value?.id && store.floors.some(f => f.id === target)) {
-    if (dirty.value) pendingFloor.value = target
-    else void store.setFloor(target)
-  }
-  if (target) void router.replace({ name: 'plan' })
+    if (dirty.value) {
+      pendingFloor.value = target
+      rememberLocation(floor.value?.id)
+    } else void store.setFloor(target).then(() => rememberLocation(floor.value?.id))
+  } else rememberLocation(floor.value?.id)
   window.addEventListener('beforeunload', warnDrawing)
   window.addEventListener('keydown', onKeyDown)
 })
@@ -329,6 +344,7 @@ onUnmounted(() => {
         <label class="plan__floor">
           <AppIcon name="layers" :size="17" />
           <select aria-label="编辑楼层" :title="floor?.name" :disabled="saving || store.loading || !floor" :value="floor?.id" @change="changeFloor">
+            <option v-if="store.archived && floor" :value="floor.id" disabled>{{ floor.name }} · 已归档</option>
             <option v-for="entry in floors" :key="entry.id" :value="entry.id">{{ entry.name }}</option>
           </select>
         </label>
@@ -369,6 +385,11 @@ onUnmounted(() => {
       </div>
     </div>
 
+    <div v-if="store.archived" class="plan__armed plan__archived" role="alert">
+      <span>另一窗口已归档本层，未保存的草稿还在。</span>
+      <AppButton size="sm" :disabled="store.loading || unfinished" @click="recoverOpen = true">另存为新楼层</AppButton>
+      <AppButton size="sm" variant="ghost" @click="pendingFloor = floors[0].id">切换楼层</AppButton>
+    </div>
     <div v-if="armedType" class="plan__armed" role="status">
       正在放置 <strong>{{ armedType.name }}</strong>
       <span class="hint">{{ armedType.widthCm }} × {{ armedType.depthCm }} × {{ armedType.heightCm }} cm</span>
@@ -426,6 +447,14 @@ onUnmounted(() => {
       </template>
     </AppDialog>
 
+    <AppDialog v-if="recoverOpen" title="另存为新楼层" :busy="store.loading" @close="recoverOpen = false">
+      <p>把当前草稿作为新楼层添加到顶层。智能物品将创建新设备，不继承已归档的设备状态、历史或场景。</p>
+      <template #footer>
+        <AppButton :disabled="store.loading" @click="recoverOpen = false">取消</AppButton>
+        <AppButton variant="primary" :loading="store.loading" @click="recover">确认另存</AppButton>
+      </template>
+    </AppDialog>
+
     <PhotoAssist v-if="assistOpen && floor && store.draft" @close="assistOpen = false" @applied="applied" />
 
     <HomeSettings v-if="settingsOpen && store.home" :home="store.home" :add-level="addLevel" @close="settingsOpen = false"
@@ -437,11 +466,12 @@ onUnmounted(() => {
       size="compact"
       @close="pendingFloor = null"
     >
-      <p class="hint">“{{ floor?.name }}”还有未保存的改动。要先保存再切换吗？</p>
+      <p v-if="store.archived" class="hint">切换后会丢弃当前草稿。要保留改动，请先返回本层并另存。</p>
+      <p v-else class="hint">“{{ floor?.name }}”还有未保存的改动。要先保存再切换吗？</p>
       <template #footer>
         <AppButton size="sm" variant="ghost" @click="pendingFloor = null">留在本层</AppButton>
         <AppButton size="sm" variant="danger" @click="confirmFloorSwitch()">放弃改动</AppButton>
-        <AppButton size="sm" variant="primary" @click="confirmFloorSwitch(true)">保存并切换</AppButton>
+        <AppButton v-if="!store.archived" size="sm" variant="primary" @click="confirmFloorSwitch(true)">保存并切换</AppButton>
       </template>
     </AppDialog>
   </section>

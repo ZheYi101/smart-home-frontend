@@ -123,6 +123,9 @@
     font-size: 12px;
   }
 
+  &__archived { flex-wrap: wrap; justify-content: center; }
+  &__archived ~ &__error { position: static; transform: none; margin: auto; }
+
   &__error {
     position: absolute;
     top: 60px;
