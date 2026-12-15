@@ -32,6 +32,7 @@ import type {
   WindowElement,
 } from '@/types/layout'
 import {
+  doorwayClearance,
   doorwayRoomPair,
   findItemRoom,
   itemFootprint,
@@ -40,9 +41,11 @@ import {
   polygonCoversPolygon,
   polygonCenter,
   reshapeWall,
+  spansOverlap,
   wallItemRooms,
   wallLength,
 } from '@/utils/geometry'
+import { footprintsOverlap } from '@/utils/overlap'
 import { recognizeRooms, type Detection } from '@/utils/roomDetection'
 import { copyDraft, houseInput, settingsFor } from '@/utils/house'
 import { createId, defaultProperties } from '@/utils/layoutDefaults'
@@ -625,6 +628,29 @@ export const useLayoutStore = defineStore('layout', () => {
     return findItemRoom(rooms.value, candidate, wall)
   }
 
+  function isCurtain(type: ItemType): boolean {
+    return type.category === 'curtain' || type.id === 'builtin.curtain'
+  }
+
+  function curtainHasWindow(type: ItemType, wallId: string, offsetCm: number, widthCm: number): boolean {
+    if (!isCurtain(type)) return true
+    return windows.value.some(window => window.wallId === wallId
+      && spansOverlap(offsetCm, widthCm, window.offsetCm, window.widthCm))
+  }
+
+  function blockedByDoorway(footprint: Point[]): boolean {
+    return doorways.value.some(doorway => {
+      const wall = wallById(doorway.wallId)
+      return !!wall && footprintsOverlap(footprint, doorwayClearance(wall, doorway))
+    })
+  }
+
+  function wallMountZ(type: ItemType, wall: Wall): number {
+    // 窗帘和通高挂件从地面垂挂，其余墙挂设备默认安装在成人视线以上的高度。
+    if (type.category === 'curtain' || type.heightCm >= wall.heightCm * 0.6) return type.heightCm / 2
+    return Math.min(wall.heightCm - type.heightCm / 2, 210)
+  }
+
   function addItem(type: ItemType, target: { point?: Point; wall?: Wall; offsetCm?: number }): PlaceResult<Item> {
     if (!draft.value) return { error: '布局尚未加载' }
     const anchorType: AnchorType = type.defaultAnchorType
@@ -658,11 +684,14 @@ export const useLayoutStore = defineStore('layout', () => {
       const roomId = room.id
       const top = room.floorOffsetCm + type.heightCm
       if (top > wall.heightCm + 0.01) return { error: '物品高出墙顶' }
+      if (!curtainHasWindow(type, wall.id, target.offsetCm, type.widthCm)) {
+        return { error: '窗帘需要安装在窗户所在的墙段' }
+      }
       candidate = {
         ...base,
         roomId,
         wallId: wall.id,
-        position: { offsetCm: target.offsetCm, zCm: type.heightCm / 2 } satisfies WallPosition,
+        position: { offsetCm: target.offsetCm, zCm: wallMountZ(type, wall) } satisfies WallPosition,
       }
     } else {
       if (!target.point) return { error: '请选择放置位置' }
@@ -673,6 +702,7 @@ export const useLayoutStore = defineStore('layout', () => {
       const room = rooms.value.find(candidateRoom =>
         polygonCoversPolygon(candidateRoom.vertices, itemFootprint(item)))
       if (!room) return { error: '物品需要完整落在同一房间内' }
+      if (blockedByDoorway(itemFootprint(item))) return { error: '门口需要留出通行空间' }
       candidate = { ...item, roomId: room.id }
       if (type.heightCm > room.ceilingHeightCm) return { error: '物品高出房间净高' }
     }
@@ -700,6 +730,7 @@ export const useLayoutStore = defineStore('layout', () => {
       const room = rooms.value.find(candidateRoom =>
         polygonCoversPolygon(candidateRoom.vertices, itemFootprint(next)))
       if (!room) return false
+      if (blockedByDoorway(itemFootprint(next))) return false
       next.roomId = room.id
     } else {
       const wall = wallById(next.wallId)
@@ -707,6 +738,9 @@ export const useLayoutStore = defineStore('layout', () => {
       const offset = (position as WallPosition).offsetCm
       if (offset - item.dimensions.widthCm / 2 < 0
         || offset + item.dimensions.widthCm / 2 > wallLength(wall)) return false
+      if (item.itemTypeId === 'builtin.curtain'
+        && !windows.value.some(window => window.wallId === wall.id
+          && spansOverlap(offset, item.dimensions.widthCm, window.offsetCm, window.widthCm))) return false
       const room = findItemRoom(rooms.value, next, wall)
       if (!room) return false
       const top = (position as WallPosition).zCm + item.dimensions.heightCm / 2
@@ -771,6 +805,8 @@ export const useLayoutStore = defineStore('layout', () => {
       widthCm,
       bottomCm: 0,
       heightCm,
+      // 默认开向门洞另一侧的房间，铰链靠起点端；可在检查器里换开向和铰链端。
+      swing: { roomId: pair[1], hinge: 'start' },
       deviceId: null,
     }
     apply(contents => { contents.doorways.push(doorway) })
@@ -810,8 +846,15 @@ export const useLayoutStore = defineStore('layout', () => {
 
   function updateDoorway(doorwayId: string, changes: Partial<Doorway>, history = true): void {
     apply(contents => {
-      contents.doorways = contents.doorways.map(doorway =>
-        doorway.id === doorwayId ? { ...doorway, ...changes } : doorway)
+      contents.doorways = contents.doorways.map(doorway => {
+        if (doorway.id !== doorwayId) return doorway
+        const next = { ...doorway, ...changes }
+        // 换房间后旧的开向可能不再属于门洞两侧，退回默认的另一侧。
+        if (next.swing?.roomId && !next.roomIds.includes(next.swing.roomId)) {
+          next.swing = { ...next.swing, roomId: next.roomIds[1] ?? null }
+        }
+        return next
+      })
     }, history)
   }
 
@@ -841,8 +884,13 @@ export const useLayoutStore = defineStore('layout', () => {
       const pair = doorwayRoomPair(rooms.value, wall, offsetCm, opening.widthCm)
       if (!pair) return false
       apply(contents => {
-        contents.doorways = contents.doorways.map(item =>
-          item.id === openingId ? { ...item, wallId: wall.id, offsetCm, roomIds: pair } : item)
+        contents.doorways = contents.doorways.map(item => {
+          if (item.id !== openingId) return item
+          const swing = item.swing?.roomId && !pair.includes(item.swing.roomId)
+            ? { ...item.swing, roomId: pair[1] }
+            : item.swing
+          return { ...item, wallId: wall.id, offsetCm, roomIds: pair, swing }
+        })
       }, history)
       return true
     }

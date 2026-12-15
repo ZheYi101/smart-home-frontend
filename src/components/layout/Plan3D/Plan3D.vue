@@ -29,8 +29,8 @@ import '@babylonjs/core/Shaders/outline.vertex'
 import '@babylonjs/core/Shaders/outline.fragment'
 import '@babylonjs/core/Rendering/outlineRenderer'
 import { surface, wallPanels } from '@/utils/sceneGeometry'
-import type { Item, Room, Selection, LayoutElement, Point, FloorView } from '@/types/layout'
-import { pointOnWall, wallAngleDeg, itemCenter } from '@/utils/geometry'
+import type { Item, Room, Selection, LayoutElement, Point, FloorView, Opening, Wall } from '@/types/layout'
+import { adjacentRoomIds, clampValue, pointOnWall, rotatePoint, wallAngleDeg, itemCenter } from '@/utils/geometry'
 
 const colors = {
   canvas: '#F4F1EBFF',
@@ -47,7 +47,7 @@ const props = defineProps<{
   preview?: boolean
 }>()
 const emit = defineEmits<{ pick: [target: Selection | null]; floor: [id: string]; unavailable: [] }>()
-const apart = ref(true)
+const apart = ref(false)
 const levels = computed(() => levelsOf(props.floors, apart.value))
 const elements = computed(() => levels.value.flatMap(entry => entry.elements))
 const stacked = computed(() => levels.value.length > 1)
@@ -70,7 +70,8 @@ type DeviceTag = { element: LayoutElement; x: number; y: number; color: string; 
 const tags = ref<Array<DeviceTag & { anchorX: number; anchorY: number }>>([])
 const dense = computed(() => !!props.panorama &&
   (stacked.value || elements.value.filter(element => element.deviceId).length > 3))
-const cutaway = ref(true)
+// 户型页默认显示真实墙高，矮墙才看得出来；“低墙预览”按需开启。全景需要看进室内，默认剖切。
+const cutaway = ref(!!props.panorama)
 const models = new Map<string, VertexData>()
 const profiles = new Map<string, string>()
 let camera: ArcRotateCamera | undefined
@@ -89,6 +90,36 @@ let rebuildTimer: number | undefined
 let resizeObserver: ResizeObserver | undefined
 const meshes = new Map<string, Mesh>()
 const materials = new Map<string, StandardMaterial>()
+// 门窗闭合时的位置与铰链端，开门/开窗时按设备状态绕铰链转动。
+interface OpeningPose {
+  center: Point
+  hinge: Point
+  angle: number
+  hingeStart: boolean
+  side: number
+}
+const openingPoses = new Map<string, OpeningPose>()
+// 推拉窗的两扇与轨道深度，开窗时活动扇沿墙平移盖过固定扇。
+interface WindowPose {
+  center: Point
+  angle: number
+  width: number
+  track: number
+  y: number
+}
+const windowPoses = new Map<string, WindowPose>()
+
+function placeSash(mesh: Mesh, center: Point, angleDeg: number, along: number, across: number, y: number) {
+  const radians = angleDeg * Math.PI / 180
+  const ux = Math.cos(radians)
+  const uy = Math.sin(radians)
+  mesh.position.set(
+    (center.xCm + ux * along - uy * across) / 100,
+    y,
+    (center.yCm + uy * along + ux * across) / 100,
+  )
+  mesh.rotation.y = -radians
+}
 
 function fitProjection() {
   if (!camera || !canvas.value || !overhead.value) return
@@ -197,6 +228,28 @@ function disposeMesh(id: string): void {
   meshes.get(id)?.dispose()
   meshes.delete(id)
   profiles.delete(id)
+}
+
+/** 门窗以哪一端为铰链、朝墙的哪一侧打开，闭合时回到墙洞中央。 */
+function openingPose(opening: Opening, wall: Wall, floor: FloorView): OpeningPose {
+  const half = opening.widthCm / 2
+  const hingeStart = opening.elementKind === 'doorway'
+    ? (opening.swing?.hinge ?? 'start') === 'start'
+    : true
+  const sides = adjacentRoomIds(floor.rooms, wall, opening.offsetCm, opening.widthCm)
+  // 门按“开向房间”打开；窗户向外开，避开室内家具。
+  const roomId = opening.elementKind === 'doorway'
+    ? opening.swing?.roomId ?? opening.roomIds[1] ?? null
+    : opening.roomId ?? null
+  let side = roomId && roomId === sides.negative ? -1 : 1
+  if (opening.elementKind === 'window') side = -side
+  return {
+    center: pointOnWall(wall, opening.offsetCm),
+    hinge: pointOnWall(wall, opening.offsetCm + (hingeStart ? -half : half)),
+    angle: wallAngleDeg(wall),
+    hingeStart,
+    side,
+  }
 }
 
 function model(id: string, width: number, height: number, depth: number, key = 'wall'): Mesh {
@@ -351,12 +404,33 @@ function syncLevel(keep: Set<string>, floor: FloorView, lift: number) {
     })
     for (const opening of holes) {
       const id = opening.elementKind + ':' + opening.id
+      if (opening.elementKind === 'window') {
+        // 推拉窗：左扇固定，右扇开窗时沿墙向左平移盖过左扇。
+        const spot = pointOnWall(wall, opening.offsetCm)
+        const track = wall.thicknessCm * .23
+        const angle = wallAngleDeg(wall)
+        for (const side of ['a', 'b']) {
+          const sashId = id + ':' + side
+          keep.add(sashId)
+          const sash = model(sashId, opening.widthCm / 2, opening.heightCm, wall.thicknessCm * .46, 'window-sash')
+          sash.metadata = { kind: 'window', id: opening.id, wallId: wall.id, floorId: floor.id }
+          placeSash(sash, spot, angle, side === 'a' ? -opening.widthCm / 4 : opening.widthCm / 4,
+            side === 'a' ? -track : track, (lift + opening.bottomCm + opening.heightCm / 2) / 100)
+        }
+        windowPoses.set(id, {
+          center: spot, angle, width: opening.widthCm, track,
+          y: (lift + opening.bottomCm + opening.heightCm / 2) / 100,
+        })
+        continue
+      }
       keep.add(id)
       const center = pointOnWall(wall, opening.offsetCm)
-      const mesh = model(id, opening.widthCm, opening.heightCm, wall.thicknessCm * 0.9, renderKey(opening))
+      // 开口与墙体同厚，略微加宽避免两个面重合产生缝隙或闪烁。
+      const mesh = model(id, opening.widthCm, opening.heightCm, wall.thicknessCm + 0.4, renderKey(opening))
       mesh.position.set(center.xCm / 100, (lift + opening.bottomCm + opening.heightCm / 2) / 100, center.yCm / 100)
       mesh.rotation.y = angle
       mesh.metadata = { kind: opening.elementKind, id: opening.id, wallId: wall.id, floorId: floor.id }
+      openingPoses.set(id, openingPose(opening, wall, floor))
     }
   }
 
@@ -396,6 +470,7 @@ function syncLevel(keep: Set<string>, floor: FloorView, lift: number) {
 function syncScene(): void {
   if (!scene) return
   wallViews.length = 0
+  openingPoses.clear()
   const keep = new Set<string>()
   for (const { floor, lift } of levels.value) syncLevel(keep, floor, lift)
   for (const id of [...meshes.keys()]) {
@@ -411,16 +486,47 @@ function applyDeviceStates(): void {
   reproject = true
   const used = new Set<string>()
   for (const element of elements.value) {
-    const mesh = meshes.get(element.elementKind + ':' + element.id)
-    if (!mesh) continue
     const state = element.deviceId ? devices.value[element.deviceId] : undefined
     const { key, color, glow } = surface(element, state)
+    const isWindow = element.elementKind === 'window'
+    const targets = (isWindow
+      ? [meshes.get('window:' + element.id + ':a'), meshes.get('window:' + element.id + ':b')]
+      : [meshes.get(element.elementKind + ':' + element.id)])
+      .filter((entry): entry is Mesh => !!entry)
+    if (!targets.length) continue
     meshes.get('light:' + element.id)?.setEnabled(glow > 0)
     used.add(key)
     const material = materialFor(key, color)
     material.diffuseColor = Color3.FromHexString(color)
     material.emissiveColor = material.diffuseColor.scale(glow)
-    mesh.material = material
+    for (const mesh of targets) mesh.material = material
+    const opening = state?.values.opening
+    if (isWindow) {
+      // 推拉窗：固定扇不动，活动扇按开合度向左滑过固定扇。
+      const pose = windowPoses.get('window:' + element.id)
+      if (!pose) continue
+      const amount = clampValue(Number(opening ?? 0), 0, 100) / 100
+      placeSash(targets[0], pose.center, pose.angle, -pose.width / 4, -pose.track, pose.y)
+      placeSash(targets[1], pose.center, pose.angle, pose.width / 4 - pose.width / 2 * amount, pose.track, pose.y)
+      continue
+    }
+    const mesh = targets[0]
+    if (element.elementKind === 'item') {
+      // 窗帘用横向收拢表示开合，其余物品按实际宽度还原。
+      const widthCm = element.dimensions.widthCm
+      mesh.scaling.x = element.itemTypeId === 'builtin.curtain' && typeof opening === 'number'
+        ? widthCm / 100 * Math.max(.18, 1 - Math.min(100, Math.max(0, opening)) / 125)
+        : widthCm / 100
+    }
+    const pose = openingPoses.get(element.elementKind + ':' + element.id)
+    if (!pose) continue
+    // 门按开关状态绕铰链转到开向一侧，关闭时回到墙洞中央。
+    const amount = state?.values.open === true ? 72 : 0
+    const delta = amount * (pose.hingeStart ? pose.side : -pose.side)
+    const center = rotatePoint(pose.center, pose.hinge, delta)
+    mesh.position.x = center.xCm / 100
+    mesh.position.z = center.yCm / 100
+    mesh.rotation.y = -(pose.angle + delta) * Math.PI / 180
   }
   for (const [key, material] of materials) {
     if ((key.startsWith('device:') || key.startsWith('static:')) && !used.has(key)) {
@@ -568,8 +674,8 @@ onUnmounted(() => {
           :aria-label="apart ? '合拢楼层' : '分开展示'" :aria-pressed="apart" @click="apart = !apart">
           <AppIcon name="layers" />
         </AppButton>
-        <AppButton size="icon" variant="ghost" :title="cutaway ? '完整墙体' : '低墙预览'" :aria-pressed="!cutaway"
-          :aria-label="cutaway ? '完整墙体' : '低墙预览'" @click="cutaway = !cutaway"><AppIcon name="wall" /></AppButton>
+        <AppButton size="icon" variant="ghost" :title="cutaway ? '低墙预览' : '完整墙体'" :aria-pressed="cutaway"
+          :aria-label="cutaway ? '低墙预览' : '完整墙体'" @click="cutaway = !cutaway"><AppIcon name="wall" /></AppButton>
         <AppButton v-if="!preview" size="icon" variant="ghost" :title="annotations ? '隐藏标注' : '显示标注'"
           :aria-label="annotations ? '隐藏标注' : '显示标注'" :aria-pressed="annotations" @click="annotations = !annotations">
           <AppIcon name="pin" />
@@ -579,9 +685,12 @@ onUnmounted(() => {
         <AppButton size="icon" variant="ghost" aria-label="缩小" title="缩小" @click="zoomBy(1/.81)"><AppIcon name="minus" /></AppButton>
       </div>
       <div v-else-if="!panorama" class="plan-3d__tools">
+        <AppButton v-if="stacked" size="sm" :aria-pressed="apart" @click="apart = !apart">
+          {{ apart ? '拼接楼层' : '分开楼层' }}
+        </AppButton>
         <AppButton size="sm" @click="setView(!overhead)">{{ overhead ? '立体视角' : '俯视' }}</AppButton>
-        <AppButton size="sm" :aria-pressed="!cutaway" @click="cutaway = !cutaway">
-          {{ cutaway ? '完整墙体' : '低墙预览' }}
+        <AppButton size="sm" :aria-pressed="cutaway" @click="cutaway = !cutaway">
+          {{ cutaway ? '低墙预览' : '完整墙体' }}
         </AppButton>
         <AppButton size="sm" :aria-pressed="annotations" @click="annotations = !annotations">
           {{ annotations ? '隐藏标注' : '设备标注' }}

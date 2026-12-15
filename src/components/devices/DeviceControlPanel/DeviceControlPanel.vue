@@ -27,6 +27,20 @@ const deviceType = computed(() => (device.value
   : null))
 const capabilities = computed(() => deviceType.value?.capabilities ?? [])
 const busy = computed(() => Boolean(pending.value[props.deviceId]))
+const locked = computed(() => Boolean(device.value?.values.locked))
+const opened = computed(() => {
+  const opening = device.value?.values.opening
+  return (typeof opening === 'number' && opening > 0) || device.value?.values.open === true
+})
+const lockHint = computed(() => {
+  if (locked.value) return '设备已锁定，需先解锁才能打开。'
+  if (opened.value) return '设备开启中，需先关闭才能上锁。'
+  return ''
+})
+function lockedOut(capability: DeviceCapability): boolean {
+  if (locked.value && (capability.key === 'opening' || capability.key === 'open')) return true
+  return capability.key === 'locked' && opened.value
+}
 const feedback = ref('')
 const history = ref<DeviceHistoryEntry[]>([])
 const historyLoading = ref(false)
@@ -57,6 +71,7 @@ async function send(capability: DeviceCapability, value: unknown) {
   if (result.status === 'succeeded') feedback.value = '已完成'
   else if (result.status === 'timed_out') feedback.value = result.reason ?? '等待确认超时'
   else feedback.value = result.reason ? `失败：${result.reason}` : '执行失败'
+  return result
 }
 
 function toggle(capability: DeviceCapability) {
@@ -77,6 +92,17 @@ function onNumberChange(capability: DeviceCapability, event: Event) {
   input.value = String(device.value?.values[capability.key] ?? '')
   if (valid) void send(capability, value)
   else feedback.value = '请输入范围内的数值，已恢复确认值。'
+}
+
+async function onRangeChange(capability: DeviceCapability, event: Event) {
+  const input = event.target as HTMLInputElement
+  const value = input.valueAsNumber
+  if (!Number.isFinite(value)) return
+  const id = props.deviceId
+  const result = await send(capability, value)
+  if (id === props.deviceId && result?.status !== 'succeeded') {
+    input.value = String(device.value?.values[capability.key] ?? 0)
+  }
 }
 
 async function loadHistory() {
@@ -116,6 +142,7 @@ function formatTime(value: string): string {
     </header>
 
     <p class="hint">更新于 {{ formatTime(device.updatedAt) }}</p>
+    <p v-if="lockHint" class="hint" role="status">{{ lockHint }}</p>
     <p v-if="!capabilities.length" class="hint">该设备类型没有可控制的能力。</p>
 
     <div v-else class="control__rows">
@@ -129,7 +156,7 @@ function formatTime(value: string): string {
             v-if="capability.valueType === 'boolean'"
             size="sm"
             :variant="device.values[capability.key] === true ? 'soft' : 'secondary'"
-            :disabled="!device.online || busy"
+            :disabled="!device.online || busy || lockedOut(capability)"
             @click="toggle(capability)"
           >
             {{ capability.key === 'locked' ? (device.values.locked ? '解锁' : '上锁') : (device.values[capability.key] ? '关闭' : '开启') }}
@@ -139,11 +166,21 @@ function formatTime(value: string): string {
             class="select control__input"
             :aria-label="capabilityLabel(capability.key)"
             :value="String(device.values[capability.key] ?? '')"
-            :disabled="!device.online || busy"
+            :disabled="!device.online || busy || lockedOut(capability)"
             @change="onSelect(capability, $event)"
           >
             <option v-for="option in capability.options ?? []" :key="option" :value="option">{{ optionLabel(option) }}</option>
           </select>
+          <div v-else-if="capability.key === 'opening'" class="control__range">
+            <input
+              :aria-label="capabilityLabel(capability.key)"
+              type="range" min="0" max="100" step="1"
+              :value="Number(device.values[capability.key] ?? 0)"
+              :disabled="!device.online || busy || lockedOut(capability)"
+              @change="onRangeChange(capability, $event)"
+            />
+            <span class="hint">{{ Number(device.values[capability.key] ?? 0) }}%</span>
+          </div>
           <input
             v-else
             class="input control__input"
@@ -152,7 +189,7 @@ function formatTime(value: string): string {
             :min="capability.minimum ?? undefined"
             :max="capability.maximum ?? undefined"
             :value="Number(device.values[capability.key] ?? 0)"
-            :disabled="!device.online || busy"
+            :disabled="!device.online || busy || lockedOut(capability)"
             @change="onNumberChange(capability, $event)"
           />
         </template>

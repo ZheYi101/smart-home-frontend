@@ -113,7 +113,8 @@ export function copyDraft(floor: FloorView, draft: FloorContents): HomeFloorInpu
     items: draft.items.map(i => ({ ...i, id: createId('item'), deviceId: null, roomId: roomId(i.roomId),
       wallId: i.wallId && wallId(i.wallId) })),
     doorways: draft.doorways.map(d => ({ ...d, id: createId('doorway'), deviceId: null, wallId: wallId(d.wallId),
-      roomIds: d.roomIds.map(roomId) })),
+      roomIds: d.roomIds.map(roomId),
+      swing: d.swing ? { ...d.swing, roomId: d.swing.roomId ? roomId(d.swing.roomId) : null } : d.swing })),
     windows: draft.windows.map(w => ({ ...w, id: createId('window'), deviceId: null, wallId: wallId(w.wallId),
       roomId: w.roomId && roomId(w.roomId) })),
   }
