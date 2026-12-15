@@ -99,6 +99,27 @@ interface OpeningPose {
   side: number
 }
 const openingPoses = new Map<string, OpeningPose>()
+// 推拉窗的两扇与轨道深度，开窗时活动扇沿墙平移盖过固定扇。
+interface WindowPose {
+  center: Point
+  angle: number
+  width: number
+  track: number
+  y: number
+}
+const windowPoses = new Map<string, WindowPose>()
+
+function placeSash(mesh: Mesh, center: Point, angleDeg: number, along: number, across: number, y: number) {
+  const radians = angleDeg * Math.PI / 180
+  const ux = Math.cos(radians)
+  const uy = Math.sin(radians)
+  mesh.position.set(
+    (center.xCm + ux * along - uy * across) / 100,
+    y,
+    (center.yCm + uy * along + ux * across) / 100,
+  )
+  mesh.rotation.y = -radians
+}
 
 function fitProjection() {
   if (!camera || !canvas.value || !overhead.value) return
@@ -383,6 +404,25 @@ function syncLevel(keep: Set<string>, floor: FloorView, lift: number) {
     })
     for (const opening of holes) {
       const id = opening.elementKind + ':' + opening.id
+      if (opening.elementKind === 'window') {
+        // 推拉窗：左扇固定，右扇开窗时沿墙向左平移盖过左扇。
+        const spot = pointOnWall(wall, opening.offsetCm)
+        const track = wall.thicknessCm * .23
+        const angle = wallAngleDeg(wall)
+        for (const side of ['a', 'b']) {
+          const sashId = id + ':' + side
+          keep.add(sashId)
+          const sash = model(sashId, opening.widthCm / 2, opening.heightCm, wall.thicknessCm * .46, 'window-sash')
+          sash.metadata = { kind: 'window', id: opening.id, wallId: wall.id, floorId: floor.id }
+          placeSash(sash, spot, angle, side === 'a' ? -opening.widthCm / 4 : opening.widthCm / 4,
+            side === 'a' ? -track : track, (lift + opening.bottomCm + opening.heightCm / 2) / 100)
+        }
+        windowPoses.set(id, {
+          center: spot, angle, width: opening.widthCm, track,
+          y: (lift + opening.bottomCm + opening.heightCm / 2) / 100,
+        })
+        continue
+      }
       keep.add(id)
       const center = pointOnWall(wall, opening.offsetCm)
       // 开口与墙体同厚，略微加宽避免两个面重合产生缝隙或闪烁。
@@ -446,28 +486,42 @@ function applyDeviceStates(): void {
   reproject = true
   const used = new Set<string>()
   for (const element of elements.value) {
-    const mesh = meshes.get(element.elementKind + ':' + element.id)
-    if (!mesh) continue
     const state = element.deviceId ? devices.value[element.deviceId] : undefined
     const { key, color, glow } = surface(element, state)
+    const isWindow = element.elementKind === 'window'
+    const targets = (isWindow
+      ? [meshes.get('window:' + element.id + ':a'), meshes.get('window:' + element.id + ':b')]
+      : [meshes.get(element.elementKind + ':' + element.id)])
+      .filter((entry): entry is Mesh => !!entry)
+    if (!targets.length) continue
     meshes.get('light:' + element.id)?.setEnabled(glow > 0)
     used.add(key)
     const material = materialFor(key, color)
     material.diffuseColor = Color3.FromHexString(color)
     material.emissiveColor = material.diffuseColor.scale(glow)
-    mesh.material = material
-    // 缩放按元素实际尺寸换算；只有窗帘用横向收拢表示开合，窗户保持整宽填满墙洞。
+    for (const mesh of targets) mesh.material = material
     const opening = state?.values.opening
-    const widthCm = element.elementKind === 'item' ? element.dimensions.widthCm : element.widthCm
-    mesh.scaling.x = element.itemTypeId === 'builtin.curtain' && typeof opening === 'number'
-      ? widthCm / 100 * Math.max(.18, 1 - Math.min(100, Math.max(0, opening)) / 125)
-      : widthCm / 100
+    if (isWindow) {
+      // 推拉窗：固定扇不动，活动扇按开合度向左滑过固定扇。
+      const pose = windowPoses.get('window:' + element.id)
+      if (!pose) continue
+      const amount = clampValue(Number(opening ?? 0), 0, 100) / 100
+      placeSash(targets[0], pose.center, pose.angle, -pose.width / 4, -pose.track, pose.y)
+      placeSash(targets[1], pose.center, pose.angle, pose.width / 4 - pose.width / 2 * amount, pose.track, pose.y)
+      continue
+    }
+    const mesh = targets[0]
+    if (element.elementKind === 'item') {
+      // 窗帘用横向收拢表示开合，其余物品按实际宽度还原。
+      const widthCm = element.dimensions.widthCm
+      mesh.scaling.x = element.itemTypeId === 'builtin.curtain' && typeof opening === 'number'
+        ? widthCm / 100 * Math.max(.18, 1 - Math.min(100, Math.max(0, opening)) / 125)
+        : widthCm / 100
+    }
     const pose = openingPoses.get(element.elementKind + ':' + element.id)
     if (!pose) continue
-    // 门用开关状态、窗户用开合度，绕铰链转到开向一侧；关闭时回到墙洞中央。
-    const amount = element.elementKind === 'doorway'
-      ? state?.values.open === true ? 72 : 0
-      : clampValue(Number(opening ?? 0), 0, 100) / 100 * 65
+    // 门按开关状态绕铰链转到开向一侧，关闭时回到墙洞中央。
+    const amount = state?.values.open === true ? 72 : 0
     const delta = amount * (pose.hingeStart ? pose.side : -pose.side)
     const center = rotatePoint(pose.center, pose.hinge, delta)
     mesh.position.x = center.xCm / 100

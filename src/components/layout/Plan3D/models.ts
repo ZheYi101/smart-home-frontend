@@ -132,6 +132,12 @@ export function modelData(key: string): VertexData {
       for (const x of [-.482, 0, .482]) block(.036, 1, .87, x, 0, 0, .62)
       for (const y of [-.475, .475]) block(1, .05, 1, 0, y, 0, .71)
       break
+    case 'window-sash':
+      // 推拉窗的单扇：四周框加一块玻璃，两扇并排时中间自然形成双框。
+      block(1, 1, .24, 0, 0, 0, 1.16)
+      for (const x of [-.47, .47]) block(.06, 1, .86, x, 0, 0, .62)
+      for (const y of [-.475, .475]) block(1, .05, 1, 0, y, 0, .71)
+      break
     default:
       block(1, 1, 1)
   }
