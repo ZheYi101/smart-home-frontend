@@ -1,6 +1,30 @@
-import type { FloorContents, Item, Point, Room, Wall } from '@/types/layout'
+import type { Doorway, FloorContents, Item, Point, Room, Wall } from '@/types/layout'
 
 const GEOMETRY_EPSILON = 1e-7
+export const DOORWAY_CLEARANCE_CM = 60
+
+export function spansOverlap(aOffset: number, aWidth: number, bOffset: number, bWidth: number): boolean {
+  return Math.min(aOffset + aWidth / 2, bOffset + bWidth / 2)
+    - Math.max(aOffset - aWidth / 2, bOffset - bWidth / 2) > GEOMETRY_EPSILON
+}
+
+/** 门口沿墙全宽、向两侧各留出通行深度，用于禁止家具堵门。 */
+export function doorwayClearance(wall: Wall, doorway: Doorway): Point[] {
+  const length = wallLength(wall) || 1
+  const ux = (wall.end.xCm - wall.start.xCm) / length
+  const uy = (wall.end.yCm - wall.start.yCm) / length
+  const nx = -uy
+  const ny = ux
+  const center = pointOnWall(wall, doorway.offsetCm)
+  const half = doorway.widthCm / 2
+  const depth = wall.thicknessCm / 2 + DOORWAY_CLEARANCE_CM
+  return [
+    { xCm: center.xCm - ux * half - nx * depth, yCm: center.yCm - uy * half - ny * depth },
+    { xCm: center.xCm + ux * half - nx * depth, yCm: center.yCm + uy * half - ny * depth },
+    { xCm: center.xCm + ux * half + nx * depth, yCm: center.yCm + uy * half + ny * depth },
+    { xCm: center.xCm - ux * half + nx * depth, yCm: center.yCm - uy * half + ny * depth },
+  ]
+}
 
 export function wallVector(wall: Wall): Point {
   return { xCm: wall.end.xCm - wall.start.xCm, yCm: wall.end.yCm - wall.start.yCm }
