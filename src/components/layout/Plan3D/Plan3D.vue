@@ -288,7 +288,7 @@ function syncLevel(keep: Set<string>, floor: FloorView, lift: number) {
     const angle = -wallAngleDeg(wall) * Math.PI / 180
     const blocks = wallPanels(wall, holes)
     const normal = props.panorama && cutaway.value && !stacked.value ? insideNormal(floor, wall) : null
-    const highItem = props.panorama && cutaway.value && floor.items.some(item =>
+    const highItem = cutaway.value && floor.items.some(item =>
       item.wallId === wall.id && elevationOf(item) + item.dimensions.heightCm / 2 > 92)
     const adjust: Array<(raised: boolean) => void> = []
     for (const [index, block] of blocks.entries()) {

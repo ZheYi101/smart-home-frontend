@@ -639,7 +639,7 @@ const openingWarning = computed(() => {
           <p class="inspector__home">{{ home?.name ?? '我的家' }}</p>
           <p class="inspector__meta">{{ floor?.name ?? '楼层' }} · 层高 {{ floor?.heightCm ?? '-' }} cm</p>
           <p class="inspector__meta">楼层面积 {{ floorAreaM2.toFixed(2) }} m² · {{ rooms.length }} 个房间</p>
-          <p :class="['pill', saveState === '已保存' ? 'pill--good' : 'pill--warn']">{{ saveState }}</p>
+          <p class="inspector__save-note">{{ saveState }}</p>
         </div>
         <p class="inspector__eyebrow">房间统计</p>
         <ul v-if="roomStats.length" class="inspector__rooms">
@@ -650,7 +650,7 @@ const openingWarning = computed(() => {
             </button>
           </li>
         </ul>
-        <p v-else class="hint">还没有房间。用“画墙”围合后点“识别房间”，或用“画房间”直接勾勒轮廓。</p>
+        <p v-else class="hint">还没有房间。用“画墙”围合后点“识别房间”，用“画房间”勾勒轮廓，也可以点“拍照画房”导入图纸或照片。</p>
         <p class="hint">在画布中点选房间、墙体、门窗或物品，可在此检查并修改属性。</p>
       </template>
       <template v-if="controlled">
