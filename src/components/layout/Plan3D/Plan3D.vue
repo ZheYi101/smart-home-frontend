@@ -70,7 +70,8 @@ type DeviceTag = { element: LayoutElement; x: number; y: number; color: string; 
 const tags = ref<Array<DeviceTag & { anchorX: number; anchorY: number }>>([])
 const dense = computed(() => !!props.panorama &&
   (stacked.value || elements.value.filter(element => element.deviceId).length > 3))
-const cutaway = ref(true)
+// 户型页默认显示真实墙高，矮墙才看得出来；“低墙预览”按需开启。全景需要看进室内，默认剖切。
+const cutaway = ref(!!props.panorama)
 const models = new Map<string, VertexData>()
 const profiles = new Map<string, string>()
 let camera: ArcRotateCamera | undefined
@@ -353,7 +354,8 @@ function syncLevel(keep: Set<string>, floor: FloorView, lift: number) {
       const id = opening.elementKind + ':' + opening.id
       keep.add(id)
       const center = pointOnWall(wall, opening.offsetCm)
-      const mesh = model(id, opening.widthCm, opening.heightCm, wall.thicknessCm * 0.9, renderKey(opening))
+      // 开口与墙体同厚，略微加宽避免两个面重合产生缝隙或闪烁。
+      const mesh = model(id, opening.widthCm, opening.heightCm, wall.thicknessCm + 0.4, renderKey(opening))
       mesh.position.set(center.xCm / 100, (lift + opening.bottomCm + opening.heightCm / 2) / 100, center.yCm / 100)
       mesh.rotation.y = angle
       mesh.metadata = { kind: opening.elementKind, id: opening.id, wallId: wall.id, floorId: floor.id }
@@ -421,11 +423,9 @@ function applyDeviceStates(): void {
     material.diffuseColor = Color3.FromHexString(color)
     material.emissiveColor = material.diffuseColor.scale(glow)
     mesh.material = material
+    // 只有窗帘用横向收拢表示开合；窗户保持完整宽度，否则会在墙洞里留下空隙。
     const opening = state?.values.opening
-    const openable = element.itemTypeId === 'builtin.curtain'
-      || element.itemTypeId === 'builtin.motorized-window'
-      || element.itemTypeId === 'builtin.window'
-    mesh.scaling.x = openable && typeof opening === 'number'
+    mesh.scaling.x = element.itemTypeId === 'builtin.curtain' && typeof opening === 'number'
       ? Math.max(0.18, 1 - Math.min(100, Math.max(0, opening)) / 125)
       : 1
   }
@@ -575,8 +575,8 @@ onUnmounted(() => {
           :aria-label="apart ? '合拢楼层' : '分开展示'" :aria-pressed="apart" @click="apart = !apart">
           <AppIcon name="layers" />
         </AppButton>
-        <AppButton size="icon" variant="ghost" :title="cutaway ? '完整墙体' : '低墙预览'" :aria-pressed="!cutaway"
-          :aria-label="cutaway ? '完整墙体' : '低墙预览'" @click="cutaway = !cutaway"><AppIcon name="wall" /></AppButton>
+        <AppButton size="icon" variant="ghost" :title="cutaway ? '低墙预览' : '完整墙体'" :aria-pressed="cutaway"
+          :aria-label="cutaway ? '低墙预览' : '完整墙体'" @click="cutaway = !cutaway"><AppIcon name="wall" /></AppButton>
         <AppButton v-if="!preview" size="icon" variant="ghost" :title="annotations ? '隐藏标注' : '显示标注'"
           :aria-label="annotations ? '隐藏标注' : '显示标注'" :aria-pressed="annotations" @click="annotations = !annotations">
           <AppIcon name="pin" />
@@ -590,8 +590,8 @@ onUnmounted(() => {
           {{ apart ? '拼接楼层' : '分开楼层' }}
         </AppButton>
         <AppButton size="sm" @click="setView(!overhead)">{{ overhead ? '立体视角' : '俯视' }}</AppButton>
-        <AppButton size="sm" :aria-pressed="!cutaway" @click="cutaway = !cutaway">
-          {{ cutaway ? '完整墙体' : '低墙预览' }}
+        <AppButton size="sm" :aria-pressed="cutaway" @click="cutaway = !cutaway">
+          {{ cutaway ? '低墙预览' : '完整墙体' }}
         </AppButton>
         <AppButton size="sm" :aria-pressed="annotations" @click="annotations = !annotations">
           {{ annotations ? '隐藏标注' : '设备标注' }}
