@@ -421,6 +421,13 @@ function applyDeviceStates(): void {
     material.diffuseColor = Color3.FromHexString(color)
     material.emissiveColor = material.diffuseColor.scale(glow)
     mesh.material = material
+    const opening = state?.values.opening
+    const openable = element.itemTypeId === 'builtin.curtain'
+      || element.itemTypeId === 'builtin.motorized-window'
+      || element.itemTypeId === 'builtin.window'
+    mesh.scaling.x = openable && typeof opening === 'number'
+      ? Math.max(0.18, 1 - Math.min(100, Math.max(0, opening)) / 125)
+      : 1
   }
   for (const [key, material] of materials) {
     if ((key.startsWith('device:') || key.startsWith('static:')) && !used.has(key)) {

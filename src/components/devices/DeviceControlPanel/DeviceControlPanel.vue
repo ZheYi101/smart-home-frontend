@@ -57,6 +57,7 @@ async function send(capability: DeviceCapability, value: unknown) {
   if (result.status === 'succeeded') feedback.value = '已完成'
   else if (result.status === 'timed_out') feedback.value = result.reason ?? '等待确认超时'
   else feedback.value = result.reason ? `失败：${result.reason}` : '执行失败'
+  return result
 }
 
 function toggle(capability: DeviceCapability) {
@@ -77,6 +78,17 @@ function onNumberChange(capability: DeviceCapability, event: Event) {
   input.value = String(device.value?.values[capability.key] ?? '')
   if (valid) void send(capability, value)
   else feedback.value = '请输入范围内的数值，已恢复确认值。'
+}
+
+async function onRangeChange(capability: DeviceCapability, event: Event) {
+  const input = event.target as HTMLInputElement
+  const value = input.valueAsNumber
+  if (!Number.isFinite(value)) return
+  const id = props.deviceId
+  const result = await send(capability, value)
+  if (id === props.deviceId && result?.status !== 'succeeded') {
+    input.value = String(device.value?.values[capability.key] ?? 0)
+  }
 }
 
 async function loadHistory() {
@@ -144,6 +156,16 @@ function formatTime(value: string): string {
           >
             <option v-for="option in capability.options ?? []" :key="option" :value="option">{{ optionLabel(option) }}</option>
           </select>
+          <div v-else-if="capability.key === 'opening'" class="control__range">
+            <input
+              :aria-label="capabilityLabel(capability.key)"
+              type="range" min="0" max="100" step="1"
+              :value="Number(device.values[capability.key] ?? 0)"
+              :disabled="!device.online || busy"
+              @change="onRangeChange(capability, $event)"
+            />
+            <span class="hint">{{ Number(device.values[capability.key] ?? 0) }}%</span>
+          </div>
           <input
             v-else
             class="input control__input"
