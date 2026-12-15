@@ -27,6 +27,7 @@ import {
   pointOnWall,
   polygonCenter,
   polygonCoversPolygon,
+  rotatePoint,
   wallAngleDeg,
   wallLength,
 } from '@/utils/geometry'
@@ -517,6 +518,33 @@ const openingShapes = computed(() => {
   return shapes
 })
 
+function detailRect(center: Point, rotationDeg: number, width: number, depth: number,
+                    x0: number, y0: number, x1: number, y1: number): Point[] {
+  return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(([x, y]) => rotatePoint({
+    xCm: center.xCm + x * width,
+    yCm: center.yCm + y * depth,
+  }, center, rotationDeg))
+}
+
+/** 沙发、床、椅子的靠背/床头画在局部 -Y 一侧，用来在读图上分辨朝向。 */
+function itemDetails(item: Item, center: Point | null): Point[][] {
+  if (!center || item.anchorType === 'wall') return []
+  const width = item.dimensions.widthCm
+  const depth = item.dimensions.depthCm
+  const rect = (x0: number, y0: number, x1: number, y1: number) =>
+    detailRect(center, item.rotationDeg, width, depth, x0, y0, x1, y1)
+  switch (item.itemTypeId) {
+    case 'builtin.sofa':
+      return [rect(-0.45, -0.46, 0.45, -0.29)]
+    case 'builtin.bed':
+      return [rect(-0.48, -0.48, 0.48, -0.36), rect(-0.36, -0.30, 0.36, -0.15)]
+    case 'builtin.chair':
+      return [rect(-0.40, -0.46, 0.40, -0.30)]
+    default:
+      return []
+  }
+}
+
 const itemShapes = computed(() => items.value.map(item => {
   const wall = item.wallId ? store.wallById(item.wallId) : null
   const room = rooms.value.find(candidate => candidate.id === item.roomId)
@@ -526,6 +554,7 @@ const itemShapes = computed(() => items.value.map(item => {
     footprint: points,
     points: points.length ? polygonPoints(points) : '',
     center: points.length ? itemCenter(item, wall, room) : null,
+    details: itemDetails(item, points.length ? itemCenter(item, wall, room) : null),
   }
 }))
 
@@ -698,6 +727,12 @@ defineExpose({ fitView, zoom, unfinished, hasPath: computed(() => path.value.len
 
       <g v-for="shape in itemShapes" :key="shape.item.id">
         <template v-if="shape.points">
+          <polygon
+            v-for="(detail, index) in shape.details"
+            :key="'detail:' + index"
+            class="plan2d__item-detail"
+            :points="polygonPoints(detail)"
+          />
           <polygon
             :class="['plan2d__item', { 'plan2d__item--selected': isSelected('item', shape.item.id) }]"
             :points="shape.points"

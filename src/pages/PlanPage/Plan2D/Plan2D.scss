@@ -94,6 +94,12 @@
     &--selected { fill: var(--accent-wash); stroke: var(--accent); stroke-width: 1.8; }
   }
 
+  &__item-detail {
+    fill: #b7a48b;
+    opacity: .7;
+    pointer-events: none;
+  }
+
   &__item-name {
     fill: var(--muted);
     font-weight: 600;
