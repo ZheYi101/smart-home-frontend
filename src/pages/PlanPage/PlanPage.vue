@@ -33,7 +33,7 @@ const modes: { value: ViewMode; label: string }[] = [
 ]
 const tools: { value: EditorTool; icon: 'cursor' | 'wall' | 'plan'; label: string; hint: string }[] = [
   { value: 'select', icon: 'cursor', label: '选择', hint: '选择房间、墙体、门窗或物品，拖动可移动。' },
-  { value: 'wall', icon: 'wall', label: '画墙', hint: '拖动画单墙，连续点选画相连墙段。Shift 锁方向，Esc 结束，围合后点识别房间。' },
+  { value: 'wall', icon: 'wall', label: '画墙', hint: '拖动画单墙，连续点选画相连墙段。Shift 锁方向，Esc 结束，墙体围合后自动生成房间。' },
   { value: 'room', icon: 'plan', label: '画房间', hint: '拖出矩形或逐点画房间，Enter 闭合，退格撤回一点，Esc 取消。' },
 ]
 

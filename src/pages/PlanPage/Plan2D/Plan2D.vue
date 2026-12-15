@@ -8,6 +8,7 @@ import { deviceSummary } from '@/utils/deviceDisplay'
 import { useLayoutStore } from '@/stores/layout'
 import type {
   CeilingPosition,
+  Doorway,
   FloorPosition,
   Item,
   ItemPosition,
@@ -17,6 +18,7 @@ import type {
   WallPosition,
 } from '@/types/layout'
 import {
+  adjacentRoomIds,
   boxFootprint,
   doorwayRoomPair,
   itemCenter,
@@ -489,8 +491,40 @@ function onDrop(event: DragEvent): void {
   placeType(type, toWorld(event))
 }
 
+/** 门扇画在开启方向一侧：实线是门扇，虚线是 90° 开启弧线。 */
+function doorSwing(doorway: Doorway, wall: Wall) {
+  const half = doorway.widthCm / 2
+  const hingeAtStart = (doorway.swing?.hinge ?? 'start') === 'start'
+  const hinge = pointOnWall(wall, doorway.offsetCm + (hingeAtStart ? -half : half))
+  const jamb = pointOnWall(wall, doorway.offsetCm + (hingeAtStart ? half : -half))
+  const sides = adjacentRoomIds(rooms.value, wall, doorway.offsetCm, doorway.widthCm)
+  const target = doorway.swing?.roomId ?? doorway.roomIds[1]
+  const radians = wallAngleDeg(wall) * Math.PI / 180
+  const sign = target && target === sides.negative ? -1 : 1
+  const end = {
+    xCm: hinge.xCm - Math.sin(radians) * sign * doorway.widthCm,
+    yCm: hinge.yCm + Math.cos(radians) * sign * doorway.widthCm,
+  }
+  const cross = (jamb.xCm - hinge.xCm) * (end.yCm - hinge.yCm)
+    - (jamb.yCm - hinge.yCm) * (end.xCm - hinge.xCm)
+  const sweep = cross > 0 ? 1 : 0
+  const cm = (value: number) => +value.toFixed(1)
+  return {
+    leaf: `M ${cm(hinge.xCm)} ${cm(hinge.yCm)} L ${cm(end.xCm)} ${cm(end.yCm)}`,
+    arc: `M ${cm(jamb.xCm)} ${cm(jamb.yCm)} A ${cm(doorway.widthCm)} ${cm(doorway.widthCm)} 0 0 ${sweep} ${cm(end.xCm)} ${cm(end.yCm)}`,
+  }
+}
+
 const openingShapes = computed(() => {
-  const shapes: { id: string; kind: 'doorway' | 'window'; points: string; label: string; center: Point; angle: number }[] = []
+  const shapes: {
+    id: string
+    kind: 'doorway' | 'window'
+    points: string
+    label: string
+    center: Point
+    angle: number
+    swing?: { leaf: string; arc: string }
+  }[] = []
   for (const doorway of doorways.value) {
     const wall = store.wallById(doorway.wallId)
     if (!wall) continue
@@ -501,6 +535,7 @@ const openingShapes = computed(() => {
       points: polygonPoints(boxFootprint(center, doorway.widthCm, wall.thicknessCm, wallAngleDeg(wall))),
       label: doorway.deviceId ? '门 · ' + deviceSummary(deviceStore.devices[doorway.deviceId]) : '门',
       center, angle: wallAngleDeg(wall),
+      swing: doorSwing(doorway, wall),
     })
   }
   for (const window of windows.value) {
@@ -606,6 +641,9 @@ const selectedWall = computed<Wall | null>(() =>
   selection.value?.kind === 'wall'
     ? walls.value.find(wall => wall.id === selection.value?.id) ?? null
     : null)
+// 低于层高的墙（露台矮墙、半墙）在平面上用虚线标出，避免与满高墙混淆。
+const lowWalls = computed(() =>
+  walls.value.filter(wall => wall.heightCm < store.floorHeightCm - 0.5))
 const selectedRoom = computed(() =>
   selection.value?.kind === 'room'
     ? rooms.value.find(room => room.id === selection.value?.id) ?? null
@@ -715,8 +753,21 @@ defineExpose({ fitView, zoom, unfinished, hasPath: computed(() => path.value.len
         :stroke-width="wall.thicknessCm"
         @pointerdown="selectElement($event, 'wall', wall.id)"
       />
+      <line
+        v-for="wall in lowWalls"
+        :key="'low:' + wall.id"
+        :x1="wall.start.xCm"
+        :y1="wall.start.yCm"
+        :x2="wall.end.xCm"
+        :y2="wall.end.yCm"
+        class="plan2d__wall-low"
+        :stroke-width="Math.max(1.6, textSize * .16)"
+        pointer-events="none"
+      />
 
       <g v-for="shape in openingShapes" :key="shape.id">
+        <path v-if="shape.swing" :d="shape.swing.arc" class="plan2d__door-arc" />
+        <path v-if="shape.swing" :d="shape.swing.leaf" class="plan2d__door-leaf" />
         <polygon
           :class="['plan2d__opening', `plan2d__opening--${shape.kind}`,
                    { 'plan2d__opening--selected': isSelected(shape.kind, shape.id) }]"
