@@ -2,6 +2,7 @@
 import { computed, reactive, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import AppButton from '@/components/ui/AppButton/AppButton.vue'
+import { useSessionStore } from '@/stores/session'
 import { useLayoutStore } from '@/stores/layout'
 import { useSceneStore } from '@/stores/scenes'
 import type { Season } from '@/types/scene'
@@ -9,7 +10,12 @@ import type { Season } from '@/types/scene'
 const sceneStore = useSceneStore()
 const layoutStore = useLayoutStore()
 const { environment } = storeToRefs(sceneStore)
-const { rooms } = storeToRefs(layoutStore)
+const session = useSessionStore()
+const rooms = computed(() => layoutStore.floors.flatMap(floor => floor.rooms.map(room => ({
+  id: room.id, name: layoutStore.floors.length > 1 ? floor.name + ' · ' + room.name : room.name,
+}))))
+
+const roomNames = computed(() => new Map(rooms.value.map(room => [room.id, room.name])))
 
 const form = reactive({
   roomId: '',
@@ -17,6 +23,9 @@ const form = reactive({
   outdoorTemperature: '33',
   humidityPercent: '55',
   season: 'summer' as Season,
+  illuminanceLux: '' as number | '',
+  occupancy: '',
+  adaptive: false,
 })
 const notice = ref('')
 const busy = ref(false)
@@ -43,8 +52,21 @@ async function submit(): Promise<void> {
   const indoor = Number(form.indoorTemperature)
   const outdoor = Number(form.outdoorTemperature)
   const humidity = Number(form.humidityPercent)
-  if (![indoor, outdoor, humidity].every(value => Number.isFinite(value))) {
+  if ([form.indoorTemperature, form.outdoorTemperature, form.humidityPercent].some(value => value === '')
+    || ![indoor, outdoor, humidity].every(value => Number.isFinite(value)) || humidity < 0 || humidity > 100) {
     notice.value = '温湿度需要填写数字。'
+    return
+  }
+  if (indoor < -20 || indoor > 60 || outdoor < -40 || outdoor > 60) {
+    notice.value = '室温范围为 -20～60°C，室外温度范围为 -40～60°C。'
+    return
+  }
+  if (form.illuminanceLux !== '' && form.illuminanceLux < 0) {
+    notice.value = '光照强度不能为负。'
+    return
+  }
+  if (form.adaptive && !form.occupancy) {
+    notice.value = '启用联动前请选择房间是否有人。'
     return
   }
   busy.value = true
@@ -55,7 +77,11 @@ async function submit(): Promise<void> {
       outdoorTemperature: outdoor,
       humidityPercent: humidity,
       season: form.season,
+      illuminanceLux: form.illuminanceLux === '' ? null : form.illuminanceLux,
+      occupied: form.occupancy ? form.occupancy === 'yes' : null,
+      adaptive: form.adaptive,
     })
+    form.adaptive = false
     notice.value = `已写入 ${selectedRoomName.value} 的环境读数。`
   } catch (cause) {
     notice.value = cause instanceof Error ? cause.message : '写入失败'
@@ -66,6 +92,9 @@ async function submit(): Promise<void> {
 
 function fillFromRoom(): void {
   const reading = readingFor(form.roomId)
+  form.adaptive = false
+  form.illuminanceLux = reading?.illuminanceLux ?? ''
+  form.occupancy = reading?.occupied == null ? '' : (reading.occupied ? 'yes' : 'no')
   if (!reading) return
   if (reading.indoorTemperature != null) form.indoorTemperature = String(reading.indoorTemperature)
   if (reading.outdoorTemperature != null) form.outdoorTemperature = String(reading.outdoorTemperature)
@@ -79,21 +108,25 @@ function fillFromRoom(): void {
     <ul v-if="environment.length" class="environment__readings">
       <li v-for="reading in environment" :key="reading.roomId">
         <div class="environment__room">
-          <strong>{{ reading.roomName }}</strong>
-          <span v-if="reading.stale" class="pill pill--warn">数据陈旧</span>
+          <strong>{{ roomNames.get(reading.roomId) ?? reading.roomName }}</strong>
+          <span v-if="!reading.observedAt" class="hint">暂无读数</span>
+          <span v-else-if="reading.stale" class="pill pill--warn">读数已过期</span>
           <span v-else class="pill pill--good">有效</span>
         </div>
-        <p class="environment__values">
+        <p v-if="reading.observedAt" class="environment__values">
           室内 {{ reading.indoorTemperature ?? '—' }}°C ·
           室外 {{ reading.outdoorTemperature ?? '—' }}°C ·
           湿度 {{ reading.humidityPercent ?? '—' }}%
           <template v-if="reading.season"> · {{ seasonLabels[reading.season] }}</template>
+          <template v-if="reading.illuminanceLux != null"> · {{ reading.illuminanceLux }} lx</template>
+          <template v-if="reading.occupied != null"> · {{ reading.occupied ? '有人' : '无人' }}</template>
         </p>
+        <p v-for="(decision, index) in reading.decisions" :key="index" class="environment__decision">{{ decision }}</p>
       </li>
     </ul>
-    <p v-else class="hint">还没有环境读数，可在下方注入一条模拟数据。</p>
+    <p v-else class="hint">还没有环境读数。</p>
 
-    <div class="environment__form">
+    <div v-if="session.admin" class="environment__form">
       <label class="field">
         房间
         <select v-model="form.roomId" class="select" @change="fillFromRoom">
@@ -125,7 +158,23 @@ function fillFromRoom(): void {
           </select>
         </label>
       </div>
-      <AppButton size="sm" variant="secondary" :loading="busy" @click="submit">写入模拟环境</AppButton>
+      <div class="field-row">
+        <label class="field">光照（lx）
+          <input v-model.number="form.illuminanceLux" class="input" type="number" min="0" placeholder="未采样" />
+        </label>
+        <label class="field">人体存在
+          <select v-model="form.occupancy" class="select">
+            <option value="">未采样</option>
+            <option value="yes">有人</option>
+            <option value="no">无人</option>
+          </select>
+        </label>
+      </div>
+      <label><input v-model="form.adaptive" type="checkbox" /> 仅本次联动灯和空调</label>
+      <p v-if="form.adaptive" class="hint">有人时低于 150 lx 开灯，湿度达到 70% 开除湿。无人时关灯和空调。手动操作 10 分钟内、自动温控期间均优先保留原控制。</p>
+      <AppButton size="sm" variant="secondary" :loading="busy" @click="submit">
+        {{ form.adaptive ? '写入并联动' : '写入模拟环境' }}
+      </AppButton>
       <p v-if="notice" class="hint" role="status">{{ notice }}</p>
     </div>
   </div>

@@ -1,10 +1,16 @@
+import { useSessionStore } from '@/stores/session'
+import { useDeviceStore } from '@/stores/devices'
+import { bindDevices, mergeFloor, sameFloorContents, type ConflictState, type Resolution } from '@/utils/layoutMerge'
 import { defineStore } from 'pinia'
-import { computed, ref } from 'vue'
+import { computed, ref, toRaw } from 'vue'
 import { HttpError } from '@/services/http/client'
 import {
   createHome,
-  fetchFloorLayout,
+  type CreateHomeInput,
   fetchHome,
+  importFloorItems,
+  saveHome,
+  type SaveHomeInput,
   saveFloorLayout,
 } from '@/services/layout'
 import type {
@@ -33,15 +39,16 @@ import {
   polygonArea,
   polygonCoversPolygon,
   polygonCenter,
+  reshapeWall,
+  wallItemRooms,
   wallLength,
 } from '@/utils/geometry'
-import { detectClosedRooms, filterNewRooms } from '@/utils/roomDetection'
+import { recognizeRooms, type Detection } from '@/utils/roomDetection'
+import { copyDraft, houseInput, settingsFor } from '@/utils/house'
+import { createId, defaultProperties } from '@/utils/layoutDefaults'
+import { edges, geometryIssue, missingWallParts, moveCorner, roomIssue, wallIssue } from '@/utils/drawing'
 
-type Status = 'idle' | 'loading' | 'ready' | 'saving' | 'error'
-
-export interface ConflictState {
-  currentRevision: number
-}
+type Status = 'idle' | 'empty' | 'loading' | 'ready' | 'saving' | 'error'
 
 export interface PlaceResult<T> {
   value?: T
@@ -82,25 +89,8 @@ function describeError(cause: unknown): string {
     if (cause.code === 'REVISION_CONFLICT') return '布局已被其他操作更新，请重新载入后再保存。'
     return cause.message
   }
-  if (cause instanceof TypeError) return '无法连接后端，请确认服务已启动。'
+  if (cause instanceof TypeError) return '暂时无法连接，请检查网络后重试。'
   return cause instanceof Error ? cause.message : '请求失败，请稍后重试'
-}
-
-function createId(prefix: string): string {
-  const suffix = typeof crypto.randomUUID === 'function'
-    ? crypto.randomUUID().slice(0, 8)
-    : Math.random().toString(36).slice(2, 10)
-  return `${prefix}-${suffix}`
-}
-
-function defaultProperties(type: ItemType): Record<string, unknown> {
-  const properties: Record<string, unknown> = {}
-  for (const property of type.configSchema?.properties ?? []) {
-    if (property.default !== undefined && property.default !== null) {
-      properties[property.key] = property.default
-    }
-  }
-  return properties
 }
 
 function uniqueRoomName(rooms: readonly Room[]): string {
@@ -119,6 +109,7 @@ export const useLayoutStore = defineStore('layout', () => {
   const error = ref('')
   const dirty = ref(false)
   const saving = ref(false)
+  const provisioning = ref(false)
   const conflict = ref<ConflictState | null>(null)
   const past = ref<FloorContents[]>([])
   const future = ref<FloorContents[]>([])
@@ -130,6 +121,7 @@ export const useLayoutStore = defineStore('layout', () => {
   const items = computed(() => draft.value?.items ?? [])
 
   const floors = computed(() => home.value?.floors ?? [])
+  const archived = computed(() => !!floor.value && !!home.value && !floors.value.some(f => f.id === floor.value?.id))
   const boundary = computed<Point[]>(() => floor.value?.boundary ?? home.value?.boundary ?? [])
   const floorHeightCm = computed(() => floor.value?.heightCm ?? home.value?.defaultFloorHeightCm ?? 280)
 
@@ -158,18 +150,28 @@ export const useLayoutStore = defineStore('layout', () => {
     future.value = []
   }
 
+  let gestureStarted = false
   function beginGesture(): void {
-    pushHistory()
+    gestureStarted = true
+  }
+
+  function endGesture(): void {
+    gestureStarted = false
+  }
+
+  function updateDirty(): void {
+    dirty.value = !!floor.value && !!draft.value && !sameFloorContents(toRaw(draft.value), toRaw(floor.value))
+    error.value = ''
   }
 
   function apply(mutate: (contents: FloorContents) => void, history = true): void {
-    if (!draft.value) return
-    if (history) pushHistory()
+    if (!draft.value || loading.value || conflict.value) return
+    if (history || gestureStarted) pushHistory()
+    gestureStarted = false
     const next = cloneContents(draft.value)
     mutate(next)
     draft.value = next
-    dirty.value = true
-    error.value = ''
+    updateDirty()
   }
 
   function ensureSelectionExists(): void {
@@ -184,125 +186,306 @@ export const useLayoutStore = defineStore('layout', () => {
     selection.value = null
   }
 
+  let readSequence = 0
+  let refreshRequested = false
+
+  // 事务提交事件可能早于 HTTP 响应。保存期间只记一次，完成后补读全屋。
+  function flushRefresh() {
+    if (refreshRequested && !loading.value && !saving.value) {
+      refreshRequested = false
+      void syncHome()
+    }
+  }
+
+  function activate(house: HomeView, target: FloorView) {
+    home.value = house
+    floor.value = target
+    draft.value = contentsOf(target)
+    past.value = []
+    future.value = []
+    dirty.value = false
+    conflict.value = null
+    selection.value = null
+    error.value = ''
+    status.value = 'ready'
+  }
+
   async function initialize(force = false): Promise<void> {
-    if (status.value === 'loading') return
-    if (!force && floor.value && draft.value) return
+    if (loading.value || saving.value || (!force && ((floor.value && draft.value) || status.value === 'empty'))) return
+    const seq = ++readSequence
     status.value = 'loading'
     error.value = ''
     try {
-      let house = await fetchHome()
-      if (!house) house = await createHome()
-      home.value = house
-      const target = house.floors.find(candidate => candidate.id === floor.value?.id)
-        ?? house.floors[0]
-      if (!target) throw new Error('房屋没有可用楼层')
-      const view = await fetchFloorLayout(target.id)
-      floor.value = view
-      draft.value = contentsOf(view)
-      past.value = []
-      future.value = []
-      dirty.value = false
-      conflict.value = null
-      selection.value = null
-      status.value = 'ready'
+      const house = await fetchHome()
+      if (seq !== readSequence) return
+      if (!house) {
+        if (home.value) throw new Error('暂时无法读取房屋，请重试。')
+        status.value = 'empty'
+        return
+      }
+      if (!house.floors.length) throw new Error('房屋没有可用楼层')
+      const target = house.floors.find(candidate => candidate.id === floor.value?.id) ?? house.floors[0]
+      activate(house, target)
     } catch (cause) {
+      if (seq !== readSequence) return
       error.value = describeError(cause)
       status.value = 'error'
+    } finally {
+      if (floor.value) flushRefresh()
+    }
+  }
+
+  async function provision(input: CreateHomeInput, starter?: FloorContents): Promise<boolean> {
+    if (!useSessionStore().admin || status.value !== 'empty' || home.value) return false
+    provisioning.value = true
+    ++readSequence
+    status.value = 'loading'
+    error.value = ''
+    try {
+      const created = await createHome(input)
+      activate(created, created.floors[0])
+      // 参考户型只作为首层的可撤销草稿，必须由用户手动保存。
+      if (starter) {
+        const { rooms, walls, doorways, windows, items } = cloneContents(starter)
+        apply(contents => Object.assign(contents, { rooms, walls, doorways, windows, items }))
+      }
+      return true
+    } catch (cause) {
+      status.value = 'empty'
+      if (cause instanceof HttpError && cause.status === 409) {
+        await initialize(true)
+        return !!home.value
+      }
+      error.value = describeError(cause)
+      return false
+    } finally {
+      provisioning.value = false
+      flushRefresh()
     }
   }
 
   async function reload(): Promise<void> {
-    if (!floor.value) {
-      await initialize(true)
+    await initialize(true)
+    await useDeviceStore().load()
+  }
+
+  async function syncHome(): Promise<void> {
+    const current = floor.value
+    if (saving.value || loading.value) { refreshRequested = true; return }
+    if (!current) {
+      if (status.value === 'empty' || status.value === 'error') await initialize(true)
       return
     }
-    status.value = 'loading'
-    error.value = ''
+    const seq = ++readSequence
     try {
-      const view = await fetchFloorLayout(floor.value.id)
-      floor.value = view
-      draft.value = contentsOf(view)
-      past.value = []
-      future.value = []
-      dirty.value = false
-      conflict.value = null
-      selection.value = null
-      status.value = 'ready'
-    } catch (cause) {
-      error.value = describeError(cause)
-      status.value = 'error'
-    }
-  }
-
-  async function setFloor(floorId: string): Promise<boolean> {
-    if (!home.value || floor.value?.id === floorId) return false
-    status.value = 'loading'
-    try {
-      const view = await fetchFloorLayout(floorId)
-      floor.value = view
-      draft.value = contentsOf(view)
-      past.value = []
-      future.value = []
-      dirty.value = false
-      conflict.value = null
-      selection.value = null
-      status.value = 'ready'
-      return true
-    } catch (cause) {
-      error.value = describeError(cause)
-      status.value = 'error'
-      return false
-    }
-  }
-
-  async function keepLocalDraft(): Promise<void> {
-    if (!floor.value) return
-    try {
-      const latest = await fetchFloorLayout(floor.value.id)
-      floor.value = latest
-      conflict.value = null
-      error.value = ''
-    } catch (cause) {
-      error.value = describeError(cause)
-    }
-  }
-
-  async function save(): Promise<boolean> {
-    if (!floor.value || !draft.value || saving.value) return false
-    saving.value = true
-    status.value = 'saving'
-    error.value = ''
-    try {
-      const saved = await saveFloorLayout(floor.value.id, {
-        revision: floor.value.revision,
-        homeRevision: floor.value.homeRevision,
-        ...draft.value,
-      })
-      floor.value = saved
-      draft.value = contentsOf(saved)
-      home.value = home.value
-        ? {
-            ...home.value,
-            revision: saved.homeRevision,
-            floors: home.value.floors.map(entry => (entry.id === saved.id ? saved : entry)),
-          }
-        : home.value
-      dirty.value = false
-      conflict.value = null
-      past.value = []
-      future.value = []
-      status.value = 'ready'
-      return true
-    } catch (cause) {
-      if (cause instanceof HttpError && cause.code === 'REVISION_CONFLICT') {
-        const details = cause.details as { currentRevision?: number } | undefined
-        conflict.value = { currentRevision: details?.currentRevision ?? floor.value.revision + 1 }
+      const updated = await fetchHome()
+      if (!updated || seq !== readSequence || saving.value || current !== floor.value
+          || updated.revision < current.homeRevision || updated.revision < (home.value?.revision ?? 0)) return
+      const next = updated.floors.find(entry => entry.id === current.id)
+      if (next && next.revision === current.revision) {
+        // 仅兄弟楼层变化，不中断当前画墙、识图或撤销历史。
+        home.value = updated
+        floor.value = next
+        return
       }
+      if (dirty.value || conflict.value) {
+        home.value = updated
+        if (!next) conflict.value = null
+        return
+      }
+      if (!next) {
+        activate(updated, updated.floors[0])
+        return
+      }
+      const oldSelection = selection.value
+      activate(updated, next)
+      selection.value = oldSelection
+      ensureSelectionExists()
+    } catch (cause) {
+      if (seq === readSequence) error.value = describeError(cause)
+    }
+  }
+
+  async function setFloor(floorId: string, discard = false): Promise<boolean> {
+    if ((dirty.value && !discard) || conflict.value) return false
+    if (saving.value || loading.value || !home.value || floor.value?.id === floorId) return false
+    const seq = ++readSequence
+    status.value = 'loading'
+    try {
+      const house = await fetchHome()
+      if (seq !== readSequence) return false
+      const view = house?.floors.find(entry => entry.id === floorId)
+      if (!house || !view) throw new Error('目标楼层不存在')
+      activate(house, view)
+      return true
+    } catch (cause) {
       error.value = describeError(cause)
       status.value = 'ready'
       return false
     } finally {
+      flushRefresh()
+    }
+  }
+
+  function rememberFloor(view: FloorView) {
+    floor.value = view
+    if (home.value && home.value.revision <= view.homeRevision) {
+      if (view.homeRevision > home.value.revision + 1) {
+        // 不以本层的单独响应伪造其他楼层的版本。漏掉事件时补读最新整屋。
+        refreshRequested = true
+        home.value.floors = home.value.floors.map(f => f.id === view.id ? view : f)
+        return
+      }
+      home.value.revision = view.homeRevision
+      home.value.floors = home.value.floors.map(entry => entry.id === view.id
+        ? view : { ...entry, homeRevision: view.homeRevision })
+    }
+  }
+
+  function combineChanges(choices: Record<string, Resolution> = {}): boolean {
+    if (!conflict.value || !floor.value || !draft.value) return false
+    const { latest } = conflict.value
+    const { merged, collisions } = mergeFloor(contentsOf(floor.value), draft.value, latest, choices)
+    if (collisions.length) {
+      conflict.value = { latest, collisions }
+      return false
+    }
+    rememberFloor(latest)
+    draft.value = merged
+    updateDirty()
+    past.value = dirty.value ? [cloneContents(contentsOf(latest))] : []
+    future.value = []
+    conflict.value = null
+    ensureSelectionExists()
+    return true
+  }
+
+  function locateError(cause: unknown) {
+    if (!(cause instanceof HttpError) || !cause.details || !draft.value) return
+    const detail = cause.details as Record<string, unknown>
+    const ids = [detail.itemId, detail.elementId, ...Array.isArray(detail.elementIds) ? detail.elementIds : []]
+    const hit = [...items.value, ...doorways.value, ...windows.value].find(item => ids.includes(item.id))
+    if (hit) {
+      select(hit.elementKind, hit.id)
+      error.value = hit.name + ' · ' + error.value
+    } else if (wallById(String(detail.wallId))) {
+      select('wall', String(detail.wallId))
+    } else if (rooms.value.some(room => room.id === detail.roomId)) {
+      select('room', String(detail.roomId))
+    }
+  }
+
+  async function save(): Promise<boolean> {
+    if (!floor.value || !draft.value || saving.value || loading.value || conflict.value || archived.value) return false
+    ++readSequence
+    const base = floor.value
+    const sent = draft.value
+    saving.value = true
+    status.value = 'saving'
+    error.value = ''
+    try {
+      const saved = await saveFloorLayout(base.id, {
+        revision: base.revision,
+        homeRevision: base.homeRevision,
+        ...sent,
+      })
+      const pending = draft.value !== sent && !sameFloorContents(toRaw(draft.value), saved)
+      rememberFloor(saved)
+      if (pending) {
+        draft.value = bindDevices(draft.value, saved)
+        past.value = [cloneContents(contentsOf(saved))]
+        future.value = future.value.map(entry => bindDevices(entry, saved))
+      } else {
+        draft.value = contentsOf(saved)
+        past.value = []
+        future.value = []
+      }
+      dirty.value = pending
+      conflict.value = null
+      ensureSelectionExists()
+      await useDeviceStore().load()
+      return true
+    } catch (cause) {
+      error.value = describeError(cause)
+      locateError(cause)
+      if (cause instanceof HttpError && (cause.code === 'REVISION_CONFLICT' || cause.code === 'FLOOR_NOT_FOUND')) {
+        try {
+          const latestHome = await fetchHome()
+          const latest = latestHome?.floors.find(entry => entry.id === base.id)
+          if (latestHome) home.value = latestHome
+          if (latest && latestHome) {
+            const { collisions } = mergeFloor(contentsOf(base), draft.value, latest)
+            conflict.value = { latest, collisions }
+          }
+        } catch (reason) {
+          error.value = describeError(reason)
+        }
+      }
+      return false
+    } finally {
+      status.value = 'ready'
       saving.value = false
+      flushRefresh()
+    }
+  }
+
+  async function recoverDraft() {
+    if (!archived.value || !home.value || !floor.value || !draft.value || loading.value || saving.value) return false
+    if (floors.value.length >= 100) {
+      error.value = '已有 100 个楼层，暂时无法另存。'
+      return false
+    }
+    const input = houseInput(home.value, settingsFor(home.value))
+    const copy = copyDraft(floor.value, draft.value)
+    input.floors.push(copy)
+    ++readSequence
+    status.value = 'loading'
+    try {
+      const saved = await saveHome(input)
+      activate(saved, saved.floors.find(f => f.id === copy.id)!)
+      await useDeviceStore().load()
+      return true
+    } catch (cause) {
+      error.value = describeError(cause)
+      refreshRequested = true
+      return false
+    } finally {
+      status.value = 'ready'
+      flushRefresh()
+    }
+  }
+
+  async function updateHouse(input: SaveHomeInput, targetId?: string) {
+    if (!floor.value || dirty.value || loading.value || saving.value) throw new Error('请先保存当前楼层。')
+    if (home.value?.revision !== input.revision) throw new Error('整屋已更新，请关闭设置后重新核对。')
+    ++readSequence
+    status.value = 'loading'
+    try {
+      const saved = await saveHome(input)
+      const target = saved.floors.find(entry => entry.id === (targetId ?? floor.value?.id)) ?? saved.floors[0]
+      activate(saved, target)
+      await useDeviceStore().load()
+    } finally {
+      status.value = 'ready'
+      flushRefresh()
+    }
+  }
+
+  async function appendItems(batch: Item[]) {
+    if (!floor.value || dirty.value || loading.value || saving.value) throw new Error('请先完成当前布局保存。')
+    const base = floor.value
+    ++readSequence
+    status.value = 'loading'
+    try {
+      const saved = await importFloorItems(base.id, {
+        formatVersion: 2, revision: base.revision, homeRevision: base.homeRevision, items: batch,
+      })
+      rememberFloor(saved)
+      activate(home.value!, saved)
+      await useDeviceStore().load()
+    } finally {
+      status.value = 'ready'
+      flushRefresh()
     }
   }
 
@@ -312,43 +495,63 @@ export const useLayoutStore = defineStore('layout', () => {
 
   function undo(): void {
     const previous = past.value[past.value.length - 1]
-    if (!previous || !draft.value) return
+    if (!previous || !draft.value || loading.value || conflict.value) return
     future.value = [cloneContents(draft.value), ...future.value].slice(0, MAX_HISTORY)
     past.value = past.value.slice(0, -1)
     draft.value = cloneContents(previous)
-    dirty.value = true
+    updateDirty()
     ensureSelectionExists()
   }
 
   function redo(): void {
     const next = future.value[0]
-    if (!next || !draft.value) return
+    if (!next || !draft.value || loading.value || conflict.value) return
     past.value = [...past.value, cloneContents(draft.value)].slice(-MAX_HISTORY)
     future.value = future.value.slice(1)
     draft.value = cloneContents(next)
-    dirty.value = true
+    updateDirty()
     ensureSelectionExists()
   }
 
+  function newWall(start: Point, end: Point): Wall {
+    return { id: createId('wall'), start: { ...start }, end: { ...end },
+      thicknessCm: DEFAULT_WALL_THICKNESS, heightCm: floorHeightCm.value }
+  }
+
   function addWall(start: Point, end: Point): Wall | null {
-    if (!draft.value) return null
-    if (Math.hypot(end.xCm - start.xCm, end.yCm - start.yCm) < 10) return null
-    const wall: Wall = {
-      id: createId('wall'),
-      start: { ...start },
-      end: { ...end },
-      thicknessCm: DEFAULT_WALL_THICKNESS,
-      heightCm: floorHeightCm.value,
-    }
-    apply(contents => { contents.walls.push(wall) })
-    return wall
+    if (!draft.value || loading.value || conflict.value || wallIssue(start, end, boundary.value, walls.value)) return null
+    const parts = missingWallParts(start, end, walls.value).map(part => newWall(part.start, part.end))
+    apply(contents => { contents.walls.push(...parts) })
+    return parts[parts.length - 1]
+  }
+
+  function wallsFor(vertices: Point[]) {
+    return edges(vertices).flatMap(({ start, end }) => missingWallParts(start, end, walls.value))
+      .map(part => newWall(part.start, part.end))
+  }
+
+  function addOuterWalls() {
+    const added = wallsFor(boundary.value)
+    if (added.length) apply(contents => { contents.walls.push(...added) })
+    return added.length
+  }
+
+  function editGeometry(mutate: (contents: FloorContents) => void, history: boolean) {
+    if (!draft.value || loading.value || conflict.value) return
+    const next = cloneContents(draft.value)
+    mutate(next)
+    const issue = geometryIssue(draft.value, next, boundary.value)
+    if (issue) { error.value = issue; return }
+    if (sameFloorContents(toRaw(draft.value), next)) { error.value = ''; return }
+    apply(contents => Object.assign(contents, next), history)
   }
 
   function updateWall(wallId: string, changes: Partial<Wall>, history = true): void {
-    apply(contents => {
-      contents.walls = contents.walls.map(wall =>
-        wall.id === wallId ? { ...wall, ...changes } : wall)
-    }, history)
+    editGeometry(contents => reshapeWall(contents, wallId, changes), history)
+  }
+
+  function moveVertex(previous: Point, next: Point) {
+    editGeometry(contents => moveCorner(contents, previous, next), false)
   }
 
   function removeWall(wallId: string): void {
@@ -361,17 +564,23 @@ export const useLayoutStore = defineStore('layout', () => {
     ensureSelectionExists()
   }
 
-  function addRoom(vertices: Point[], name?: string): Room | null {
-    if (!draft.value || vertices.length < 3) return null
-    const room: Room = {
-      id: createId('room'),
-      name: name ?? uniqueRoomName(draft.value.rooms),
-      roomType: 'other',
-      floorOffsetCm: 0,
-      ceilingHeightCm: floorHeightCm.value,
-      vertices: vertices.map(point => ({ ...point })),
+  function newRoom(vertices: Point[], existing: Room[]): Room {
+    return {
+      id: createId('room'), name: uniqueRoomName(existing), roomType: 'other',
+      floorOffsetCm: 0, ceilingHeightCm: floorHeightCm.value,
+      vertices: vertices.map(({ xCm, yCm }) => ({ xCm, yCm })),
     }
-    apply(contents => { contents.rooms.push(room) })
+  }
+
+  function addRoom(vertices: Point[], name?: string, withWalls = false): Room | null {
+    if (!draft.value || loading.value || conflict.value || roomIssue(vertices, boundary.value, rooms.value)) return null
+    const room = newRoom(vertices, draft.value.rooms)
+    if (name) room.name = name
+    const added = withWalls ? wallsFor(vertices) : []
+    apply(contents => {
+      contents.rooms.push(room)
+      contents.walls.push(...added)
+    })
     return room
   }
 
@@ -393,24 +602,22 @@ export const useLayoutStore = defineStore('layout', () => {
     ensureSelectionExists()
   }
 
-  function detectRooms(): number {
-    if (!draft.value) return 0
-    const candidates = detectClosedRooms(draft.value.walls)
-    const fresh = filterNewRooms(candidates, draft.value.rooms)
-    if (fresh.length === 0) return 0
-    apply(contents => {
-      for (const vertices of fresh) {
-        contents.rooms.push({
-          id: createId('room'),
-          name: uniqueRoomName(contents.rooms),
-          roomType: 'other',
-          floorOffsetCm: 0,
-          ceilingHeightCm: floorHeightCm.value,
-          vertices,
-        })
-      }
-    })
-    return fresh.length
+  function detectRooms(): Detection | null {
+    if (!draft.value || loading.value || conflict.value) return null
+    const result = recognizeRooms(draft.value, boundary.value, newRoom)
+    if (result.added) {
+      apply(contents => Object.assign(contents, result.next))
+      ensureSelectionExists()
+    }
+    return result
+  }
+
+  function acceptRecognition(base: FloorContents, proposal: FloorContents) {
+    if (draft.value !== base || !useSessionStore().admin || loading.value || saving.value || conflict.value) return false
+    // 与画房间共用一次历史记录。只有显式保存时才向后端提交，设备由后端绑定。
+    apply(contents => Object.assign(contents, cloneContents(proposal)))
+    clearSelection()
+    return true
   }
 
   function itemRoomFor(candidate: Item): Room | undefined {
@@ -446,10 +653,10 @@ export const useLayoutStore = defineStore('layout', () => {
         || target.offsetCm + type.widthCm / 2 > wallLength(wall)) {
         return { error: '物品超出墙段长度' }
       }
-      const roomId = openingRoomId(rooms.value, wall, target.offsetCm, type.widthCm)
-      if (!roomId) return { error: '墙面未与房间相邻' }
-      const room = rooms.value.find(candidateRoom => candidateRoom.id === roomId)
-      const top = (room?.floorOffsetCm ?? 0) + type.heightCm / 2 + type.heightCm / 2
+      const room = wallItemRooms(rooms.value, wall, target.offsetCm, type.widthCm, type.depthCm)[0]
+      if (!room) return { error: '挂件需要完整落在墙边的房间内' }
+      const roomId = room.id
+      const top = room.floorOffsetCm + type.heightCm
       if (top > wall.heightCm + 0.01) return { error: '物品高出墙顶' }
       candidate = {
         ...base,
@@ -467,9 +674,7 @@ export const useLayoutStore = defineStore('layout', () => {
         polygonCoversPolygon(candidateRoom.vertices, itemFootprint(item)))
       if (!room) return { error: '物品需要完整落在同一房间内' }
       candidate = { ...item, roomId: room.id }
-      if (anchorType === 'floor' && room.floorOffsetCm !== 0) {
-        (candidate.position as FloorPosition).zCm = room.floorOffsetCm + type.heightCm / 2
-      }
+      if (type.heightCm > room.ceilingHeightCm) return { error: '物品高出房间净高' }
     }
     apply(contents => { contents.items.push(candidate) })
     return { value: candidate }
@@ -483,7 +688,7 @@ export const useLayoutStore = defineStore('layout', () => {
   }
 
   /** 拖动时使用：只有完整落在某个房间内才接受新位置。 */
-  function moveItem(itemId: string, position: ItemPosition, wallId?: string | null): boolean {
+  function moveItem(itemId: string, position: ItemPosition, wallId?: string | null, history = false): boolean {
     const item = items.value.find(candidate => candidate.id === itemId)
     if (!item || !draft.value) return false
     const next: Item = {
@@ -502,11 +707,16 @@ export const useLayoutStore = defineStore('layout', () => {
       const offset = (position as WallPosition).offsetCm
       if (offset - item.dimensions.widthCm / 2 < 0
         || offset + item.dimensions.widthCm / 2 > wallLength(wall)) return false
+      const room = findItemRoom(rooms.value, next, wall)
+      if (!room) return false
+      const top = (position as WallPosition).zCm + item.dimensions.heightCm / 2
+      if (top > room.ceilingHeightCm || room.floorOffsetCm + top > wall.heightCm) return false
+      next.roomId = room.id
     }
     apply(contents => {
       contents.items = contents.items.map(candidate =>
         candidate.id === itemId ? next : candidate)
-    }, false)
+    }, history)
     return true
   }
 
@@ -617,6 +827,7 @@ export const useLayoutStore = defineStore('layout', () => {
     openingId: string,
     wall: Wall,
     offsetCm: number,
+    history = false,
   ): boolean {
     const opening = kind === 'doorway'
       ? doorways.value.find(item => item.id === openingId)
@@ -632,14 +843,14 @@ export const useLayoutStore = defineStore('layout', () => {
       apply(contents => {
         contents.doorways = contents.doorways.map(item =>
           item.id === openingId ? { ...item, wallId: wall.id, offsetCm, roomIds: pair } : item)
-      }, false)
+      }, history)
       return true
     }
     const roomId = openingRoomId(rooms.value, wall, offsetCm, opening.widthCm)
     apply(contents => {
       contents.windows = contents.windows.map(item =>
         item.id === openingId ? { ...item, wallId: wall.id, offsetCm, roomId } : item)
-    }, false)
+    }, history)
     return true
   }
 
@@ -690,23 +901,34 @@ export const useLayoutStore = defineStore('layout', () => {
     canUndo,
     canRedo,
     initialize,
+    provision,
+    provisioning,
     reload,
     setFloor,
     save,
     acceptServerVersion,
-    keepLocalDraft,
+    appendItems,
+    updateHouse,
+    combineChanges,
+    archived,
+    recoverDraft,
+    syncHome,
     beginGesture,
+    endGesture,
     undo,
     redo,
     select,
     clearSelection,
     addWall,
+    addOuterWalls,
     updateWall,
+    moveVertex,
     removeWall,
     addRoom,
     updateRoom,
     removeRoom,
     detectRooms,
+    acceptRecognition,
     addItem,
     updateItem,
     moveItem,

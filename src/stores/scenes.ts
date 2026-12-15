@@ -54,8 +54,10 @@ export const useSceneStore = defineStore('scenes', () => {
   let unsubscribe: (() => void) | undefined
   let snapshotLoad: SnapshotLoad | undefined
   let scenesVersion = 0
+  let disposed = false
 
   function ensureSubscribed(): void {
+    disposed = false
     if (unsubscribe) return
     unsubscribe = useDeviceStore().subscribe(handleEvent)
   }
@@ -80,6 +82,7 @@ export const useSceneStore = defineStore('scenes', () => {
   function applyEnvironment(reading: EnvironmentReading): void {
     const index = environment.value.findIndex(item => item.roomId === reading.roomId)
     const current = environment.value[index]
+    if (current?.sampleId && reading.sampleId && current.sampleId > reading.sampleId) return
     if (current?.observedAt && (!reading.observedAt || current.observedAt > reading.observedAt)) return
     if (index === -1) environment.value = [...environment.value, reading]
     else {
@@ -169,7 +172,7 @@ export const useSceneStore = defineStore('scenes', () => {
   async function create(payload: CreateScenePayload): Promise<Scene> {
     const created = await createScene(payload)
     scenesVersion += 1
-    scenes.value = [...scenes.value, created]
+    scenes.value = [...scenes.value.filter(item => item.id !== created.id), created]
     return created
   }
 
@@ -178,32 +181,40 @@ export const useSceneStore = defineStore('scenes', () => {
     context: Record<string, unknown> = {},
   ): Promise<SceneRun> {
     ensureSubscribed()
+    if (running.value[sceneId]) throw new Error('场景正在执行。')
     running.value = { ...running.value, [sceneId]: true }
     try {
       const accepted = await runScene(sceneId, newRequestId(), context)
-      return await waitForRun(accepted.runId)
+      const result = await waitForRun(accepted.runId)
+      const devices = useDeviceStore()
+      if (devices.connection !== 'open') await devices.load()
+      return result
     } finally {
       running.value = { ...running.value, [sceneId]: false }
     }
   }
 
-  async function waitForRun(runId: string, timeoutMs = 30000): Promise<SceneRun> {
-    const started = Date.now()
-    while (Date.now() - started < timeoutMs) {
+  async function waitForRun(runId: string): Promise<SceneRun> {
+    // 场景可包含超过半分钟的延迟，只有服务端能宣布终态。
+    let failures = 0
+    let nextRead = 0
+    while (!disposed) {
       const current = runs.value[runId]
       if (current && TERMINAL.has(current.status)) return current
-      try {
-        const remote = await fetchSceneRun(runId)
-        applyRun(remote)
-        if (TERMINAL.has(remote.status)) return remote
-      } catch {
-        // The WebSocket may still deliver the final snapshot.
+      if (Date.now() >= nextRead) {
+        try {
+          const remote = await fetchSceneRun(runId)
+          applyRun(remote)
+          if (TERMINAL.has(remote.status)) return remote
+          failures = 0
+        } catch {
+          if (++failures >= 6) throw new Error('暂时无法确认运行结果，请恢复连接后刷新。')
+        }
+        nextRead = Date.now() + (useDeviceStore().connection === 'open' ? 5000 : 1000)
       }
-      await delay(500)
+      await delay(300)
     }
-    const current = runs.value[runId]
-    if (current) return current
-    throw new Error('等待场景执行结果超时')
+    throw new Error('已退出，稍后可重新查看运行结果。')
   }
 
   async function inject(payload: InjectEnvironmentPayload): Promise<EnvironmentReading> {
@@ -228,6 +239,7 @@ export const useSceneStore = defineStore('scenes', () => {
   const roomReadings = computed(() => environment.value)
 
   function dispose(): void {
+    disposed = true
     unsubscribe?.()
     unsubscribe = undefined
   }

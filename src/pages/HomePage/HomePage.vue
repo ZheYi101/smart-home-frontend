@@ -1,0 +1,184 @@
+<script setup lang="ts">
+import { computed, defineAsyncComponent, h, onMounted, onUnmounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import AppButton from '@/components/ui/AppButton/AppButton.vue'
+import AppIcon from '@/components/ui/AppIcon/AppIcon.vue'
+import AppDialog from '@/components/ui/AppDialog/AppDialog.vue'
+import CommandDialog from '@/components/devices/CommandDialog/CommandDialog.vue'
+import DeviceControlPanel from '@/components/devices/DeviceControlPanel/DeviceControlPanel.vue'
+import { useLayoutStore } from '@/stores/layout'
+import { useDeviceStore } from '@/stores/devices'
+import { useSessionStore } from '@/stores/session'
+import { deviceSummary } from '@/utils/deviceDisplay'
+import { locationLabel, roomCount } from '@/utils/panorama'
+import { starterPlan } from '@/utils/starterPlan'
+import type { Selection } from '@/types/layout'
+import SceneDock from './SceneDock/SceneDock.vue'
+import FloorOverview from './FloorOverview/FloorOverview.vue'
+
+const route = useRoute()
+const router = useRouter()
+const layout = useLayoutStore()
+const devices = useDeviceStore()
+const session = useSessionStore()
+const sample = [starterPlan()]
+const preview = computed(() => !layout.home && layout.status === 'empty')
+const floors = computed(() => preview.value ? sample : layout.floors)
+const floorId = ref(typeof route.query.floor === 'string' ? route.query.floor : '')
+const current = computed(() => floors.value.find(f => f.id === floorId.value)
+  ?? (floors.value.length === 1 ? floors.value[0] : null))
+const visible = computed(() => current.value ? [current.value] : floors.value)
+const quiet = ref(false)
+const noScene = ref(false)
+const panel = ref<'devices' | 'command' | 'element' | 'floors' | null>(null)
+const selection = ref<Selection | null>(null)
+const elements = computed(() => visible.value.flatMap(floor =>
+  [...floor.items, ...floor.doorways, ...floor.windows].map(item => ({ item, floor }))))
+const chosen = computed(() => elements.value.find(({ item }) =>
+  item.id === selection.value?.id && item.elementKind === selection.value?.kind))
+const chosenLocation = computed(() => {
+  if (!chosen.value) return ''
+  const { item, floor } = chosen.value
+  const ids = item.elementKind === 'doorway' ? item.roomIds : [item.roomId]
+  return [floor.name, floor.rooms.filter(room => ids.includes(room.id)).map(r => r.name).join(' / ')]
+    .filter(Boolean).join(' · ')
+})
+const deviceList = computed(() => devices.deviceList.filter(d => visible.value.some(f => f.id === d.floorId)))
+const empty = computed(() => visible.value.every(f => !f.rooms.length && !f.walls.length && !f.items.length))
+const needsSetup = computed(() => preview.value || empty.value)
+const floorLevels = computed(() => [...floors.value].reverse())
+
+const Plan3D = defineAsyncComponent({
+  loader: () => import('@/components/layout/Plan3D/Plan3D.vue'),
+  delay: 200,
+  timeout: 20000,
+  loadingComponent: () => h('p', { class: 'empty', role: 'status' }, '正在打开全景…'),
+  errorComponent: { setup() { noScene.value = true; return () => null } },
+})
+
+function changeFloor(id: string) {
+  floorId.value = id
+  close()
+}
+function select(target: Selection | null) {
+  if (preview.value || quiet.value) return
+  selection.value = target
+  panel.value = chosen.value ? 'element' : null
+}
+function openDevice(id: string) {
+  const record = elements.value.find(({ item }) => item.deviceId === id)
+  if (record) select({ kind: record.item.elementKind, id: record.item.id })
+}
+function close() {
+  panel.value = null
+  selection.value = null
+}
+watch([() => route.query.item, () => layout.home], ([itemId, home]) => {
+  if (!home || typeof itemId !== 'string') return
+  const found = elements.value.find(({ item }) => item.id === itemId)
+  if (found) select({ kind: found.item.elementKind, id: found.item.id })
+  void router.replace({ name: 'home' })
+}, { immediate: true })
+watch(chosen, entry => { if (!entry && panel.value === 'element') close() })
+function onEscape(event: KeyboardEvent) {
+  if (event.key === 'Escape' && quiet.value) quiet.value = false
+}
+onMounted(() => {
+  window.addEventListener('keydown', onEscape)
+  if (layout.home) void layout.syncHome()
+})
+onUnmounted(() => window.removeEventListener('keydown', onEscape))
+</script>
+
+<template>
+  <section class="panorama" :class="{ 'panorama--quiet': quiet }" aria-label="全景首页">
+    <template v-if="floors.length">
+      <div class="panorama__view">
+        <Plan3D v-if="!noScene" :key="String(preview)" :floors="visible" panorama :preview="preview" :quiet="quiet"
+          :selection="selection" @floor="changeFloor" @pick="select" @unavailable="noScene = true" />
+        <FloorOverview v-else :floors="visible" :preview="preview || quiet" @floor="changeFloor" @pick="select" />
+      </div>
+      <div class="panorama__tools">
+        <template v-if="!quiet && !preview">
+          <AppButton aria-label="中文指令" title="中文指令" @click="panel = 'command'">
+            <AppIcon name="command" :size="18" /><span>中文指令</span>
+          </AppButton>
+          <AppButton aria-label="查看设备" title="查看设备" @click="panel = 'devices'">
+            <AppIcon name="device" :size="18" /><span>设备</span>{{ deviceList.length }}
+          </AppButton>
+        </template>
+        <AppButton :aria-label="quiet ? '退出沉浸' : '沉浸浏览'" :title="quiet ? '退出沉浸' : '沉浸浏览'"
+          :aria-pressed="quiet" @click="quiet = !quiet">
+          <AppIcon :name="quiet ? 'close' : 'focus'" :size="18" />
+        </AppButton>
+      </div>
+      <template v-if="!quiet">
+        <div class="panorama__title">
+          <AppButton v-if="floors.length > 1" class="panorama__switch" aria-label="选择楼层"
+            @click="panel = 'floors'">
+            <AppIcon name="layers" :size="18" />
+            <span>{{ current?.name ?? '全屋' }}</span>
+            <AppIcon name="next" :size="14" />
+          </AppButton>
+          <strong :class="{ panorama__current: floors.length > 1 }">{{ current?.name ?? '全屋' }}</strong>
+          <span v-if="!preview">{{ current ? '' : floors.length + ' 层 · ' }}{{ roomCount(visible) }} 个房间</span>
+        </div>
+        <nav v-if="floors.length > 1" class="panorama__levels" aria-label="浏览楼层">
+          <AppButton :variant="current ? 'ghost' : 'soft'" :aria-pressed="!current" @click="changeFloor('')">
+            <AppIcon name="layers" :size="16" />全屋
+          </AppButton>
+          <AppButton v-for="floor in floorLevels" :key="floor.id" :title="floor.name"
+            :variant="floor === current ? 'soft' : 'ghost'" :aria-pressed="floor === current" @click="changeFloor(floor.id)">
+            <span>{{ floor.name }}</span>
+          </AppButton>
+        </nav>
+      </template>
+      <div v-if="needsSetup && !quiet" class="panorama__welcome">
+        <p v-if="preview">这是参考户型。你的账号还没有住宅。</p>
+        <p v-else>{{ current ? current.name : '我的家' }}还没有房间。{{ layout.dirty ? '全景会在保存后更新。' : '' }}</p>
+        <RouterLink v-if="session.admin" :to="{ name: 'plan', query: current && !preview ? { floor: current.id } : {} }">
+          {{ preview ? '创建我的户型' : '前往户型设计' }} <AppIcon name="next" :size="16" />
+        </RouterLink>
+      </div>
+      <div v-if="layout.home" v-show="!quiet"><SceneDock /></div>
+      <p v-if="!quiet && !noScene && !needsSetup" class="panorama__guide">拖动旋转 · 滚轮缩放 · 点选设备</p>
+    </template>
+    <div v-else-if="layout.status === 'error'" class="empty">
+      <p role="alert">{{ layout.error }}</p>
+      <AppButton @click="layout.initialize(true)">重新打开</AppButton>
+    </div>
+    <p v-else class="empty" role="status">正在打开我的家…</p>
+
+    <AppDialog v-if="panel === 'floors'" size="compact" title="选择楼层" @close="close">
+      <AppButton class="panorama__row" :variant="current ? 'ghost' : 'soft'" @click="changeFloor('')">
+        <strong>全屋</strong><span>{{ floors.length }} 层</span>
+      </AppButton>
+      <AppButton v-for="floor in floorLevels" :key="floor.id" class="panorama__row"
+        :variant="floor === current ? 'soft' : 'ghost'" @click="changeFloor(floor.id)">
+        <strong>{{ floor.name }}</strong><span>{{ floor.rooms.length }} 个房间</span>
+      </AppButton>
+    </AppDialog>
+    <AppDialog v-if="panel === 'devices'" :title="(current?.name || '全屋') + '设备'" @close="close">
+      <p v-if="devices.error" role="alert" class="notice notice--error">{{ devices.error }}</p>
+      <p v-if="!deviceList.length" class="empty">此处尚未布置智能设备。</p>
+      <AppButton v-for="d in deviceList" :key="d.deviceId" class="panorama__row" variant="ghost"
+        @click="openDevice(d.deviceId)">
+        <strong>{{ d.name }}<small>{{ locationLabel(layout.floors, d) }}</small></strong>
+        <span>{{ deviceSummary(d) }}</span><AppIcon name="next" :size="16" />
+      </AppButton>
+    </AppDialog>
+    <AppDialog v-if="panel === 'element' && chosen" :title="chosenLocation" size="compact" @close="close">
+      <DeviceControlPanel v-if="chosen.item.deviceId" :device-id="chosen.item.deviceId" />
+      <div v-else>
+        <strong>{{ chosen.item.name }}</strong>
+        <p v-if="chosen.item.elementKind === 'item'" class="hint">
+          {{ chosen.item.dimensions.widthCm }} × {{ chosen.item.dimensions.depthCm }} × {{ chosen.item.dimensions.heightCm }} 厘米
+        </p>
+        <p v-else class="hint">宽 {{ chosen.item.widthCm }} 厘米 · 高 {{ chosen.item.heightCm }} 厘米</p>
+      </div>
+    </AppDialog>
+    <CommandDialog v-if="panel === 'command'" @close="close" />
+  </section>
+</template>
+
+<style scoped lang="scss" src="./HomePage.scss"></style>

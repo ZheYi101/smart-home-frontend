@@ -3,6 +3,8 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useCatalogStore } from '@/stores/catalog'
 import { useDeviceStore } from '@/stores/devices'
+import { useSessionStore } from '@/stores/session'
+import { deviceSummary } from '@/utils/deviceDisplay'
 import { useLayoutStore } from '@/stores/layout'
 import type {
   CeilingPosition,
@@ -20,29 +22,37 @@ import {
   itemCenter,
   itemFootprint,
   nearestWall,
-  openingRoomId,
+  wallItemRooms,
+  wallItemCenter,
   pointOnWall,
+  polygonCenter,
   polygonCoversPolygon,
   wallAngleDeg,
   wallLength,
 } from '@/utils/geometry'
+import type { Trace } from '@/types/vision'
 import type { EditorTool } from '../types'
+import AppButton from '@/components/ui/AppButton/AppButton.vue'
+import { useDrawing } from './useDrawing'
+import { GRID_CM } from '@/utils/drawing'
 
 const props = defineProps<{
   tool: EditorTool
   armedType: ItemType | null
   snapEnabled: boolean
+  withWalls: boolean
+  trace?: Trace
 }>()
 
-const emit = defineEmits<{ status: [message: string] }>()
+const emit = defineEmits<{ status: [message: string]; finish: []; outerWalls: []; placing: [] }>()
 
-const GRID_CM = 20
 const SNAP_PX = 10
 const WALL_SNAP_PX = 26
 
 type DragState =
   | { kind: 'pan'; clientX: number; clientY: number; box: ViewBox }
   | { kind: 'item'; id: string; world: Point; position: ItemPosition }
+  | { kind: 'wall'; wall: Wall; world: Point }
   | { kind: 'wall-endpoint'; wallId: string; endpoint: 'start' | 'end' }
   | { kind: 'room-vertex'; roomId: string; index: number }
   | { kind: 'opening'; elementKind: 'doorway' | 'window'; id: string }
@@ -54,6 +64,7 @@ interface ViewBox {
   height: number
 }
 
+const session = useSessionStore()
 const store = useLayoutStore()
 const catalogStore = useCatalogStore()
 const deviceStore = useDeviceStore()
@@ -62,16 +73,12 @@ const { boundary, rooms, walls, doorways, windows, items, selection } = storeToR
 const svg = ref<SVGSVGElement | null>(null)
 const viewBox = ref<ViewBox>({ x: -100, y: -100, width: 1000, height: 800 })
 const cursor = ref<Point | null>(null)
-const wallStart = ref<Point | null>(null)
-const roomPoints = ref<Point[]>([])
+const drawing = useDrawing(props, cmPerPixel, message => emit('status', message), () => emit('finish'))
+const { path, future, active, unfinished, point, tip, sketch, draggingBox, draggingWall, closed, warning, measure, previewIssue } = drawing
 const drag = ref<DragState | null>(null)
 
 const viewBoxAttr = computed(() =>
   `${viewBox.value.x} ${viewBox.value.y} ${viewBox.value.width} ${viewBox.value.height}`)
-
-function rectPoints(xCm: number, yCm: number, widthCm: number, heightCm: number): string {
-  return `${xCm},${yCm} ${xCm + widthCm},${yCm} ${xCm + widthCm},${yCm + heightCm} ${xCm},${yCm + heightCm}`
-}
 
 function polygonPoints(points: readonly Point[]): string {
   return points.map(point => `${point.xCm},${point.yCm}`).join(' ')
@@ -80,9 +87,16 @@ function polygonPoints(points: readonly Point[]): string {
 function cmPerPixel(): number {
   const element = svg.value
   if (!element) return 1
-  const width = element.getBoundingClientRect().width || element.clientWidth || 1
-  return viewBox.value.width / width
+  const rect = element.getBoundingClientRect()
+  return Math.max(viewBox.value.width / (rect.width || 1), viewBox.value.height / (rect.height || 1))
 }
+
+// 缩放只改变物体大小，普通视距下设备字样保持可读。
+const canvasSize = ref({ width: 800, height: 600 })
+let resize: ResizeObserver | undefined
+const textSize = computed(() => Math.min(26, Math.max(6, 11.5 * Math.max(
+  viewBox.value.width / canvasSize.value.width, viewBox.value.height / canvasSize.value.height,
+))))
 
 function wallToleranceCm(): number {
   return WALL_SNAP_PX * cmPerPixel()
@@ -136,7 +150,7 @@ function fitView(): void {
   const minY = Math.min(...ys)
   const width = Math.max(...xs) - minX
   const height = Math.max(...ys) - minY
-  const padding = Math.max(60, Math.max(width, height) * 0.08)
+  const padding = Math.max(60, Math.max(width, height) * 0.085)
   viewBox.value = {
     x: minX - padding,
     y: minY - padding,
@@ -184,65 +198,29 @@ function onCanvasPointerDown(event: PointerEvent): void {
   if (event.button !== 0) return
   const world = toWorld(event)
   if (props.armedType) {
-    placeType(props.armedType, world)
+    if (session.admin && placeType(props.armedType, world) && !event.shiftKey) emit('placing')
     return
   }
-  if (props.tool === 'wall') {
-    const point = snapPoint(world)
-    if (!wallStart.value) {
-      wallStart.value = point
-      emit('status', '已确定起点，再点一次完成墙段；可连续绘制，Esc 结束。')
-      return
-    }
-    const wall = store.addWall(wallStart.value, point)
-    if (!wall) {
-      emit('status', '墙段太短，已忽略。')
-      return
-    }
-    store.select('wall', wall.id)
-    wallStart.value = point
-    return
-  }
-  if (props.tool === 'room') {
-    const point = snapPoint(world, roomPoints.value.length ? [roomPoints.value[0]] : [])
-    if (roomPoints.value.length >= 3) {
-      const first = roomPoints.value[0]
-      if (Math.hypot(point.xCm - first.xCm, point.yCm - first.yCm) < 0.01) {
-        commitRoom()
-        return
-      }
-    }
-    roomPoints.value = [...roomPoints.value, point]
-    emit('status', `已添加 ${roomPoints.value.length} 个顶点，回到起点或按 Enter 闭合。`)
+  if (active.value && session.admin) {
+    drawing.begin(event, world)
+    svg.value?.setPointerCapture(event.pointerId)
     return
   }
   store.clearSelection()
 }
 
-function commitRoom(): void {
-  if (roomPoints.value.length < 3) {
-    emit('status', '房间至少需要 3 个顶点。')
-    return
-  }
-  const room = store.addRoom(roomPoints.value)
-  roomPoints.value = []
-  if (room) {
-    store.select('room', room.id)
-    emit('status', '房间已添加，接着布放家具或门窗。')
-  }
-}
-
-function cancelDrawing(): void {
-  wallStart.value = null
-  roomPoints.value = []
-}
-
 function selectElement(event: PointerEvent, kind: 'room' | 'wall' | 'item' | 'doorway' | 'window', id: string): void {
-  if (props.armedType || props.tool !== 'select') return
+  if (event.button !== 0 || props.armedType || props.tool !== 'select') return
   event.stopPropagation()
   store.select(kind, id)
-  if (event.button !== 0) return
-  if (kind === 'item') {
+  if (event.button !== 0 || !session.admin) return
+  if (kind === 'wall') {
+    const wall = store.wallById(id)
+    if (!wall) return
+    store.beginGesture()
+    drag.value = { kind: 'wall', wall, world: toWorld(event) }
+    svg.value?.setPointerCapture(event.pointerId)
+  } else if (kind === 'item') {
     const item = items.value.find(candidate => candidate.id === id)
     if (!item) return
     store.beginGesture()
@@ -280,7 +258,10 @@ function startRoomVertexDrag(event: PointerEvent, roomId: string, index: number)
 function onPointerMove(event: PointerEvent): void {
   cursor.value = toWorld(event)
   const current = drag.value
-  if (!current) return
+  if (!current) {
+    if (active.value && !props.armedType) drawing.move(event, cursor.value)
+    return
+  }
   if (current.kind === 'pan') {
     const scale = cmPerPixel()
     viewBox.value = {
@@ -290,21 +271,35 @@ function onPointerMove(event: PointerEvent): void {
     }
     return
   }
+  if (current.kind === 'wall') {
+    const rawX = cursor.value.xCm - current.world.xCm
+    const rawY = cursor.value.yCm - current.world.yCm
+    const dx = props.snapEnabled ? Math.round(rawX / GRID_CM) * GRID_CM : rawX
+    const dy = props.snapEnabled ? Math.round(rawY / GRID_CM) * GRID_CM : rawY
+    const { start, end, id } = current.wall
+    const actual = store.wallById(id)
+    if (!actual || (start.xCm + dx === actual.start.xCm && start.yCm + dy === actual.start.yCm)) return
+    store.updateWall(id, {
+      start: { xCm: start.xCm + dx, yCm: start.yCm + dy },
+      end: { xCm: end.xCm + dx, yCm: end.yCm + dy },
+    }, false)
+    return
+  }
   if (current.kind === 'item') {
     dragItem(current, cursor.value)
     return
   }
   if (current.kind === 'wall-endpoint') {
     const point = snapPoint(cursor.value)
-    store.updateWall(current.wallId, { [current.endpoint]: point }, false)
+    const old = store.wallById(current.wallId)?.[current.endpoint]
+    if (old) store.moveVertex(old, point)
     return
   }
   if (current.kind === 'room-vertex') {
     const room = rooms.value.find(candidate => candidate.id === current.roomId)
     if (!room) return
     const point = snapPoint(cursor.value)
-    const vertices = room.vertices.map((vertex, index) => (index === current.index ? point : vertex))
-    store.updateRoom(current.roomId, { vertices }, false)
+    store.moveVertex(room.vertices[current.index], point)
     return
   }
   if (current.kind === 'opening') {
@@ -354,6 +349,8 @@ function dragItem(current: Extract<DragState, { kind: 'item' }>, world: Point): 
 }
 
 function endDrag(event: PointerEvent): void {
+  if (!drag.value && active.value && session.admin) drawing.release(event, toWorld(event))
+  store.endGesture()
   if (drag.value) {
     try {
       svg.value?.releasePointerCapture(event.pointerId)
@@ -405,9 +402,10 @@ function previewFor(type: ItemType): {
     const length = wallLength(target.wall)
     if (length < type.widthCm) return { polygons: [], valid: false, message: '墙段太短，放不下该物品。' }
     const offsetCm = Math.min(Math.max(target.offsetCm, half), length - half)
-    const roomId = openingRoomId(rooms.value, target.wall, offsetCm, type.widthCm)
+    const room = wallItemRooms(rooms.value, target.wall, offsetCm, type.widthCm, type.depthCm)[0]
+    const roomId = room?.id
     const polygons = [boxFootprint(
-      pointOnWall(target.wall, offsetCm), type.widthCm, type.depthCm, wallAngleDeg(target.wall))]
+      wallItemCenter(target.wall, offsetCm, type.depthCm, room), type.widthCm, type.depthCm, wallAngleDeg(target.wall))]
     return {
       polygons,
       valid: Boolean(roomId),
@@ -425,7 +423,7 @@ function previewFor(type: ItemType): {
 
 const preview = computed(() => (props.armedType ? previewFor(props.armedType) : null))
 
-function placeType(type: ItemType, world: Point): void {
+function placeType(type: ItemType, world: Point): boolean | undefined {
   const point = snapPoint(world)
   if (type.elementKind !== 'item') {
     const target = nearestWall(walls.value, world, wallToleranceCm())
@@ -449,7 +447,7 @@ function placeType(type: ItemType, world: Point): void {
     }
     store.select(type.elementKind, result.value.id)
     emit('status', `${type.name}已放置。`)
-    return
+    return true
   }
   if (type.defaultAnchorType === 'wall') {
     const target = nearestWall(walls.value, world, wallToleranceCm())
@@ -467,7 +465,7 @@ function placeType(type: ItemType, world: Point): void {
     }
     store.select('item', result.value.id)
     emit('status', `${type.name}已放置。`)
-    return
+    return true
   }
   const result = store.addItem(type, { point })
   if (result.error || !result.value) {
@@ -476,18 +474,22 @@ function placeType(type: ItemType, world: Point): void {
   }
   store.select('item', result.value.id)
   emit('status', `${type.name}已放置。`)
+  return true
 }
 
 function onDrop(event: DragEvent): void {
+  if (!session.admin || unfinished.value) return
   const typeId = event.dataTransfer?.getData('application/x-item-type')
   if (!typeId) return
   const type = catalogStore.itemTypes.find(candidate => candidate.id === typeId)
   if (!type) return
+  drawing.reset()
+  emit('placing')
   placeType(type, toWorld(event))
 }
 
 const openingShapes = computed(() => {
-  const shapes: { id: string; kind: 'doorway' | 'window'; points: string; label: string; center: Point }[] = []
+  const shapes: { id: string; kind: 'doorway' | 'window'; points: string; label: string; center: Point; angle: number }[] = []
   for (const doorway of doorways.value) {
     const wall = store.wallById(doorway.wallId)
     if (!wall) continue
@@ -496,8 +498,8 @@ const openingShapes = computed(() => {
       id: doorway.id,
       kind: 'doorway',
       points: polygonPoints(boxFootprint(center, doorway.widthCm, wall.thicknessCm, wallAngleDeg(wall))),
-      label: '门',
-      center,
+      label: doorway.deviceId ? '门 · ' + deviceSummary(deviceStore.devices[doorway.deviceId]) : '门',
+      center, angle: wallAngleDeg(wall),
     })
   }
   for (const window of windows.value) {
@@ -508,37 +510,67 @@ const openingShapes = computed(() => {
       id: window.id,
       kind: 'window',
       points: polygonPoints(boxFootprint(center, window.widthCm, wall.thicknessCm, wallAngleDeg(wall))),
-      label: '',
-      center,
+      label: window.deviceId ? '窗 · ' + deviceSummary(deviceStore.devices[window.deviceId]) : '窗',
+      center, angle: wallAngleDeg(wall),
     })
   }
   return shapes
 })
 
+const itemShapes = computed(() => items.value.map(item => {
+  const wall = item.wallId ? store.wallById(item.wallId) : null
+  const room = rooms.value.find(candidate => candidate.id === item.roomId)
+  const points = itemFootprint(item, wall, room)
+  return {
+    item,
+    footprint: points,
+    points: points.length ? polygonPoints(points) : '',
+    center: points.length ? itemCenter(item, wall, room) : null,
+  }
+}))
+
+// 房间名尽量靠近中心；中心落在家具或凹口处时，从内部空地选择最近的可读位置。
 const roomCenters = computed(() => {
   const centers = new Map<string, Point>()
   for (const room of rooms.value) {
-    if (!room.vertices.length) continue
-    const total = room.vertices.reduce((sum, point) => ({
-      xCm: sum.xCm + point.xCm,
-      yCm: sum.yCm + point.yCm,
-    }), { xCm: 0, yCm: 0 })
-    centers.set(room.id, {
-      xCm: total.xCm / room.vertices.length,
-      yCm: total.yCm / room.vertices.length,
-    })
+    if (room.vertices.length < 3) continue
+    const centroid = polygonCenter(room.vertices)
+    const xs = room.vertices.map(p => p.xCm)
+    const ys = room.vertices.map(p => p.yCm)
+    const minX = Math.min(...xs)
+    const minY = Math.min(...ys)
+    const width = Math.max(...xs) - minX
+    const depth = Math.max(...ys) - minY
+    const half = (room.name.length + 1) * textSize.value * .58
+    const obstacles = itemShapes.value.filter(s => s.item.roomId === room.id && s.footprint.length)
+      .map(({ footprint }) => ({
+        left: Math.min(...footprint.map(p => p.xCm)) - half,
+        right: Math.max(...footprint.map(p => p.xCm)) + half,
+        top: Math.min(...footprint.map(p => p.yCm)) - textSize.value * 1.5,
+        bottom: Math.max(...footprint.map(p => p.yCm)) + textSize.value * 2.5,
+      }))
+    const available = (point: Point) => !obstacles.some(o =>
+      point.xCm >= o.left && point.xCm <= o.right && point.yCm >= o.top && point.yCm <= o.bottom)
+    const candidates = [centroid]
+    for (let ix = 1; ix < 10; ix++) for (let iy = 1; iy < 10; iy++) {
+      candidates.push({ xCm: minX + ix * width / 10, yCm: minY + iy * depth / 10 })
+    }
+    const distance = (p: Point) => Math.hypot(p.xCm - centroid.xCm, p.yCm - centroid.yCm)
+    const spot = candidates.sort((a, b) => distance(a) - distance(b)).find(point => available(point)
+      && polygonCoversPolygon(room.vertices, boxFootprint(point, half * 2, textSize.value * 2, 0)))
+    if (spot) centers.set(room.id, spot)
   }
   return centers
 })
 
-const itemShapes = computed(() => items.value.map(item => {
-  const wall = item.wallId ? store.wallById(item.wallId) : null
-  const points = itemFootprint(item, wall)
-  return {
-    item,
-    points: points.length ? polygonPoints(points) : '',
-    center: points.length ? itemCenter(item, wall) : null,
-  }
+const itemLabels = computed(() => itemShapes.value.flatMap(({ item, center }) => {
+  if (!center) return []
+  const stacked = item.anchorType !== 'ceiling' && itemShapes.value.some(other =>
+    other.item.anchorType === 'ceiling' && other.center &&
+    Math.abs(other.center.xCm - center.xCm) < textSize.value * 3 &&
+    Math.abs(other.center.yCm - center.yCm) < textSize.value * 2)
+  const offset = item.anchorType === 'ceiling' ? -2.2 : (item.deviceId || stacked ? 1 : 0)
+  return [{ item, x: center.xCm, y: center.yCm + offset * textSize.value }]
 }))
 
 const selectedWall = computed<Wall | null>(() =>
@@ -560,44 +592,31 @@ function isSelected(kind: string, id: string): boolean {
   return selection.value?.kind === kind && selection.value.id === id
 }
 
-function onKeyDown(event: KeyboardEvent): void {
-  const target = event.target as HTMLElement | null
-  if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return
-  if (event.key === 'Escape') {
-    cancelDrawing()
-    return
-  }
-  if (event.key === 'Enter' && props.tool === 'room' && roomPoints.value.length >= 3) {
-    event.preventDefault()
-    commitRoom()
-  }
-  if ((event.key === 'Delete' || event.key === 'Backspace') && roomPoints.value.length) {
-    event.preventDefault()
-    roomPoints.value = roomPoints.value.slice(0, -1)
-  }
-}
-
-watch(() => props.tool, cancelDrawing)
-watch(() => props.armedType, cancelDrawing)
-watch(boundary, fitView)
+watch(() => props.armedType, drawing.reset)
+watch(() => JSON.stringify([store.floor?.id, boundary.value]), fitView)
 
 onMounted(() => {
   fitView()
-  window.addEventListener('keydown', onKeyDown)
+  resize = new ResizeObserver(([entry]) => {
+    if (entry.contentRect.width > 0 && entry.contentRect.height > 0) canvasSize.value = entry.contentRect
+  })
+  if (svg.value) resize.observe(svg.value)
 })
 
 onUnmounted(() => {
-  window.removeEventListener('keydown', onKeyDown)
+  resize?.disconnect()
 })
 
-defineExpose({ fitView, zoom })
+defineExpose({ fitView, zoom, unfinished, hasPath: computed(() => path.value.length > 0),
+  hasRedo: computed(() => future.value.length > 0), resetDrawing: drawing.reset, handleKey: drawing.handleKey,
+  undoPoint: drawing.back, redoPoint: drawing.forward })
 </script>
 
 <template>
   <div class="plan2d">
     <svg
       ref="svg"
-      class="plan2d__canvas"
+      :class="['plan2d__canvas', { 'plan2d__canvas--draw': active || !!armedType }]"
       :viewBox="viewBoxAttr"
       role="application"
       aria-label="二维户型编辑画布"
@@ -605,12 +624,14 @@ defineExpose({ fitView, zoom })
       @pointermove="onPointerMove"
       @pointerup="endDrag"
       @pointercancel="endDrag"
+      @pointerleave="drawing.leave(); cursor = null"
       @wheel.prevent="onWheel"
-      @contextmenu.prevent="cancelDrawing"
+      @contextmenu.prevent="active && drawing.cancel()"
       @dragover.prevent
       @drop.prevent="onDrop"
     >
       <defs>
+        <clipPath v-if="trace" id="trace-boundary"><polygon :points="polygonPoints(boundary)" /></clipPath>
         <pattern id="plan-grid" :width="GRID_CM" :height="GRID_CM" patternUnits="userSpaceOnUse">
           <path :d="`M ${GRID_CM} 0 L 0 0 0 ${GRID_CM}`" class="plan2d__grid-line" />
         </pattern>
@@ -634,6 +655,10 @@ defineExpose({ fitView, zoom })
         :points="polygonPoints(boundary)"
       />
 
+      <image v-if="trace" :href="trace.image" :opacity="trace.opacity" preserveAspectRatio="none" pointer-events="none"
+        :x="trace.xCm" :y="trace.yCm" :width="trace.widthCm" :height="trace.depthCm" clip-path="url(#trace-boundary)" />
+      <polygon v-if="boundary.length >= 3" :points="polygonPoints(boundary)" fill="url(#plan-grid-major)" pointer-events="none" />
+
       <g v-for="room in rooms" :key="room.id">
         <polygon
           :class="['plan2d__room', { 'plan2d__room--selected': isSelected('room', room.id) }]"
@@ -643,6 +668,7 @@ defineExpose({ fitView, zoom })
         <text
           v-if="roomCenters.get(room.id)"
           class="plan2d__room-name"
+          :style="{ fontSize: textSize * 1.1 + 'px' }"
           :transform="`translate(${roomCenters.get(room.id)!.xCm}, ${roomCenters.get(room.id)!.yCm})`"
         >
           {{ room.name }}
@@ -668,13 +694,6 @@ defineExpose({ fitView, zoom })
           :points="shape.points"
           @pointerdown="selectElement($event, shape.kind, shape.id)"
         />
-        <text
-          v-if="shape.label"
-          class="plan2d__opening-label"
-          :transform="`translate(${shape.center.xCm}, ${shape.center.yCm})`"
-        >
-          {{ shape.label }}
-        </text>
       </g>
 
       <g v-for="shape in itemShapes" :key="shape.item.id">
@@ -691,63 +710,60 @@ defineExpose({ fitView, zoom })
             r="4"
             :class="['plan2d__device-dot', { 'plan2d__device-dot--offline': deviceOnline(shape.item) === false }]"
           />
-          <text
-            class="plan2d__item-name"
-            :transform="`translate(${shape.center!.xCm}, ${shape.center!.yCm + (deviceOnline(shape.item) !== null ? 10 : 4)})`"
-          >
-            {{ shape.item.name }}
-          </text>
         </template>
       </g>
 
-      <g v-if="selectedWall">
+      <text v-for="entry in itemLabels" :key="'label:' + entry.item.id"
+        class="plan2d__item-name"
+        :style="{ fontSize: textSize + 'px' }"
+        :transform="`translate(${entry.x}, ${entry.y})`"
+      >
+        {{ entry.item.name }}
+        <tspan v-if="entry.item.deviceId" x="0" dy="1.15em">{{ deviceSummary(deviceStore.devices[entry.item.deviceId]) }}</tspan>
+      </text>
+      <text v-for="shape in openingShapes" :key="'note:' + shape.id"
+        class="plan2d__opening-label"
+        :style="{ fontSize: textSize + 'px' }"
+        :transform="`translate(${shape.center.xCm}, ${shape.center.yCm}) rotate(${canvasSize.width < 540 ? (shape.angle + 270) % 180 - 90 : 0})`"
+      >
+        {{ shape.label }}
+      </text>
+
+      <g v-if="session.admin && selectedWall && tool === 'select' && !armedType">
         <circle
           v-for="endpoint in (['start', 'end'] as const)"
           :key="endpoint"
           :cx="selectedWall[endpoint].xCm"
           :cy="selectedWall[endpoint].yCm"
-          r="7"
+          :r="textSize * .58"
           class="plan2d__handle"
           @pointerdown="startWallEndpointDrag($event, selectedWall, endpoint)"
         />
       </g>
 
-      <g v-if="selectedRoom">
+      <g v-if="session.admin && selectedRoom && tool === 'select' && !armedType">
         <circle
           v-for="(vertex, index) in selectedRoom.vertices"
           :key="index"
           :cx="vertex.xCm"
           :cy="vertex.yCm"
-          r="6"
+          :r="textSize * .55"
           class="plan2d__handle plan2d__handle--vertex"
           @pointerdown="startRoomVertexDrag($event, selectedRoom.id, index)"
         />
       </g>
 
-      <g v-if="wallStart && cursor" class="plan2d__draft">
-        <line
-          :x1="wallStart.xCm"
-          :y1="wallStart.yCm"
-          :x2="snapPoint(cursor).xCm"
-          :y2="snapPoint(cursor).yCm"
-          stroke-width="3"
-        />
-        <circle :cx="snapPoint(cursor).xCm" :cy="snapPoint(cursor).yCm" r="5" />
-      </g>
-
-      <g v-if="roomPoints.length" class="plan2d__draft">
-        <polyline
-          :points="polygonPoints(cursor ? [...roomPoints, snapPoint(cursor)] : roomPoints)"
-          fill="none"
-          stroke-width="2"
-        />
-        <circle
-          v-for="(point, index) in roomPoints"
-          :key="index"
-          :cx="point.xCm"
-          :cy="point.yCm"
-          :r="index === 0 ? 6 : 4"
-        />
+      <g v-if="active && !armedType" class="plan2d__draft" :class="{ 'plan2d__draft--bad': warning || previewIssue }">
+        <template v-if="point">
+          <path :d="`M ${point.xCm} ${viewBox.y} v ${viewBox.height} M ${viewBox.x} ${point.yCm} h ${viewBox.width}`" />
+          <circle :cx="point.xCm" :cy="point.yCm" :r="textSize * .55" class="plan2d__target" />
+        </template>
+        <polygon v-if="tool === 'room' && sketch.length >= 3" :points="polygonPoints(sketch)" />
+        <polyline v-if="sketch.length > 1" :points="polygonPoints(sketch)" :class="{ 'plan2d__box': draggingBox }" />
+        <circle v-for="(p, index) in draggingWall ? [] : path" :key="index" :cx="p.xCm" :cy="p.yCm"
+          :r="textSize * (index ? .34 : .63)" :class="{ 'plan2d__start': index === 0 }" />
+        <circle v-if="!draggingWall && path.length >= 3" :cx="path[0].xCm" :cy="path[0].yCm"
+          :r="textSize * (closed ? 1.15 : .94)" class="plan2d__ring" />
       </g>
 
       <g v-if="preview">
@@ -760,12 +776,41 @@ defineExpose({ fitView, zoom })
       </g>
     </svg>
 
-    <div class="plan2d__zoom" role="group" aria-label="画布缩放">
-      <button type="button" aria-label="放大" @click="zoom(1 / 1.2)">+</button>
-      <button type="button" aria-label="缩小" @click="zoom(1.2)">−</button>
-      <button type="button" class="plan2d__fit" @click="fitView">适应</button>
+    <div class="plan2d__controls">
+      <div v-if="active && !armedType" class="plan2d__draft-actions">
+        <template v-if="path.length">
+          <span>{{ tool === 'wall' ? '墙段' : '顶点' }} {{ tool === 'wall' ? path.length - 1 : path.length }}</span>
+          <AppButton size="sm" variant="ghost" @click="drawing.back">退一点</AppButton>
+          <AppButton v-if="tool === 'room'" variant="ghost" size="sm" @click="drawing.cancel">取消</AppButton>
+          <AppButton size="sm" variant="primary" :disabled="tool === 'room' && path.length < 3" @click="drawing.done">
+            {{ tool === 'room' ? '完成房间' : '结束画墙' }}
+          </AppButton>
+        </template>
+        <template v-else-if="tool === 'wall'">
+          <AppButton size="sm" variant="ghost" @click="emit('outerWalls')">沿轮廓建墙</AppButton>
+          <span>拖动画单墙，点选连画</span>
+        </template>
+        <span v-else>拖出矩形，或逐点绘制后点起点闭合</span>
+      </div>
+      <span v-else>每小格 {{ GRID_CM }} cm</span>
+      <div class="plan2d__zoom" role="group" aria-label="画布缩放">
+        <button type="button" aria-label="放大" @click="zoom(1 / 1.2)">+</button>
+        <button type="button" aria-label="缩小" @click="zoom(1.2)">−</button>
+        <button type="button" class="plan2d__fit" @click="fitView">适应</button>
+      </div>
     </div>
-
+    <div v-if="active && !armedType && (warning || previewIssue || tip)" aria-live="polite"
+      :class="['plan2d__meter', {
+        'plan2d__meter--invalid': warning || previewIssue,
+        'plan2d__meter--lower': point && point.yCm < viewBox.y + viewBox.height * .2,
+      }]">
+      <template v-if="warning || previewIssue">{{ warning || previewIssue }}</template>
+      <template v-else-if="point">
+        <strong v-if="measure">{{ measure }}</strong>
+        <span v-else>{{ +point.xCm.toFixed(1) }}, {{ +point.yCm.toFixed(1) }} cm</span>
+        <span>{{ closed ? '点击闭合' : tip?.kind }}</span>
+      </template>
+    </div>
     <p v-if="preview" :class="['plan2d__hint', { 'plan2d__hint--invalid': !preview.valid }]" role="status">
       {{ preview.message }}
     </p>

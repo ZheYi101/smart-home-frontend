@@ -1,0 +1,15 @@
+.capabilities {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+  gap: 10px;
+  > div {
+    display: flex;
+    gap: 10px;
+    align-items: end;
+    background: var(--surface);
+    border-radius: 10px;
+    padding: 12px;
+  }
+  .field { flex: 1; }
+  .hint { padding-bottom: 8px; white-space: nowrap; }
+}

@@ -1,3 +1,4 @@
+import { currentAccountId } from '@/services/http/client'
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import {
@@ -25,6 +26,7 @@ export const useDeviceStore = defineStore('devices', () => {
   const loaded = ref(false)
   const pending = ref<Record<string, boolean>>({})
 
+  let loadSequence = 0
   let socket: WebSocket | null = null
   let reconnectTimer: number | undefined
   let manualClose = false
@@ -40,10 +42,11 @@ export const useDeviceStore = defineStore('devices', () => {
   }
 
   function applyCommand(command: DeviceCommand): void {
-    const current = commands.value[command.requestId]
+    const key = JSON.stringify([command.deviceId, command.requestId])
+    const current = commands.value[key]
     if (current && TERMINAL.has(current.status)) return
     if (current?.status === 'running' && command.status === 'pending') return
-    commands.value = { ...commands.value, [command.requestId]: command }
+    commands.value = { ...commands.value, [key]: command }
   }
 
   function handleEvent(event: DeviceEvent): void {
@@ -58,8 +61,10 @@ export const useDeviceStore = defineStore('devices', () => {
   }
 
   async function load(): Promise<void> {
+    const sequence = ++loadSequence
     try {
       const list = await fetchDevices()
+      if (sequence !== loadSequence) return
       const next: Record<string, DeviceSnapshot> = {}
       for (const snapshot of list) {
         const current = devices.value[snapshot.deviceId]
@@ -71,6 +76,7 @@ export const useDeviceStore = defineStore('devices', () => {
       loaded.value = true
       error.value = ''
     } catch (cause) {
+      if (sequence !== loadSequence) return
       error.value = cause instanceof Error ? cause.message : '设备列表加载失败'
     }
   }
@@ -90,14 +96,16 @@ export const useDeviceStore = defineStore('devices', () => {
     manualClose = false
     connection.value = 'connecting'
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const current = new WebSocket(`${protocol}//${location.host}/ws/state`)
+    const current = new WebSocket(`${protocol}//${location.host}/ws/state?account=${encodeURIComponent(currentAccountId())}`)
     socket = current
     current.onopen = () => {
+      if (socket !== current) return
       connection.value = 'open'
       error.value = ''
       void load()
     }
     current.onmessage = event => {
+      if (socket !== current) return
       try {
         handleEvent(JSON.parse(event.data as string) as DeviceEvent)
       } catch {
@@ -105,10 +113,16 @@ export const useDeviceStore = defineStore('devices', () => {
       }
     }
     current.onerror = () => {
+      if (socket !== current) return
       connection.value = 'closed'
     }
-    current.onclose = () => {
-      if (socket === current) socket = null
+    current.onclose = event => {
+      if (socket !== current) return
+      socket = null
+      if (event.code === 4401) {
+        window.dispatchEvent(new Event('session-expired'))
+        return
+      }
       connection.value = 'closed'
       if (!manualClose) scheduleReconnect()
     }
@@ -123,6 +137,7 @@ export const useDeviceStore = defineStore('devices', () => {
   }
 
   function disconnect(): void {
+    ++loadSequence
     manualClose = true
     if (reconnectTimer !== undefined) {
       window.clearTimeout(reconnectTimer)
@@ -140,7 +155,7 @@ export const useDeviceStore = defineStore('devices', () => {
   ): Promise<DeviceCommand> {
     const started = Date.now()
     while (Date.now() - started < timeoutMs) {
-      const current = commands.value[requestId]
+      const current = commands.value[JSON.stringify([deviceId, requestId])]
       if (current && TERMINAL.has(current.status)) {
         if (current.status === 'succeeded') await refreshDevice(deviceId)
         return current

@@ -1,0 +1,13 @@
+.chart {
+  margin: 8px 0;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--surface);
+  label { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+  .select { min-height: 30px; width: auto; max-width: 65%; }
+  svg { display: block; width: 100%; margin-top: 6px; font-size: 12px; }
+  text { fill: var(--muted); }
+  .grid { stroke: var(--line-strong); stroke-dasharray: 3 3; fill: none; }
+  polyline { stroke: var(--accent); stroke-width: 2; fill: none; }
+  circle { fill: var(--accent); stroke: var(--paper); }
+}

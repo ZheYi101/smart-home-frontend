@@ -1,0 +1,50 @@
+.house {
+  display: grid;
+  gap: 14px;
+  font-size: 13px;
+  &__fields, &__layout, &__point { display: grid; gap: 10px; }
+  &__fields { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  &__layout { grid-template-columns: minmax(134px, 1fr) minmax(0, 3fr); }
+  &__levels, &__floor { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+  &__levels {
+    padding-right: 10px;
+    border-right: 1px solid var(--line);
+    max-height: 52dvh;
+    overflow-y: auto;
+    > * { flex: 0 0 auto; }
+  }
+  .house__step {
+    justify-content: flex-start;
+    text-align: left;
+    height: auto;
+    min-height: 54px;
+    padding: 7px 10px;
+    b { color: var(--accent); font-size: 13px; }
+    span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    small { display: block; font-size: 11px; color: var(--muted); font-weight: normal; }
+  }
+  &__tools { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+  &__tools strong { margin-right: auto; }
+  &__tools .house__remove { color: var(--danger, #9c3930); }
+  &__removed {
+    padding: 12px;
+    background: var(--accent-wash);
+    border-radius: 12px;
+    overflow-wrap: anywhere;
+    > div { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; }
+  }
+  &__impact { display: grid; gap: 12px; font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+  &__point { grid-template-columns: 20px 1fr 1fr auto auto; align-items: end; gap: 6px; }
+  &__point span { align-self: center; }
+  svg { width: 100%; height: 130px; background: var(--surface); border-radius: 10px; }
+  polygon { fill: var(--accent-wash); stroke: var(--accent); stroke-width: 2; }
+  circle { fill: var(--accent); }
+}
+@media (max-width: 620px) {
+  .house__layout, .house__fields { grid-template-columns: 1fr; }
+  .house__levels { flex-direction: row; flex-wrap: nowrap; border: 0; overflow-x: auto; align-items: center; }
+  .house .house__step { max-width: 145px; }
+  .house__tools { gap: 4px; }
+  .house__tools strong { font-size: 12px; }
+  .house__point { grid-template-columns: 16px minmax(0, 1fr) minmax(0, 1fr) auto auto; }
+}

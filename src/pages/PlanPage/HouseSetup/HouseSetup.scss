@@ -1,0 +1,9 @@
+.setup {
+  margin: clamp(16px, 6vh, 80px) auto 24px;
+  width: min(480px, calc(100% - 32px));
+  padding: clamp(18px, 4vw, 32px);
+  display: grid;
+  gap: 16px;
+  h1 { font-size: 20px; margin-bottom: 6px; }
+  .field-row .app-button { padding-inline: 6px; }
+}

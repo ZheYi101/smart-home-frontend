@@ -3,8 +3,12 @@ import { computed, reactive, ref, watch } from 'vue'
 import AppButton from '@/components/ui/AppButton/AppButton.vue'
 import AppDialog from '@/components/ui/AppDialog/AppDialog.vue'
 import { useCatalogStore } from '@/stores/catalog'
+import { useLayoutStore } from '@/stores/layout'
+import { locationLabel } from '@/utils/panorama'
 import { useDeviceStore } from '@/stores/devices'
 import { useSceneStore } from '@/stores/scenes'
+import { capabilityLabel, optionLabel } from '@/utils/deviceDisplay'
+import { formError } from '@/services/http/client'
 import type { DeviceSnapshot } from '@/types/device'
 import type { Scene, SceneActionType } from '@/types/scene'
 
@@ -14,6 +18,7 @@ const props = defineProps<{
 const emit = defineEmits<{ close: []; saved: [scene: Scene] }>()
 
 const sceneStore = useSceneStore()
+const layout = useLayoutStore()
 const deviceStore = useDeviceStore()
 const catalogStore = useCatalogStore()
 const error = ref('')
@@ -23,9 +28,13 @@ interface ActionDraft {
   actionType: SceneActionType
   deviceId: string
   capability: string
-  value: string
-  delayMs: string
-  parametersText: string
+  value: unknown
+  delayMs: number
+  coolTargetC: number
+  heatTargetC: number
+  freshnessMinutes: number
+  powerOff: boolean
+  reason: string
 }
 
 const form = reactive({
@@ -46,16 +55,39 @@ function capabilityOptions(deviceId: string): string[] {
   return type?.capabilities.filter(capability => capability.writable).map(capability => capability.key) ?? []
 }
 
-function blankAction(): ActionDraft {
-  const device = deviceOptions.value[0]
+function getCapability(action: ActionDraft) {
+  const device = deviceStore.devices[action.deviceId]
+  return device && catalogStore.deviceTypesById.get(device.typeId)?.capabilities
+    .find(cap => cap.writable && cap.key === action.capability)
+}
+
+function targets(action: ActionDraft) {
+  return deviceOptions.value.filter(device => {
+    const options = capabilityOptions(device.deviceId)
+    if (action.actionType === 'device_command') return options.length > 0
+    return options.includes('targetTemperature')
+      && (action.actionType === 'stop_temperature' || options.includes('mode'))
+  })
+}
+
+function temperatureFields(parameters: Record<string, unknown> = {}) {
+  const strategy = parameters.strategy as Record<string, number> | undefined
   return {
-    actionType: 'device_command',
-    deviceId: device?.deviceId ?? '',
-    capability: device ? capabilityOptions(device.deviceId)[0] ?? '' : '',
-    value: '',
-    delayMs: '0',
-    parametersText: '{}',
+    coolTargetC: strategy?.coolTargetC ?? 26,
+    heatTargetC: strategy?.heatTargetC ?? 20,
+    freshnessMinutes: strategy?.freshnessMinutes ?? 30,
+    powerOff: parameters.powerOff !== false,
+    reason: String(parameters.reason ?? ''),
   }
+}
+
+function blankAction(): ActionDraft {
+  const action: ActionDraft = {
+    actionType: 'device_command', deviceId: '', capability: '', value: null, delayMs: 0,
+    ...temperatureFields(),
+  }
+  selectType(action)
+  return action
 }
 
 function loadScene(scene: Scene | null): void {
@@ -68,16 +100,18 @@ function loadScene(scene: Scene | null): void {
       actionType: action.actionType,
       deviceId: action.deviceId,
       capability: action.capability ?? '',
-      value: action.value === undefined || action.value === null ? '' : JSON.stringify(action.value),
-      delayMs: String(action.delayMs ?? 0),
-      parametersText: JSON.stringify(action.parameters ?? {}, null, 2),
+      value: action.value,
+      delayMs: action.delayMs ?? 0,
+      ...temperatureFields(action.parameters),
     }))
     : [blankAction()]
 }
 
 watch(() => props.scene, loadScene, { immediate: true })
 watch(deviceOptions, () => {
-  if (!form.actions.length) form.actions = [blankAction()]
+  for (const action of form.actions) {
+    if (!action.deviceId) selectType(action)
+  }
 }, { immediate: true })
 
 function addAction(): void {
@@ -97,19 +131,47 @@ function moveAction(index: number, offset: number): void {
   form.actions = next
 }
 
-function onDeviceChange(action: ActionDraft): void {
-  const options = capabilityOptions(action.deviceId)
-  if (!options.includes(action.capability)) action.capability = options[0] ?? ''
+function selectType(action: ActionDraft) {
+  const choices = targets(action)
+  if (!choices.some(device => device.deviceId === action.deviceId)) action.deviceId = choices[0]?.deviceId ?? ''
+  onDeviceChange(action)
 }
 
-function parseValue(text: string): unknown {
-  const trimmed = text.trim()
-  if (!trimmed) return null
-  try {
-    return JSON.parse(trimmed)
-  } catch {
-    return trimmed
+function onDeviceChange(action: ActionDraft) {
+  const options = capabilityOptions(action.deviceId)
+  if (!options.includes(action.capability)) action.capability = options[0] ?? ''
+  resetValue(action)
+}
+
+function resetValue(action: ActionDraft) {
+  action.value = getCapability(action)?.defaultValue ?? null
+}
+
+function parametersOf(action: ActionDraft, index: number): Record<string, unknown> {
+  const label = '第 ' + (index + 1) + ' 个动作'
+  if (!Number.isInteger(action.delayMs) || action.delayMs < 0 || action.delayMs > 600000) {
+    throw new Error(label + '的延迟应为 0 至 600000 毫秒的整数。')
   }
+  if (action.actionType === 'dynamic_temperature') {
+    const { coolTargetC, heatTargetC, freshnessMinutes } = action
+    if (!(coolTargetC >= 24 && coolTargetC <= 28 && heatTargetC >= 18 && heatTargetC <= 22)) {
+      throw new Error(label + '的夏季目标须在 24～28°C，冬季目标须在 18～22°C。')
+    }
+    if (!Number.isInteger(freshnessMinutes) || freshnessMinutes < 1 || freshnessMinutes > 1440) {
+      throw new Error(label + '的有效期须为 1～1440 分钟的整数。')
+    }
+    return { strategy: { coolTargetC, heatTargetC, freshnessMinutes } }
+  }
+  if (action.actionType === 'stop_temperature') {
+    return { powerOff: action.powerOff, reason: action.reason.trim() }
+  }
+  const cap = getCapability(action)
+  if (!cap) throw new Error(label + '的设备能力不可用。')
+  if (cap.valueType === 'number' && (typeof action.value !== 'number'
+    || action.value < (cap.minimum ?? -Infinity) || action.value > (cap.maximum ?? Infinity))) {
+    throw new Error(label + '的目标值超出范围。')
+  }
+  return {}
 }
 
 async function submit(): Promise<void> {
@@ -131,19 +193,12 @@ async function submit(): Promise<void> {
   busy.value = true
   try {
     const actions = form.actions.map((action, index) => {
-      let parameters: Record<string, unknown> = {}
-      if (action.parametersText.trim()) {
-        try {
-          parameters = JSON.parse(action.parametersText)
-        } catch {
-          throw new Error(`第 ${index + 1} 个动作的参数不是合法 JSON`)
-        }
-      }
+      const parameters = parametersOf(action, index)
       return {
         actionType: action.actionType,
         deviceId: action.deviceId,
         capability: action.actionType === 'device_command' ? action.capability : null,
-        value: action.actionType === 'device_command' ? parseValue(action.value) : null,
+        value: action.actionType === 'device_command' ? action.value : null,
         delayMs: Number(action.delayMs) || 0,
         parameters,
       }
@@ -162,7 +217,7 @@ async function submit(): Promise<void> {
       : await sceneStore.create(payload)
     emit('saved', saved)
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : '保存场景失败'
+    error.value = formError(cause, '保存场景失败')
   } finally {
     busy.value = false
   }
@@ -209,7 +264,7 @@ async function submit(): Promise<void> {
         <div v-for="(action, index) in form.actions" :key="index" class="scene-editor__action">
           <div class="scene-editor__action-head">
             <span class="pill">{{ index + 1 }}</span>
-            <select v-model="action.actionType" class="select">
+            <select v-model="action.actionType" class="select" @change="selectType(action)">
               <option value="device_command">设备命令</option>
               <option value="dynamic_temperature">动态温控</option>
               <option value="stop_temperature">停止温控</option>
@@ -225,37 +280,57 @@ async function submit(): Promise<void> {
             <label class="field">
               设备
               <select v-model="action.deviceId" class="select" @change="onDeviceChange(action)">
-                <option v-for="device in deviceOptions" :key="device.deviceId" :value="device.deviceId">
-                  {{ device.name }}
+                <option v-if="!targets(action).length" value="">没有符合条件的设备</option>
+                <option v-for="device in targets(action)" :key="device.deviceId" :value="device.deviceId">
+                  {{ locationLabel(layout.floors, device) }} {{ device.name }}
                 </option>
               </select>
             </label>
             <label class="field">
               延迟 (ms)
-              <input v-model="action.delayMs" class="input" type="number" min="0" step="500" />
+              <input v-model.number="action.delayMs" class="input" type="number" min="0" max="600000" step="1" />
             </label>
           </div>
 
           <div v-if="action.actionType === 'device_command'" class="field-row">
             <label class="field">
               能力
-              <select v-model="action.capability" class="select">
+              <select v-model="action.capability" class="select" @change="resetValue(action)">
                 <option v-for="capability in capabilityOptions(action.deviceId)" :key="capability" :value="capability">
-                  {{ capability }}
+                  {{ capabilityLabel(capability) }}
                 </option>
               </select>
             </label>
             <label class="field">
               目标值
-              <input v-model="action.value" class="input" placeholder="true / 70 / cool" />
+              <select v-if="getCapability(action)?.valueType === 'boolean'" v-model="action.value" class="select">
+                <option :value="true">{{ action.capability === 'locked' ? '上锁' : '开启' }}</option>
+                <option :value="false">{{ action.capability === 'locked' ? '解锁' : '关闭' }}</option>
+              </select>
+              <select v-else-if="getCapability(action)?.valueType === 'enum'" v-model="action.value" class="select">
+                <option v-for="value in getCapability(action)?.options ?? []" :key="value" :value="value">{{ optionLabel(value) }}</option>
+              </select>
+              <input v-else v-model.number="action.value" class="input" type="number" step="any"
+                :min="getCapability(action)?.minimum ?? undefined" :max="getCapability(action)?.maximum ?? undefined" />
             </label>
           </div>
-
-          <label v-if="action.actionType !== 'device_command'" class="field">
-            参数（JSON）
-            <textarea v-model="action.parametersText" class="textarea scene-editor__code" rows="3" spellcheck="false"></textarea>
-          </label>
-          <p v-else class="hint">目标值按 JSON 解析；文本按字符串发送，例如 true、70、cool。</p>
+          <div v-else-if="action.actionType === 'dynamic_temperature'" class="field-row">
+            <label class="field">夏季目标（24～28°C）
+              <input v-model.number="action.coolTargetC" class="input" type="number" min="24" max="28" step="0.5" />
+            </label>
+            <label class="field">冬季目标（18～22°C）
+              <input v-model.number="action.heatTargetC" class="input" type="number" min="18" max="22" step="0.5" />
+            </label>
+            <label class="field">读数有效期（分钟）
+              <input v-model.number="action.freshnessMinutes" class="input" type="number" min="1" max="1440" step="1" />
+            </label>
+          </div>
+          <div v-else class="field-row">
+            <label><input v-model="action.powerOff" type="checkbox" /> 结束温控后关机</label>
+            <label class="field">结束原因（可选）
+              <input v-model="action.reason" class="input" />
+            </label>
+          </div>
         </div>
       </div>
     </div>

@@ -1,5 +1,10 @@
 .plan2d {
   position: relative;
+  container-type: inline-size;
+  // 缩放和绘制按钮单占一行。起笔前后 SVG 尺寸不变，画布四角均可落笔。
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) 46px;
+  grid-template-columns: minmax(0, 1fr);
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -11,7 +16,8 @@
     width: 100%;
     height: 100%;
     touch-action: none;
-    cursor: crosshair;
+    cursor: default;
+    &--draw, &--draw * { cursor: crosshair !important; }
   }
 
   &__grid-line { fill: none; stroke: #ded4c6; stroke-width: .6; vector-effect: non-scaling-stroke; opacity: .55; }
@@ -26,7 +32,7 @@
   }
 
   &__room {
-    fill: #f3ece1;
+    fill: rgb(240 230 215 / 72%);
     stroke: #d8c8b4;
     stroke-width: 1;
     vector-effect: non-scaling-stroke;
@@ -68,7 +74,9 @@
 
   &__opening-label {
     fill: var(--muted);
-    font-size: 11px;
+    paint-order: stroke;
+    stroke: var(--canvas);
+    stroke-width: 3px;
     font-weight: 700;
     text-anchor: middle;
     dominant-baseline: middle;
@@ -88,7 +96,7 @@
 
   &__item-name {
     fill: var(--muted);
-    font-size: 10px;
+    font-weight: 600;
     text-anchor: middle;
     dominant-baseline: middle;
     paint-order: stroke;
@@ -118,10 +126,65 @@
   }
 
   &__draft {
+    color: var(--accent);
     pointer-events: none;
-
-    line, polyline { stroke: var(--accent); stroke-dasharray: 6 4; vector-effect: non-scaling-stroke; }
-    circle { fill: var(--accent); }
+    &--bad { color: var(--danger); }
+    path, polygon, polyline, circle {
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 2;
+      vector-effect: non-scaling-stroke;
+    }
+    path { stroke-width: 1; stroke-dasharray: 3 5; opacity: .38; }
+    polygon { fill: currentColor; fill-opacity: .12; stroke-dasharray: 6 4; stroke-width: 1.5; }
+    polyline { stroke-width: 2.4; }
+    .plan2d__box { stroke: transparent; }
+    circle { fill: var(--paper); }
+    .plan2d__start { fill: currentColor; stroke: #fff; }
+    .plan2d__target { fill: currentColor; fill-opacity: .25; }
+    .plan2d__ring { fill: none; stroke-width: 1.5; }
+  }
+  &__controls {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 10px;
+    border-top: 1px solid var(--line);
+    background: var(--paper);
+    font-size: 12px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow-x: auto;
+  }
+  &__draft-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-variant-numeric: tabular-nums;
+  }
+  &__meter {
+    display: flex;
+    position: absolute;
+    align-items: center;
+    gap: 7px;
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    background: rgb(255 255 255 / 96%);
+    box-shadow: 0 3px 14px #47322412;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    left: 50%;
+    top: 9px;
+    transform: translateX(-50%);
+    padding: 6px 11px;
+    width: max-content;
+    max-width: calc(100% - 20px);
+    pointer-events: none;
+    color: var(--accent);
+    &--lower { top: auto; bottom: 53px; }
+    span + span, strong + span { padding-left: 9px; border-left: 1px solid var(--line); }
+    &--invalid { color: var(--danger); border-color: #efd2d2; }
   }
 
   &__preview {
@@ -136,20 +199,16 @@
   }
 
   &__zoom {
-    position: absolute;
-    right: 12px;
-    bottom: 12px;
     display: flex;
-    gap: 3px;
-    padding: 3px;
-    border: 1px solid var(--line);
+    align-items: center;
+    gap: 2px;
     border-radius: 9px;
-    background: var(--paper);
-    box-shadow: var(--shadow-card);
+    background: var(--canvas);
+    padding: 2px;
 
     button {
       min-width: 30px;
-      height: 28px;
+      height: 31px;
       border: 0;
       border-radius: 6px;
       background: transparent;
@@ -163,10 +222,18 @@
 
   &__fit { padding-inline: 8px; font-size: 12px !important; }
 
+  @container (max-width: 430px) {
+    &__controls { padding: 0 5px; gap: 3px; }
+    &__draft-actions { gap: 2px; }
+    &__draft-actions :deep(.app-button) { padding-inline: 5px; font-size: 12px; }
+    &__zoom { gap: 0; }
+    &__fit { padding-inline: 5px; }
+  }
+
   &__hint {
     position: absolute;
     left: 50%;
-    bottom: 12px;
+    bottom: 54px;
     padding: 5px 11px;
     border-radius: 999px;
     background: rgb(255 255 255 / 92%);

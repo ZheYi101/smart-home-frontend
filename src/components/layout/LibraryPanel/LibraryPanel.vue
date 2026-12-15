@@ -106,7 +106,7 @@ function onDragStart(event: DragEvent, type: ItemType): void {
     </ul>
 
     <p class="library__note">
-      点击模板后在画布落位，或直接拖入画布；按 Esc 取消落位。
+      点击或拖动模板放置。按住 Shift 可连续放置，Esc 取消。
     </p>
   </aside>
 </template>

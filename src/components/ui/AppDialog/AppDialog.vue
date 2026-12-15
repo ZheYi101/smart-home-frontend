@@ -42,7 +42,7 @@ onBeforeUnmount(() => {
     <div class="app-dialog__frame">
       <header class="app-dialog__head">
         <h2 :id="titleId">{{ title }}</h2>
-        <AppButton variant="ghost" size="icon" type="button" aria-label="关闭" :disabled="busy" @click="requestClose">
+        <AppButton variant="ghost" size="icon" type="button" aria-label="关闭对话框" :disabled="busy" @click="requestClose">
           <span aria-hidden="true">×</span>
         </AppButton>
       </header>

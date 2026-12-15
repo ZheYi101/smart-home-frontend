@@ -1,11 +1,23 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
+import { useRouter, useRoute } from 'vue-router'
+import { useLayoutStore } from '@/stores/layout'
+import { categoryLabel, inventoryFloors, inventoryRows } from '@/utils/inventory'
+import { capabilityLabel, valueLabel } from '@/utils/deviceDisplay'
+import CapabilityFields from './CapabilityFields/CapabilityFields.vue'
 import { storeToRefs } from 'pinia'
 import AppButton from '@/components/ui/AppButton/AppButton.vue'
 import AppDialog from '@/components/ui/AppDialog/AppDialog.vue'
+import { formError } from '@/services/http/client'
+import { useSessionStore } from '@/stores/session'
 import { useCatalogStore } from '@/stores/catalog'
 import type { AnchorType, DeviceCapability, DeviceType, ElementKind, ItemType } from '@/types/layout'
 
+const router = useRouter()
+const route = useRoute()
+const layout = useLayoutStore()
+const session = useSessionStore()
+const keyword = ref('')
 const catalogStore = useCatalogStore()
 const { itemTypes, deviceTypes, loading, error } = storeToRefs(catalogStore)
 const tab = ref<'items' | 'devices'>('items')
@@ -44,8 +56,8 @@ const itemForm = reactive<ItemForm>({
   depthCm: '60',
   heightCm: '80',
   defaultAnchorType: 'floor',
-  iconRef: '',
-  imageRef: '',
+  iconRef: '/template.svg',
+  imageRef: '/template.svg',
   renderKey: 'box',
   deviceTypeId: '',
   configSchemaText: '{"properties": []}',
@@ -60,21 +72,42 @@ const deviceDialog = ref<'create' | 'edit' | null>(null)
 
 const anchorLabels: Record<AnchorType, string> = { floor: '落地', wall: '墙挂', ceiling: '吊顶' }
 const kindLabels: Record<ElementKind, string> = { item: '物品', doorway: '门洞', window: '窗户' }
-const categoryLabels: Record<string, string> = {
-  furniture: '家具',
-  lighting: '照明',
-  appliance: '电器',
-  opening: '门窗',
-  others: '其他',
-  other: '其他',
+const templateId = computed(() => typeof route.query.template === 'string' ? route.query.template : '')
+const targetFloor = computed(() => layout.floors.find(level => level.id === route.query.floor) ?? layout.floor)
+const usage = computed(() => {
+  const levels = inventoryFloors(layout.floors, layout.floor, layout.dirty ? layout.draft : null)
+  const items = new Map<string, number>()
+  const devices = new Map<string, number>()
+  for (const entry of inventoryRows(levels, catalogStore.itemTypesById)) {
+    items.set(entry.itemTypeId, 1 + (items.get(entry.itemTypeId) ?? 0))
+    if (entry.deviceTypeId) devices.set(entry.deviceTypeId, 1 + (devices.get(entry.deviceTypeId) ?? 0))
+  }
+  return { items, devices }
+})
+const visibleItemTypes = computed(() => itemTypes.value.filter(type =>
+  (!templateId.value || templateId.value === type.id)
+  && (kindFilter.value === 'all' || type.elementKind === kindFilter.value)
+  && [type.name, categoryLabel(type.category), deviceTypeName(type.deviceTypeId)]
+    .some(value => value.toLowerCase().includes(keyword.value.trim().toLowerCase()))))
+const placementWarning = ref('')
+async function place(type: ItemType) {
+  const target = targetFloor.value
+  if (!target || layout.loading || layout.saving) return
+  if (target.id !== layout.floor?.id && !(await layout.setFloor(target.id))) {
+    placementWarning.value = layout.dirty ? '请先保存已编辑的楼层。' : layout.error
+    return
+  }
+  await router.push({ name: 'plan', query: { place: type.id } })
+}
+function clearFilters() {
+  keyword.value = ''
+  kindFilter.value = 'all'
+  void router.replace({ name: 'catalog' })
 }
 
-function categoryLabel(category: string): string {
-  return categoryLabels[category] ?? category
-}
-
-const visibleItemTypes = computed(() =>
-  itemTypes.value.filter(type => kindFilter.value === 'all' || type.elementKind === kindFilter.value))
+watch(() => itemForm.elementKind, kind => {
+  if (kind !== 'item') itemForm.defaultAnchorType = 'wall'
+})
 
 function resetItemForm(): void {
   Object.assign(itemForm, {
@@ -86,8 +119,8 @@ function resetItemForm(): void {
     depthCm: '60',
     heightCm: '80',
     defaultAnchorType: 'floor',
-    iconRef: '',
-    imageRef: '',
+    iconRef: '/template.svg',
+    imageRef: '/template.svg',
     renderKey: 'box',
     deviceTypeId: '',
     configSchemaText: '{"properties": []}',
@@ -133,11 +166,19 @@ async function submitItem(): Promise<void> {
     dialogError.value = '尺寸需要是正数。'
     return
   }
+  if (!itemForm.iconRef.trim() || !itemForm.imageRef.trim()) {
+    dialogError.value = '请在高级设置中填写图标与图片来源。'
+    return
+  }
   let configSchema: ItemType['configSchema']
   try {
     configSchema = JSON.parse(itemForm.configSchemaText || '{"properties": []}')
+    if (!Array.isArray(configSchema?.properties)) {
+      dialogError.value = '属性定义需要包含 properties 数组。'
+      return
+    }
   } catch {
-    dialogError.value = '属性 schema 不是合法 JSON。'
+    dialogError.value = '请检查高级设置中的属性格式。'
     return
   }
   const payload = {
@@ -163,7 +204,7 @@ async function submitItem(): Promise<void> {
     }
     itemDialog.value = null
   } catch (cause) {
-    dialogError.value = cause instanceof Error ? cause.message : '保存模板失败'
+    dialogError.value = formError(cause, '保存模板失败')
   } finally {
     busy.value = false
   }
@@ -222,15 +263,15 @@ async function submitDevice(): Promise<void> {
     }
     deviceDialog.value = null
   } catch (cause) {
-    dialogError.value = cause instanceof Error ? cause.message : '保存设备类型失败'
+    dialogError.value = formError(cause, '保存设备类型失败')
   } finally {
     busy.value = false
   }
 }
 
 function deviceTypeName(deviceTypeId?: string | null): string {
-  if (!deviceTypeId) return '无设备'
-  return catalogStore.deviceTypesById.get(deviceTypeId)?.name ?? deviceTypeId
+  if (!deviceTypeId) return '普通物品'
+  return catalogStore.deviceTypesById.get(deviceTypeId)?.name ?? '未找到设备类型'
 }
 </script>
 
@@ -259,22 +300,28 @@ function deviceTypeName(deviceTypeId?: string | null): string {
       </div>
 
       <template v-if="tab === 'items'">
-        <select v-model="kindFilter" class="select catalog__filter">
+        <input v-model="keyword" class="input catalog__search" type="search" aria-label="搜索模板" placeholder="搜索名称、分类或设备" />
+        <select v-model="kindFilter" class="select catalog__filter" aria-label="模板种类">
           <option value="all">全部类别</option>
           <option value="item">物品</option>
           <option value="doorway">门洞</option>
           <option value="window">窗户</option>
         </select>
-        <AppButton size="sm" variant="primary" @click="openCreateItem">新增物品模板</AppButton>
+        <AppButton v-if="session.admin" size="sm" variant="primary" @click="openCreateItem">新增物品模板</AppButton>
       </template>
-      <AppButton v-else size="sm" variant="primary" @click="openCreateDevice">新增设备类型</AppButton>
+      <AppButton v-else-if="session.admin" size="sm" variant="primary" @click="openCreateDevice">新增设备类型</AppButton>
     </header>
 
+    <p v-if="tab === 'items'" class="hint catalog__target">
+      布置到 {{ targetFloor?.name || '当前楼层' }}{{ layout.dirty ? ' · 使用数量包含当前草稿' : '' }}
+      <AppButton v-if="templateId || keyword || kindFilter !== 'all'" size="sm" variant="ghost" @click="clearFilters">查看全部模板</AppButton>
+    </p>
+    <p v-if="placementWarning" class="notice notice--warn" role="alert">{{ placementWarning }}</p>
     <p v-if="loading" class="notice">正在加载模板…</p>
     <p v-if="error" class="notice notice--error" role="alert">{{ error }}</p>
 
     <template v-if="tab === 'items'">
-      <p v-if="!visibleItemTypes.length" class="empty">还没有物品模板，先新增一个吧。</p>
+      <p v-if="!visibleItemTypes.length" class="empty">没有符合条件的模板。</p>
       <div v-else class="catalog__grid">
         <article v-for="type in visibleItemTypes" :key="type.id" class="catalog__card">
           <header class="catalog__card-head">
@@ -288,9 +335,15 @@ function deviceTypeName(deviceTypeId?: string | null): string {
             </div>
           </header>
           <p class="catalog__size">{{ type.widthCm }} × {{ type.depthCm }} × {{ type.heightCm }} cm</p>
-          <p class="hint">设备：{{ deviceTypeName(type.deviceTypeId) }} · 渲染：{{ type.renderKey }}</p>
-          <p class="hint">属性：{{ type.configSchema.properties.length }} 项</p>
-          <AppButton size="sm" variant="secondary" @click="openEditItem(type)">编辑</AppButton>
+          <p class="hint">{{ deviceTypeName(type.deviceTypeId) }} · {{ type.configSchema.properties.length }} 项属性</p>
+          <div class="catalog__actions">
+            <RouterLink v-if="usage.items.has(type.id)" :to="{ name: 'items', query: { template: type.id } }">
+              已布置 {{ usage.items.get(type.id) }} 件
+            </RouterLink>
+            <span v-else class="hint">未布置</span>
+            <AppButton size="sm" variant="ghost" @click="openEditItem(type)">编辑</AppButton>
+            <AppButton size="sm" variant="soft" :disabled="layout.loading || layout.saving" @click="place(type)">去布置</AppButton>
+          </div>
         </article>
       </div>
     </template>
@@ -302,17 +355,23 @@ function deviceTypeName(deviceTypeId?: string | null): string {
           <header class="catalog__card-head">
             <div>
               <h2>{{ type.name }}</h2>
-              <p class="hint">{{ type.id }}</p>
+              <p class="hint">{{ type.capabilities.length }} 项能力 · {{ itemTypes.filter(t => t.deviceTypeId === type.id).length }} 个物品模板</p>
             </div>
           </header>
           <ul class="catalog__caps">
             <li v-for="capability in type.capabilities" :key="capability.key">
-              <strong>{{ capability.key }}</strong>
-              <span class="pill">{{ capability.valueType }}{{ capability.unit ? ` · ${capability.unit}` : '' }}</span>
+              <strong>{{ capabilityLabel(capability.key) }}</strong>
+              <span class="pill">默认{{ valueLabel(capability, capability.defaultValue) }}</span>
               <span v-if="!capability.writable" class="hint">只读</span>
             </li>
           </ul>
-          <AppButton size="sm" variant="secondary" @click="openEditDevice(type)">编辑</AppButton>
+          <div class="catalog__actions">
+            <RouterLink v-if="usage.devices.has(type.id)" :to="{ name: 'items', query: { deviceType: type.id, devices: '1' } }">
+              查看 {{ usage.devices.get(type.id) }} 台设备
+            </RouterLink>
+            <span v-else class="hint">未布置</span>
+            <AppButton size="sm" @click="openEditDevice(type)">编辑</AppButton>
+          </div>
         </article>
       </div>
     </template>
@@ -325,10 +384,6 @@ function deviceTypeName(deviceTypeId?: string | null): string {
       @close="itemDialog = null"
     >
       <div class="catalog__form">
-        <label v-if="itemDialog === 'create'" class="field">
-          模板 ID（可选，留空自动生成）
-          <input v-model="itemForm.id" class="input" placeholder="builtin.custom-lamp" />
-        </label>
         <div class="field-row">
           <label class="field">
             名称
@@ -350,7 +405,7 @@ function deviceTypeName(deviceTypeId?: string | null): string {
           </label>
           <label class="field">
             默认安装方式
-            <select v-model="itemForm.defaultAnchorType" class="select">
+            <select v-model="itemForm.defaultAnchorType" class="select" :disabled="itemForm.elementKind !== 'item'">
               <option value="floor">落地</option>
               <option value="wall">墙挂</option>
               <option value="ceiling">吊顶</option>
@@ -373,31 +428,28 @@ function deviceTypeName(deviceTypeId?: string | null): string {
             <input v-model="itemForm.heightCm" class="input" type="number" min="1" />
           </label>
           <label class="field">
-            渲染键
-            <input v-model="itemForm.renderKey" class="input" placeholder="box / lamp / sofa" />
+            绑定设备类型
+            <select v-model="itemForm.deviceTypeId" class="select">
+              <option value="">不绑定</option>
+              <option v-for="type in deviceTypes" :key="type.id" :value="type.id">{{ type.name }}</option>
+            </select>
           </label>
         </div>
-        <div class="field-row">
-          <label class="field">
-            图标地址
-            <input v-model="itemForm.iconRef" class="input" placeholder="可选" />
-          </label>
-          <label class="field">
-            图片地址
-            <input v-model="itemForm.imageRef" class="input" placeholder="可选" />
-          </label>
+        <div v-if="itemForm.deviceTypeId" class="catalog__features">
+          <span v-for="cap in catalogStore.deviceTypesById.get(itemForm.deviceTypeId)?.capabilities" :key="cap.key" class="pill">
+            {{ capabilityLabel(cap.key) }}
+          </span>
         </div>
-        <label class="field">
-          绑定设备类型
-          <select v-model="itemForm.deviceTypeId" class="select">
-            <option value="">不绑定</option>
-            <option v-for="type in deviceTypes" :key="type.id" :value="type.id">{{ type.name }}</option>
-          </select>
-        </label>
-        <label class="field">
-          属性 schema（JSON）
-          <textarea v-model="itemForm.configSchemaText" class="textarea catalog__code" rows="7" spellcheck="false"></textarea>
-        </label>
+        <details class="catalog__advanced">
+          <summary>高级设置 · 外观与属性</summary>
+          <label v-if="itemDialog === 'create'" class="field">模板编号（留空自动生成）<input v-model="itemForm.id" class="input" /></label>
+          <label class="field">三维外观标识<input v-model="itemForm.renderKey" class="input" placeholder="box" /></label>
+          <label class="field">图标来源<input v-model="itemForm.iconRef" class="input" required /></label>
+          <label class="field">图片来源<input v-model="itemForm.imageRef" class="input" required /></label>
+          <label class="field">自定义属性（JSON）
+            <textarea v-model="itemForm.configSchemaText" class="textarea catalog__code" rows="7" spellcheck="false"></textarea>
+          </label>
+        </details>
       </div>
       <p v-if="dialogError" class="notice notice--error" role="alert">{{ dialogError }}</p>
       <template #footer>
@@ -414,21 +466,18 @@ function deviceTypeName(deviceTypeId?: string | null): string {
       @close="deviceDialog = null"
     >
       <div class="catalog__form">
-        <label v-if="deviceDialog === 'create'" class="field">
-          设备类型 ID（可选）
-          <input v-model="deviceForm.id" class="input" placeholder="builtin.curtain" />
-        </label>
-        <label class="field">
-          名称
-          <input v-model="deviceForm.name" class="input" />
-        </label>
-        <label class="field">
-          能力列表（JSON 数组）
-          <textarea v-model="deviceForm.capabilitiesText" class="textarea catalog__code" rows="12" spellcheck="false"></textarea>
-        </label>
-        <p class="hint">
-          每项包含 key、valueType（boolean / number / enum）、writable、unit、minimum、maximum、options、defaultValue。
-        </p>
+        <label class="field">名称<input v-model="deviceForm.name" class="input" /></label>
+        <CapabilityFields v-model="deviceForm.capabilitiesText" :types="deviceTypes" :creating="deviceDialog === 'create'" />
+        <details class="catalog__advanced">
+          <summary>高级设置 · 自定义设备能力</summary>
+          <label v-if="deviceDialog === 'create'" class="field">
+            设备类型编号（留空自动生成）
+            <input v-model="deviceForm.id" class="input" />
+          </label>
+          <label class="field">能力列表（JSON）
+            <textarea v-model="deviceForm.capabilitiesText" class="textarea catalog__code" rows="12" spellcheck="false"></textarea>
+          </label>
+        </details>
       </div>
       <p v-if="dialogError" class="notice notice--error" role="alert">{{ dialogError }}</p>
       <template #footer>

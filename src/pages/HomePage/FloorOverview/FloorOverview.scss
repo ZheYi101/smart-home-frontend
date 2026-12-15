@@ -1,0 +1,33 @@
+.overview {
+  display: flex;
+  flex-direction: column;
+  width: min(100%, 1100px);
+  padding: 78px clamp(16px, 12vw, 172px) 12px;
+  gap: 10px;
+  margin-inline: auto;
+  text-align: center;
+  &__floors {
+    display: flex;
+    justify-content: center;
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    flex-wrap: wrap;
+    gap: 14px;
+  }
+  figure {
+    flex: 1 1 min(100%, 300px);
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    min-height: 210px;
+    max-height: 100%;
+  }
+  svg { width: 100%; flex: 1; min-height: 0; }
+  button { background: var(--paper); border: 0; padding: 5px 14px; border-radius: 9px; }
+  [role='button'] { cursor: pointer; }
+  @media (max-width: 720px), (max-height: 540px) {
+    padding: 28px 14px 12px;
+    figure { flex-basis: 100%; }
+  }
+}
