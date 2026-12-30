@@ -123,7 +123,13 @@ async function submit(confirmed = false) {
       <p class="hint">共 {{ settings.levels.length }} 层 · 总高 {{ preview.target }} cm。填写目标总高后，差额按楼层均分，通顶墙体和房间净高同步调整。</p>
       <div class="house__layout">
         <div class="house__levels">
-          <AppButton :variant="index === -1 ? 'soft' : 'ghost'" @click="index = -1">整屋轮廓</AppButton>
+          <select v-model.number="index" class="select house__picker" aria-label="设置范围">
+            <option :value="-1">整屋轮廓</option>
+            <option v-for="{ level, i } in steps" :key="level.id" :value="i">
+              {{ i + 1 }}F · {{ level.name || '未命名楼层' }}
+            </option>
+          </select>
+          <AppButton class="house__outline" :variant="index === -1 ? 'soft' : 'ghost'" @click="index = -1">整屋轮廓</AppButton>
           <AppButton v-for="{ level, i } in steps" :key="level.id" class="house__step"
             :aria-pressed="index === i" :variant="index === i ? 'soft' : 'ghost'" @click="index = i">
             <b>{{ i + 1 }}F</b>

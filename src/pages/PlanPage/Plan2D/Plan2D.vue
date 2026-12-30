@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { touchViewport, type ViewBox } from './touchViewport'
 import { storeToRefs } from 'pinia'
 import { useCatalogStore } from '@/stores/catalog'
 import { useDeviceStore } from '@/stores/devices'
@@ -56,13 +57,6 @@ type DragState =
   | { kind: 'wall-endpoint'; wallId: string; endpoint: 'start' | 'end' }
   | { kind: 'room-vertex'; roomId: string; index: number }
   | { kind: 'opening'; elementKind: 'doorway' | 'window'; id: string }
-
-interface ViewBox {
-  x: number
-  y: number
-  width: number
-  height: number
-}
 
 const session = useSessionStore()
 const store = useLayoutStore()
@@ -190,6 +184,19 @@ function beginPan(event: PointerEvent): void {
   svg.value?.setPointerCapture(event.pointerId)
 }
 
+const touch = touchViewport(viewBox, toWorld, cmPerPixel, () => {
+  drawing.interrupt()
+  store.endGesture(true)
+  drag.value = null
+  cursor.value = null
+})
+
+function captureTouch(event: PointerEvent) {
+  if (event.pointerType !== 'touch') return
+  svg.value?.setPointerCapture(event.pointerId)
+  if (touch.down(event)) event.stopPropagation()
+}
+
 function onCanvasPointerDown(event: PointerEvent): void {
   if (event.button === 1) {
     beginPan(event)
@@ -198,6 +205,8 @@ function onCanvasPointerDown(event: PointerEvent): void {
   if (event.button !== 0) return
   const world = toWorld(event)
   if (props.armedType) {
+    // 触屏在抬手时才落位，保留双指调整视距的机会。
+    if (event.pointerType === 'touch') { cursor.value = world; return }
     if (session.admin && placeType(props.armedType, world) && !event.shiftKey) emit('placing')
     return
   }
@@ -256,6 +265,7 @@ function startRoomVertexDrag(event: PointerEvent, roomId: string, index: number)
 }
 
 function onPointerMove(event: PointerEvent): void {
+  if (touch.move(event)) return
   cursor.value = toWorld(event)
   const current = drag.value
   if (!current) {
@@ -349,8 +359,14 @@ function dragItem(current: Extract<DragState, { kind: 'item' }>, world: Point): 
 }
 
 function endDrag(event: PointerEvent): void {
+  if (touch.up(event)) return
+  if (event.pointerType === 'touch' && props.armedType && session.admin) {
+    if (placeType(props.armedType, toWorld(event))) emit('placing')
+    cursor.value = null
+    return
+  }
   if (!drag.value && active.value && session.admin) drawing.release(event, toWorld(event))
-  store.endGesture()
+  store.endGesture(event.type === 'pointercancel')
   if (drag.value) {
     try {
       svg.value?.releasePointerCapture(event.pointerId)
@@ -604,6 +620,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  store.endGesture()
   resize?.disconnect()
 })
 
@@ -620,13 +637,14 @@ defineExpose({ fitView, zoom, unfinished, hasPath: computed(() => path.value.len
       :viewBox="viewBoxAttr"
       role="application"
       aria-label="二维户型编辑画布"
+      @pointerdown.capture="captureTouch"
       @pointerdown="onCanvasPointerDown"
       @pointermove="onPointerMove"
       @pointerup="endDrag"
       @pointercancel="endDrag"
       @pointerleave="drawing.leave(); cursor = null"
       @wheel.prevent="onWheel"
-      @contextmenu.prevent="active && drawing.cancel()"
+      @contextmenu.prevent="active && ($event as PointerEvent).pointerType !== 'touch' && drawing.cancel()"
       @dragover.prevent
       @drop.prevent="onDrop"
     >
@@ -713,8 +731,16 @@ defineExpose({ fitView, zoom, unfinished, hasPath: computed(() => path.value.len
         </template>
       </g>
 
+      <!-- 小屏上落地灯只有几个像素，扩大触控范围，名称也可以直接点。 -->
+      <g v-if="canvasSize.width <= 600 && tool === 'select' && !armedType">
+        <template v-for="shape in itemShapes" :key="shape.item.id">
+          <circle v-if="shape.center && shape.item.deviceId" fill="transparent" :r="textSize * 1.55"
+            :cx="shape.center.xCm" :cy="shape.center.yCm" @pointerdown="selectElement($event, 'item', shape.item.id)" />
+        </template>
+      </g>
       <text v-for="entry in itemLabels" :key="'label:' + entry.item.id"
         class="plan2d__item-name"
+        @pointerdown="selectElement($event, 'item', entry.item.id)"
         :style="{ fontSize: textSize + 'px' }"
         :transform="`translate(${entry.x}, ${entry.y})`"
       >
@@ -723,6 +749,7 @@ defineExpose({ fitView, zoom, unfinished, hasPath: computed(() => path.value.len
       </text>
       <text v-for="shape in openingShapes" :key="'note:' + shape.id"
         class="plan2d__opening-label"
+        @pointerdown="selectElement($event, shape.kind, shape.id)"
         :style="{ fontSize: textSize + 'px' }"
         :transform="`translate(${shape.center.xCm}, ${shape.center.yCm}) rotate(${canvasSize.width < 540 ? (shape.angle + 270) % 180 - 90 : 0})`"
       >
@@ -792,8 +819,8 @@ defineExpose({ fitView, zoom, unfinished, hasPath: computed(() => path.value.len
         </template>
         <span v-else>拖出矩形，或逐点绘制后点起点闭合</span>
       </div>
-      <span v-else>每小格 {{ GRID_CM }} cm</span>
-      <div class="plan2d__zoom" role="group" aria-label="画布缩放">
+      <span v-else><span class="plan2d__legend">每小格 {{ GRID_CM }} cm</span><span class="plan2d__touch-instruction">双指缩放或平移</span></span>
+      <div class="plan2d__zoom" :class="{ 'plan2d__zoom--drawing': active && path.length }" role="group" aria-label="画布缩放">
         <button type="button" aria-label="放大" @click="zoom(1 / 1.2)">+</button>
         <button type="button" aria-label="缩小" @click="zoom(1.2)">−</button>
         <button type="button" class="plan2d__fit" @click="fitView">适应</button>

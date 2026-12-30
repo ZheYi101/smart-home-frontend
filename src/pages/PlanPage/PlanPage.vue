@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, h, onMounted, onUnmounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
+import { useMediaQuery } from '@/utils/useMediaQuery'
 import { useCatalogStore } from '@/stores/catalog'
 import { storeToRefs } from 'pinia'
 import AppButton from '@/components/ui/AppButton/AppButton.vue'
@@ -81,6 +82,19 @@ const settingsOpen = ref(false)
 const recoverOpen = ref(false)
 const pendingFloor = ref<string | null>(null)
 let noticeTimer: number | undefined
+const compact = useMediaQuery('(max-width: 1020px)')
+const sheet = ref<'library' | 'properties' | 'assist' | null>(null)
+watch(compact, () => { sheet.value = null })
+
+function openLibrary() {
+  if (drawingHeld()) return
+  sheet.value = 'library'
+}
+
+function chooseTemplate(type: ItemType) {
+  sheet.value = null
+  armType(type)
+}
 
 const toolHint = computed(() => tools.find(choice => choice.value === tool.value)?.hint ?? '')
 const canSave = computed(() => session.admin && dirty.value && !store.archived && !saving.value && !store.loading && !unfinished.value)
@@ -104,6 +118,7 @@ function armType(type: ItemType): void {
   armedType.value = type
   mode.value = '2d'
   showStatus(`已选中“${type.name}”，点击画布放置，按住 Shift 连续放置。`)
+  if (compact.value) notice.value = '轻点画布放置' + type.name
 }
 
 function disarm(): void {
@@ -235,6 +250,7 @@ function onKeyDown(event: KeyboardEvent): void {
     return
   }
   if (event.key === 'Escape') {
+    if (armedType.value) showStatus('')
     armedType.value = null
     return
   }
@@ -306,6 +322,7 @@ watch(() => store.floor?.id, (id, previous) => {
     trace.value = undefined
     assistOpen.value = false
     recoverOpen.value = false
+    sheet.value = null
     rememberLocation(id)
   }
 })
@@ -349,12 +366,12 @@ onUnmounted(() => {
             <option v-for="entry in floors" :key="entry.id" :value="entry.id">{{ entry.name }}</option>
           </select>
         </label>
-        <AppButton size="sm" variant="ghost" title="新增楼层" aria-label="新增楼层" :disabled="!store.home || saving || store.loading || floors.length >= 100"
+        <AppButton v-if="!compact" size="sm" variant="ghost" title="新增楼层" aria-label="新增楼层" :disabled="!store.home || saving || store.loading || floors.length >= 100"
           @click="openSettings(true)"><AppIcon name="plus" :size="18" /></AppButton>
         <AppButton size="sm" variant="ghost" :disabled="!store.home || saving || store.loading" title="房屋与楼层设置" aria-label="楼层设置"
           @click="openSettings(false)"><AppIcon name="manage" :size="16" /><span>楼层设置</span></AppButton>
       </div>
-      <div class="plan__controls">
+      <div v-if="!compact" class="plan__controls">
         <div class="plan__group" role="group" aria-label="编辑工具">
           <AppButton v-for="choice in tools" :key="choice.value" size="sm"
             :variant="tool === choice.value ? 'soft' : 'ghost'" :aria-pressed="tool === choice.value"
@@ -371,10 +388,6 @@ onUnmounted(() => {
             :variant="mode === choice.value ? 'soft' : 'ghost'" :aria-pressed="mode === choice.value"
             @click="setMode(choice.value)">{{ choice.label }}</AppButton>
         </div>
-        <select v-model="compactMode" class="plan__compact-mode" aria-label="视图模式">
-          <option v-for="choice in modes" :key="choice.value" :value="choice.value"
-            :disabled="unfinished && choice.value === '3d'">{{ choice.label }}</option>
-        </select>
       </div>
       <div class="plan__actions">
         <div class="plan__history" role="group" aria-label="历史操作">
@@ -385,8 +398,12 @@ onUnmounted(() => {
             <AppIcon name="redo" :size="18" />
           </AppButton>
         </div>
+        <select v-if="compact" v-model="compactMode" class="plan__compact-mode" aria-label="视图模式">
+          <option v-for="choice in modes" :key="choice.value" :value="choice.value"
+            :disabled="unfinished && choice.value === '3d'">{{ choice.label }}</option>
+        </select>
         <span :class="['plan__save-state', { 'plan__save-state--dirty': dirty || unfinished }]" role="status">{{ saveState }}</span>
-        <AppButton class="plan__save" size="sm" variant="primary" :disabled="!canSave" :loading="saving" @click="save">保存</AppButton>
+        <AppButton class="plan__save" size="sm" variant="primary" :disabled="!canSave" :loading="saving" @click="save">{{ compact && !dirty && !unfinished && !saving ? '已保存' : '保存' }}</AppButton>
       </div>
     </div>
 
@@ -397,8 +414,8 @@ onUnmounted(() => {
     </div>
     <div v-if="armedType" class="plan__armed" role="status">
       正在放置 <strong>{{ armedType.name }}</strong>
-      <span class="hint">{{ armedType.widthCm }} × {{ armedType.depthCm }} × {{ armedType.heightCm }} cm</span>
-      <AppButton size="sm" variant="ghost" @click="disarm">取消（Esc）</AppButton>
+      <span v-if="!compact" class="hint">{{ armedType.widthCm }} × {{ armedType.depthCm }} × {{ armedType.heightCm }} cm</span>
+      <AppButton size="sm" variant="ghost" @click="disarm(); showStatus('')">{{ compact ? '取消' : '取消（Esc）' }}</AppButton>
     </div>
 
     <div v-if="trace && mode !== '3d'" class="plan__trace">
@@ -415,7 +432,7 @@ onUnmounted(() => {
     </div>
 
     <div v-else class="plan__body">
-      <LibraryPanel v-if="session.admin" @pick="armType" />
+      <LibraryPanel v-if="session.admin && !compact" @pick="armType" />
       <div :class="['plan__views', { 'plan__views--split': mode === 'split' }]">
         <Plan2D
           ref="canvas"
@@ -433,16 +450,52 @@ onUnmounted(() => {
         <Plan3D v-if="mode !== '2d'" :floors="previewFloors" :selection="selection"
           @pick="target => target ? store.select(target.kind, target.id) : store.clearSelection()" />
       </div>
-      <InspectorPanel :save-state="saveState" />
+      <InspectorPanel v-if="!compact" :save-state="saveState" />
     </div>
 
     <div v-if="notice" class="plan__toast" role="status">{{ notice }}</div>
-    <footer class="plan__statusbar">
+    <footer v-if="!compact" class="plan__statusbar">
       <span class="plan__status-text" role="status">{{ toolHint }}</span>
       <label v-if="mode !== '3d'" class="plan__snap"><input v-model="snapEnabled" type="checkbox" />吸附网格</label>
       <label v-if="tool === 'room'" class="plan__snap"><input v-model="withWalls" type="checkbox" />同步建墙</label>
       <span class="hint">滚轮缩放 · 中键平移 · Ctrl+S 保存</span>
     </footer>
+
+    <nav v-if="compact && floor" class="plan__mobile" aria-label="户型工具">
+      <AppButton v-for="item in tools" :key="item.value" size="sm"
+        :variant="tool === item.value && !armedType ? 'soft' : 'ghost'" :aria-pressed="tool === item.value && !armedType"
+        @click="selectTool(item.value)">
+        <AppIcon :name="item.icon" />{{ item.label }}
+      </AppButton>
+      <AppButton size="sm" :variant="armedType ? 'soft' : 'ghost'" aria-label="添加物品" @click="openLibrary">
+        <AppIcon name="box" />物品
+      </AppButton>
+      <AppButton size="sm" variant="ghost" :class="{ 'plan__has-selection': selection }" @click="sheet = 'properties'">
+        <AppIcon name="manage" />属性
+      </AppButton>
+      <AppButton size="sm" variant="ghost" aria-label="绘图辅助" @click="sheet = 'assist'">
+        <AppIcon name="camera" />辅助
+      </AppButton>
+    </nav>
+
+    <AppDialog v-if="sheet === 'library'" title="添加物品" @close="sheet = null">
+      <LibraryPanel class="plan__library" @pick="chooseTemplate" />
+    </AppDialog>
+    <AppDialog v-else-if="sheet === 'properties'" title="属性" @close="sheet = null">
+      <InspectorPanel class="plan__properties" :save-state="saveState" />
+    </AppDialog>
+    <AppDialog v-else-if="sheet === 'assist'" title="绘图辅助" @close="sheet = null">
+      <div class="plan__assist">
+        <AppButton variant="soft" :disabled="saving || store.loading || !store.draft || !!store.conflict"
+          @click="sheet = null; openPhoto()"><AppIcon name="camera" />拍照画房</AppButton>
+        <AppButton :disabled="!store.walls.length" @click="sheet = null; detectRooms()">
+          <AppIcon name="plan" />识别房间
+        </AppButton>
+        <label class="plan__snap">吸附网格<input v-model="snapEnabled" type="checkbox" /></label>
+        <label class="plan__snap">画房间时同步建墙<input v-model="withWalls" type="checkbox" /></label>
+        <p class="hint">单指拖动画墙或画房间，双指缩放和平移。墙体闭合后可用「识别房间」生成房间。</p>
+      </div>
+    </AppDialog>
 
     <AppDialog v-if="leaving" title="房间轮廓还未闭合" size="compact" @close="resolveLeave(false)">
       <p>离开后会取消还没完成的轮廓，画好的墙和房间会留在草稿中。</p>

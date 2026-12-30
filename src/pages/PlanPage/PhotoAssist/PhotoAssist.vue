@@ -244,7 +244,7 @@ onBeforeUnmount(() => {
           <template v-else>
             <AppIcon :name="photo ? 'camera' : 'image'" :size="40" />
             <strong>{{ photo ? '拍下房间和家具' : '选择一张户型图' }}</strong>
-            <p>拖入图片，或从剪贴板粘贴</p>
+            <p class="assist__drop-hint">拖入图片，或从剪贴板粘贴</p>
             <p>JPG、PNG、WebP · 最大 16 MB</p>
           </template>
         </div>
