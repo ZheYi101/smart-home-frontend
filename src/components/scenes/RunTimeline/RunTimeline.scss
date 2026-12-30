@@ -55,5 +55,11 @@
   }
 
   &__reason { color: var(--danger); font-size: 12px; }
-  &__details { color: var(--muted); font-size: 11px; line-height: 1.5; word-break: break-all; }
+  &__details { color: var(--muted); font-size: 13px; line-height: 1.65; overflow-wrap: anywhere; }
+  &__calculation {
+    font-size: 13px;
+    summary { color: var(--accent); cursor: pointer; padding: 7px 0; }
+    ul { padding-left: 19px; margin-block: 0; }
+    li + li { margin-top: 4px; }
+  }
 }

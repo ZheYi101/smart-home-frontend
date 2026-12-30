@@ -36,6 +36,11 @@ function stepStatusClass(status: string): string {
   return 'pill'
 }
 
+function reasons(details: Record<string, unknown>): string[] {
+  const calculation = details.calculation as { reasons?: unknown } | undefined
+  return Array.isArray(calculation?.reasons) ? calculation.reasons.filter(v => typeof v === 'string') : []
+}
+
 function detailText(details: Record<string, unknown>): string {
   const calculation = details?.calculation as Record<string, unknown> | undefined
   const decision = details?.decision as Record<string, unknown> | undefined
@@ -50,7 +55,6 @@ function detailText(details: Record<string, unknown>): string {
       if (calculation[key] != null) lines.push(label + ' ' + calculation[key] + unit)
     }
     if (strategy?.freshnessMinutes) lines.push('有效期 ' + strategy.freshnessMinutes + ' 分钟')
-    if (Array.isArray(calculation.reasons)) lines.push(...calculation.reasons)
   }
   if (decision?.reason) lines.push(String(decision.reason))
   if (details?.reason) lines.push(String(details.reason))
@@ -89,6 +93,10 @@ function detailText(details: Record<string, unknown>): string {
             </div>
             <p v-if="step.reason" class="timeline__reason">{{ step.reason }}</p>
             <p v-if="detailText(step.details)" class="timeline__details">{{ detailText(step.details) }}</p>
+            <details v-if="reasons(step.details).length" class="timeline__calculation">
+              <summary>查看温控依据</summary>
+              <ul><li v-for="(reason, i) in reasons(step.details)" :key="i">{{ reason }}</li></ul>
+            </details>
           </div>
         </li>
       </ol>

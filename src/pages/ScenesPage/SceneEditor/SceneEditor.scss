@@ -80,3 +80,14 @@
     font-size: 12px;
   }
 }
+
+.scene-editor__suggest {
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--surface);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  .app-button { justify-self: start; }
+}
