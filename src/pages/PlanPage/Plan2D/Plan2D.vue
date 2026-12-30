@@ -42,10 +42,11 @@ const props = defineProps<{
   armedType: ItemType | null
   snapEnabled: boolean
   withWalls: boolean
+  autoRooms: boolean
   trace?: Trace
 }>()
 
-const emit = defineEmits<{ status: [message: string]; finish: []; outerWalls: []; placing: [] }>()
+const emit = defineEmits<{ status: [message: string]; finish: []; outerWalls: []; placing: []; cancelPlacement: [] }>()
 
 const SNAP_PX = 10
 const WALL_SNAP_PX = 26
@@ -715,10 +716,18 @@ defineExpose({ fitView, zoom, unfinished, hasPath: computed(() => path.value.len
         />
       </g>
 
+      <!-- 小物品在保存前也要能选中，扩大命中区放在真实轮廓下方，避免遮挡邻近物品。 -->
+      <g v-if="tool === 'select' && !armedType">
+        <template v-for="shape in itemShapes" :key="shape.item.id">
+          <circle v-if="shape.center" fill="transparent" :r="textSize * (canvasSize.width <= 600 ? 1.55 : 1)"
+            :cx="shape.center.xCm" :cy="shape.center.yCm" @pointerdown="selectElement($event, 'item', shape.item.id)" />
+        </template>
+      </g>
       <g v-for="shape in itemShapes" :key="shape.item.id">
         <template v-if="shape.points">
           <polygon
-            :class="['plan2d__item', { 'plan2d__item--selected': isSelected('item', shape.item.id) }]"
+            :class="['plan2d__item', { 'plan2d__item--selected': isSelected('item', shape.item.id),
+              'plan2d__item--hint': store.hintedIds.has(shape.item.id) }]"
             :points="shape.points"
             @pointerdown="selectElement($event, 'item', shape.item.id)"
           />
@@ -732,13 +741,6 @@ defineExpose({ fitView, zoom, unfinished, hasPath: computed(() => path.value.len
         </template>
       </g>
 
-      <!-- 小屏上落地灯只有几个像素，扩大触控范围，名称也可以直接点。 -->
-      <g v-if="canvasSize.width <= 600 && tool === 'select' && !armedType">
-        <template v-for="shape in itemShapes" :key="shape.item.id">
-          <circle v-if="shape.center && shape.item.deviceId" fill="transparent" :r="textSize * 1.55"
-            :cx="shape.center.xCm" :cy="shape.center.yCm" @pointerdown="selectElement($event, 'item', shape.item.id)" />
-        </template>
-      </g>
       <text v-for="entry in itemLabels" :key="'label:' + entry.item.id"
         class="plan2d__item-name"
         @pointerdown="selectElement($event, 'item', entry.item.id)"
@@ -805,7 +807,12 @@ defineExpose({ fitView, zoom, unfinished, hasPath: computed(() => path.value.len
     </svg>
 
     <div class="plan2d__controls">
-      <div v-if="active && !armedType" class="plan2d__draft-actions">
+      <div v-if="armedType" class="plan2d__placement" role="status">
+        <strong>放置 · {{ armedType.name }}</strong>
+        <span>{{ armedType.widthCm }} × {{ armedType.depthCm }} × {{ armedType.heightCm }} cm</span>
+        <AppButton size="sm" variant="ghost" aria-label="取消放置" @click="emit('cancelPlacement')">取消</AppButton>
+      </div>
+      <div v-else-if="active" class="plan2d__draft-actions">
         <template v-if="path.length">
           <span>{{ tool === 'wall' ? '墙段' : '顶点' }} {{ tool === 'wall' ? path.length - 1 : path.length }}</span>
           <AppButton size="sm" variant="ghost" @click="drawing.back">退一点</AppButton>

@@ -34,7 +34,7 @@ const modes: { value: ViewMode; label: string }[] = [
 ]
 const tools: { value: EditorTool; icon: 'cursor' | 'wall' | 'plan'; label: string; hint: string }[] = [
   { value: 'select', icon: 'cursor', label: '选择', hint: '选择房间、墙体、门窗或物品，拖动可移动。' },
-  { value: 'wall', icon: 'wall', label: '画墙', hint: '拖动画单墙，连续点选画相连墙段。Shift 锁方向，Esc 结束，围合后点识别房间。' },
+  { value: 'wall', icon: 'wall', label: '画墙', hint: '拖动画单墙，连续点选画相连墙段。Shift 锁方向，Esc 结束。' },
   { value: 'room', icon: 'plan', label: '画房间', hint: '拖出矩形或逐点画房间，Enter 闭合，退格撤回一点，Esc 取消。' },
 ]
 
@@ -47,6 +47,7 @@ const compactMode = computed({ get: () => mode.value, set: setMode })
 const tool = ref<EditorTool>('select')
 const canvas = ref<InstanceType<typeof Plan2D> | null>(null)
 const withWalls = ref(true)
+const autoRooms = ref(true)
 const unfinished = computed(() => !!canvas.value?.unfinished)
 const addLevel = ref(false)
 const route = useRoute()
@@ -116,7 +117,7 @@ function armType(type: ItemType): void {
   if (drawingHeld()) return
   selectTool('select')
   armedType.value = type
-  mode.value = '2d'
+  if (mode.value === '3d') mode.value = '2d'
   showStatus(`已选中“${type.name}”，点击画布放置，按住 Shift 连续放置。`)
   if (compact.value) notice.value = '轻点画布放置' + type.name
 }
@@ -412,11 +413,6 @@ onUnmounted(() => {
       <AppButton size="sm" :disabled="store.loading || unfinished" @click="recoverOpen = true">另存为新楼层</AppButton>
       <AppButton size="sm" variant="ghost" @click="pendingFloor = floors[0].id">切换楼层</AppButton>
     </div>
-    <div v-if="armedType" class="plan__armed" role="status">
-      正在放置 <strong>{{ armedType.name }}</strong>
-      <span v-if="!compact" class="hint">{{ armedType.widthCm }} × {{ armedType.depthCm }} × {{ armedType.heightCm }} cm</span>
-      <AppButton size="sm" variant="ghost" @click="disarm(); showStatus('')">{{ compact ? '取消' : '取消（Esc）' }}</AppButton>
-    </div>
 
     <div v-if="trace && mode !== '3d'" class="plan__trace">
       <label>底图透明度<input v-model.number="trace.opacity" type="range" min="0" max="1" step=".05" /></label>
@@ -438,9 +434,11 @@ onUnmounted(() => {
           ref="canvas"
           :trace="trace"
           :with-walls="withWalls"
+          :auto-rooms="autoRooms"
           @finish="selectTool('select')"
           @outer-walls="outerWalls"
           @placing="disarm(); tool = 'select'"
+          @cancel-placement="disarm(); showStatus('')"
           v-show="mode !== '3d'"
           :tool="tool"
           :armed-type="armedType"
@@ -457,6 +455,7 @@ onUnmounted(() => {
     <footer v-if="!compact" class="plan__statusbar">
       <span class="plan__status-text" role="status">{{ toolHint }}</span>
       <label v-if="mode !== '3d'" class="plan__snap"><input v-model="snapEnabled" type="checkbox" />吸附网格</label>
+      <label v-if="tool === 'wall'" class="plan__snap"><input v-model="autoRooms" type="checkbox" />自动识别房间</label>
       <label v-if="tool === 'room'" class="plan__snap"><input v-model="withWalls" type="checkbox" />同步建墙</label>
       <span class="hint">滚轮缩放 · 中键平移 · Ctrl+S 保存</span>
     </footer>
@@ -471,7 +470,7 @@ onUnmounted(() => {
         <AppIcon name="box" />物品
       </AppButton>
       <AppButton size="sm" variant="ghost" :class="{ 'plan__has-selection': selection }" @click="sheet = 'properties'">
-        <AppIcon name="manage" />属性
+        <AppIcon name="manage" />属性{{ !selection && store.hints.length ? ' · ' + store.hints.length : '' }}
       </AppButton>
       <AppButton size="sm" variant="ghost" aria-label="绘图辅助" @click="sheet = 'assist'">
         <AppIcon name="camera" />辅助
@@ -492,8 +491,9 @@ onUnmounted(() => {
           <AppIcon name="plan" />识别房间
         </AppButton>
         <label class="plan__snap">吸附网格<input v-model="snapEnabled" type="checkbox" /></label>
+        <label class="plan__snap">画墙时自动识别房间 <input v-model="autoRooms" type="checkbox" /></label>
         <label class="plan__snap">画房间时同步建墙<input v-model="withWalls" type="checkbox" /></label>
-        <p class="hint">单指拖动画墙或画房间，双指缩放和平移。墙体闭合后可用「识别房间」生成房间。</p>
+        <p class="hint">单指拖动画墙或画房间，双指缩放和平移。{{ autoRooms ? '墙体围合后自动生成房间，可一步撤销。' : '墙体围合后可点「识别房间」。' }}</p>
       </div>
     </AppDialog>
 

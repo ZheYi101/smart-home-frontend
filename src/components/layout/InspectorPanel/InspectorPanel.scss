@@ -102,3 +102,24 @@
     }
   }
 }
+
+.inspector__advice {
+  display: grid;
+  gap: 5px;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--warning-wash);
+  color: var(--warning);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  button {
+    min-height: 40px;
+    padding: 6px 0;
+    background: none;
+    border: 0;
+    border-top: 1px solid #e2c9a4;
+    text-align: left;
+    color: inherit;
+    &:hover { text-decoration: underline; }
+  }
+}

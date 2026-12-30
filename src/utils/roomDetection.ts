@@ -234,9 +234,27 @@ export interface Detection {
   blocked: string[]
 }
 
+// 自动识别只处理与本次落笔共边的区域，避免把用户之前刻意留空的闭环也生成房间。
+function alongStroke(vertices: Point[], { start, end }: Pick<Wall, 'start' | 'end'>) {
+  const dx = end.xCm - start.xCm
+  const dy = end.yCm - start.yCm
+  const length = Math.hypot(dx, dy)
+  if (!length) return false
+  const onLine = (p: Point) => Math.abs(dx * (p.yCm - start.yCm) - dy * (p.xCm - start.xCm)) / length < .01
+  const project = (p: Point) => ((p.xCm - start.xCm) * dx + (p.yCm - start.yCm) * dy) / length
+  return vertices.some((a, index) => {
+    const b = vertices[(index + 1) % vertices.length]
+    if (!onLine(a) || !onLine(b)) return false
+    const left = Math.min(project(a), project(b))
+    const right = Math.max(project(a), project(b))
+    return Math.min(length, right) - Math.max(0, left) > .01
+  })
+}
+
 /** 只分割完整铺满原房间的闭合面。在副本中同步归属，物品跨隔墙时不改变房间。 */
 export function recognizeRooms(
   source: FloorContents, boundary: Point[], makeRoom: (vertices: Point[], existing: Room[]) => Room,
+  stroke?: Pick<Wall, 'start' | 'end'>,
 ): Detection {
   const next: FloorContents = JSON.parse(JSON.stringify(source))
   const candidates = filterNewRooms(detectClosedRooms(next.walls)
@@ -244,11 +262,12 @@ export function recognizeRooms(
   const divided: string[] = []
   const blocked: string[] = []
   const spaces = filterNewRooms(candidates, source.rooms)
+    .filter(vertices => !stroke || alongStroke(vertices, stroke))
   for (const vertices of spaces) next.rooms.push(makeRoom(vertices, next.rooms))
   for (const room of source.rooms) {
     const parts = candidates.filter(vertices => polygonCoversPolygon(room.vertices, vertices))
       .sort((a, b) => polygonArea(b) - polygonArea(a))
-    if (parts.length < 2) continue
+    if (parts.length < 2 || (stroke && !parts.some(vertices => alongStroke(vertices, stroke)))) continue
     const total = parts.reduce((sum, vertices) => sum + polygonArea(vertices), 0)
     if (Math.abs(total - polygonArea(room.vertices)) > .01) {
       blocked.push('“' + room.name + '”内的隔墙没有完整连接到边界。')

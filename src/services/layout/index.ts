@@ -8,6 +8,7 @@ import type {
   ElementKind,
   FloorView,
   HomeView,
+  LayoutElement,
   FloorContents,
   Point,
   Item,
@@ -111,20 +112,20 @@ export function saveFloorLayout(floorId: string, input: SaveFloorInput): Promise
 }
 
 export interface ExportedItems {
-  formatVersion: 2
+  formatVersion: 2 | 3
   sourceFloorId: string
-  items: Item[]
+  items: LayoutElement[]
 }
 
 export function exportFloorItems(floorId: string): Promise<ExportedItems> {
-  return getJson<ExportedItems>(`/api/floors/${encodeURIComponent(floorId)}/items/export`)
+  return getJson<ExportedItems>(`/api/floors/${encodeURIComponent(floorId)}/items/export?includeOpenings=true`)
 }
 
 export interface ImportItemsInput {
   revision: number
   homeRevision: number
-  formatVersion: 2
-  items: Item[]
+  formatVersion: 2 | 3
+  items: LayoutElement[]
 }
 
 export function importFloorItems(floorId: string, input: ImportItemsInput): Promise<FloorView> {

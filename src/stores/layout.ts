@@ -23,6 +23,7 @@ import type {
   HomeView,
   Item,
   ItemPosition,
+  LayoutElement,
   ItemType,
   Point,
   Room,
@@ -43,6 +44,8 @@ import {
   wallItemRooms,
   wallLength,
 } from '@/utils/geometry'
+import { useCatalogStore } from './catalog'
+import { placementHints } from '@/utils/layoutHints'
 import { recognizeRooms, type Detection } from '@/utils/roomDetection'
 import { copyDraft, houseInput, settingsFor } from '@/utils/house'
 import { createId, defaultProperties } from '@/utils/layoutDefaults'
@@ -125,6 +128,8 @@ export const useLayoutStore = defineStore('layout', () => {
   const boundary = computed<Point[]>(() => floor.value?.boundary ?? home.value?.boundary ?? [])
   const floorHeightCm = computed(() => floor.value?.heightCm ?? home.value?.defaultFloorHeightCm ?? 280)
 
+  const hints = computed(() => draft.value ? placementHints(draft.value, useCatalogStore().itemTypes) : [])
+  const hintedIds = computed(() => new Set(hints.value.map(hint => hint.id)))
   const canUndo = computed(() => past.value.length > 0)
   const canRedo = computed(() => future.value.length > 0)
   const loading = computed(() => status.value === 'loading')
@@ -493,14 +498,15 @@ export const useLayoutStore = defineStore('layout', () => {
     }
   }
 
-  async function appendItems(batch: Item[]) {
+  async function appendItems(batch: LayoutElement[]) {
     if (!floor.value || dirty.value || loading.value || saving.value) throw new Error('请先完成当前布局保存。')
     const base = floor.value
     ++readSequence
     status.value = 'loading'
     try {
       const saved = await importFloorItems(base.id, {
-        formatVersion: 2, revision: base.revision, homeRevision: base.homeRevision, items: batch,
+        formatVersion: batch.some(item => item.elementKind !== 'item') ? 3 : 2,
+        revision: base.revision, homeRevision: base.homeRevision, items: batch,
       })
       rememberFloor(saved)
       activate(home.value!, saved)
@@ -624,9 +630,9 @@ export const useLayoutStore = defineStore('layout', () => {
     ensureSelectionExists()
   }
 
-  function detectRooms(): Detection | null {
+  function detectRooms(stroke?: Pick<Wall, 'start' | 'end'>): Detection | null {
     if (!draft.value || loading.value || conflict.value) return null
-    const result = recognizeRooms(draft.value, boundary.value, newRoom)
+    const result = recognizeRooms(draft.value, boundary.value, newRoom, stroke)
     if (result.added) {
       apply(contents => Object.assign(contents, result.next))
       ensureSelectionExists()
@@ -680,11 +686,18 @@ export const useLayoutStore = defineStore('layout', () => {
       const roomId = room.id
       const top = room.floorOffsetCm + type.heightCm
       if (top > wall.heightCm + 0.01) return { error: '物品高出墙顶' }
+      if (type.heightCm > room.ceilingHeightCm) return { error: '物品高出房间净高' }
       candidate = {
         ...base,
         roomId,
         wallId: wall.id,
-        position: { offsetCm: target.offsetCm, zCm: type.heightCm / 2 } satisfies WallPosition,
+        position: {
+          offsetCm: target.offsetCm,
+          zCm: type.deviceTypeId === 'builtin.air_conditioner'
+            ? Math.min(Math.max(210, type.heightCm / 2),
+              Math.min(wall.heightCm - room.floorOffsetCm, room.ceilingHeightCm) - type.heightCm / 2)
+            : type.heightCm / 2,
+        } satisfies WallPosition,
       }
     } else {
       if (!target.point) return { error: '请选择放置位置' }
@@ -904,6 +917,8 @@ export const useLayoutStore = defineStore('layout', () => {
     home,
     floor,
     draft,
+    hints,
+    hintedIds,
     floors,
     boundary,
     floorHeightCm,

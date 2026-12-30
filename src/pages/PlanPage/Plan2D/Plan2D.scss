@@ -91,6 +91,7 @@
     cursor: grab;
 
     &:hover { fill: #e2d2bd; }
+    &--hint { stroke: var(--warning); fill: var(--warning-wash); stroke-width: 2; stroke-dasharray: 5 3; }
     &--selected { fill: var(--accent-wash); stroke: var(--accent); stroke-width: 1.8; }
   }
 
@@ -156,6 +157,21 @@
     color: var(--muted);
     white-space: nowrap;
     overflow-x: auto;
+  }
+  &__placement {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    gap: 8px;
+    strong { color: var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    :deep(button) { flex: none; min-height: 38px; }
+  }
+  @container (max-width: 510px) {
+    &__placement > span { display: none; }
+  }
+  @container (max-width: 305px) {
+    &__placement { flex: 1; justify-content: space-between; }
+    &__placement + &__zoom { display: none; }
   }
   &__draft-actions {
     display: flex;
@@ -270,9 +286,7 @@
   }
 }
 
-@container (max-width: 600px) {
-  .plan2d__canvas:not(.plan2d__canvas--draw) :is(.plan2d__item-name, .plan2d__opening-label) {
-    pointer-events: bounding-box;
-    cursor: grab;
-  }
+.plan2d__canvas:not(.plan2d__canvas--draw) :is(.plan2d__item-name, .plan2d__opening-label) {
+  pointer-events: bounding-box;
+  cursor: grab;
 }
