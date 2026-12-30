@@ -9,6 +9,8 @@ import {
   fetchScenes,
   fetchTemperatureSessions,
   injectEnvironment,
+  saveRoomAutomation,
+  resumeRoomDevice,
   runScene,
   saveScene,
 } from '@/services/scenes'
@@ -17,12 +19,16 @@ import type {
   CreateScenePayload,
   EnvironmentReading,
   InjectEnvironmentPayload,
+  RoomAutomation,
+  ManualHold,
   SaveScenePayload,
   Scene,
   SceneRun,
   TemperatureSession,
   TemperatureSessionEvent,
 } from '@/types/scene'
+
+import { acceptsReading } from '@/utils/roomEnvironment'
 
 const TERMINAL = new Set(['succeeded', 'partial', 'failed', 'skipped'])
 
@@ -82,8 +88,7 @@ export const useSceneStore = defineStore('scenes', () => {
   function applyEnvironment(reading: EnvironmentReading): void {
     const index = environment.value.findIndex(item => item.roomId === reading.roomId)
     const current = environment.value[index]
-    if (current?.sampleId && reading.sampleId && current.sampleId > reading.sampleId) return
-    if (current?.observedAt && (!reading.observedAt || current.observedAt > reading.observedAt)) return
+    if (!acceptsReading(current, reading)) return
     if (index === -1) environment.value = [...environment.value, reading]
     else {
       const next = [...environment.value]
@@ -121,7 +126,7 @@ export const useSceneStore = defineStore('scenes', () => {
       ])
       if (snapshotLoad !== snapshot) return
       if (version === scenesVersion) scenes.value = sceneList
-      environment.value = readings
+      mergeReadings(readings)
       sessions.value = activeSessions
       for (const reading of snapshot.environmentUpdates.values()) applyEnvironment(reading)
       for (const event of snapshot.sessionUpdates.values()) applySession(event)
@@ -146,9 +151,18 @@ export const useSceneStore = defineStore('scenes', () => {
     }
   }
 
+  function mergeReadings(readings: EnvironmentReading[]) {
+    const previous = new Map(environment.value.map(r => [r.roomId, r]))
+    environment.value = readings.map(reading => {
+      const existing = previous.get(reading.roomId)
+      return existing && !acceptsReading(existing, reading) ? existing : reading
+    })
+  }
+
   async function refreshEnvironment(): Promise<void> {
     try {
-      environment.value = await fetchEnvironment()
+      const readings = await fetchEnvironment()
+      if (!disposed) mergeReadings(readings)
     } catch {
       // Keep the last readings; the WebSocket event will refresh them.
     }
@@ -217,11 +231,27 @@ export const useSceneStore = defineStore('scenes', () => {
     throw new Error('已退出，稍后可重新查看运行结果。')
   }
 
+  async function configureRoom(roomId: string, rules: RoomAutomation) {
+    ensureSubscribed()
+    const reading = await saveRoomAutomation(roomId, rules)
+    if (!disposed) applyEnvironment(reading)
+    return reading
+  }
+
+  async function resumeDevice(roomId: string, hold: ManualHold) {
+    ensureSubscribed()
+    const reading = await resumeRoomDevice(roomId, hold.deviceId, hold.version)
+    if (!disposed) applyEnvironment(reading)
+    return reading
+  }
+
   async function inject(payload: InjectEnvironmentPayload): Promise<EnvironmentReading> {
     ensureSubscribed()
     const reading = await injectEnvironment(payload)
+    if (disposed) return reading
     applyEnvironment(reading)
     window.setTimeout(() => {
+      if (disposed) return
       void refreshEnvironment()
       void refreshSessions()
     }, 900)
@@ -260,6 +290,8 @@ export const useSceneStore = defineStore('scenes', () => {
     save,
     execute,
     inject,
+    configureRoom,
+    resumeDevice,
     refreshEnvironment,
     refreshSessions,
     latestRunFor,

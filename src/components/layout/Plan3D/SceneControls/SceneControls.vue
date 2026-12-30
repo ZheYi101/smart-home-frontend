@@ -2,9 +2,10 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import AppIcon from '@/components/ui/AppIcon/AppIcon.vue'
 import { useCatalogStore } from '@/stores/catalog'
+import { useSceneStore } from '@/stores/scenes'
 import { useDeviceStore } from '@/stores/devices'
 import type { DeviceCapability, LayoutElement } from '@/types/layout'
-import { capabilityLabel, needsConfirmation, optionLabel, valueLabel } from '@/utils/deviceDisplay'
+import { capabilityLabel, confirmationLabel, needsConfirmation, optionLabel, valueLabel } from '@/utils/deviceDisplay'
 import { useMediaQuery } from '@/utils/useMediaQuery'
 import { CARD_WIDTH, controlRows, interlock, placeControls, type SceneAnchor } from '@/utils/sceneControls'
 import SceneAction from './SceneAction.vue'
@@ -22,6 +23,7 @@ const props = defineProps<{
 const emit = defineEmits<{ close: []; details: []; focus: [] }>()
 const body = ref<SVGGElement>()
 const store = useDeviceStore()
+const scenes = useSceneStore()
 const catalog = useCatalogStore()
 const device = computed(() => props.element.deviceId ? store.devices[props.element.deviceId] : undefined)
 const values = computed(() => device.value?.values ?? {})
@@ -58,6 +60,9 @@ const status = computed(() => {
     const hint = interlock(cap.key, values.value)
     if (hint) return hint
   }
+  const id = device.value.deviceId
+  const hold = scenes.environment.find(r => r.roomId === device.value?.roomId)?.holds?.find(h => h.deviceId === id)
+  if (hold && Date.parse(hold.until) > Date.now()) return '手动至' + new Date(hold.until).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
   if (values.value.power === false) return '已关闭'
   if (typeof values.value.colorTemperature === 'number') {
     const kelvin = values.value.colorTemperature
@@ -88,7 +93,7 @@ async function send(cap: DeviceCapability, value: unknown, approved = false) {
   if (!target || disabled(cap) || values.value[cap.key] === value) return
   feedback.value = ''
   if (!approved && needsConfirmation(target.typeId, cap.key, value)) {
-    const label = cap.key === 'locked' ? '解锁' : cap.key === 'open' ? '开门' : '开窗至 ' + valueLabel(cap, value)
+    const label = confirmationLabel(cap, value)
     confirm.value = { cap, value, label }
     return
   }

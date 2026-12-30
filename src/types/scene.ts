@@ -103,7 +103,47 @@ export interface SceneRunList {
   items: SceneRun[]
 }
 
+export interface RoomAutomation {
+  version: number
+  enabled: boolean
+  lighting: boolean
+  drying: boolean
+  vacantOff: boolean
+  lightBelowLux: number
+  dryAtPercent: number
+  manualMinutes: number
+}
+
+export interface ManualHold {
+  deviceId: string
+  deviceName: string
+  version: number
+  until: string
+}
+
+export interface AdaptiveDecision {
+  deviceId: string | null
+  deviceName: string
+  outcome: 'applied' | 'kept' | 'skipped' | 'manual' | 'temperature' | 'failed' | 'cancelled'
+  reason: string
+}
+
+export interface AutomationRun {
+  at: string
+  trigger: 'reading' | 'once' | 'settings' | 'resume' | 'expired'
+  settings: RoomAutomation
+  results: AdaptiveDecision[]
+}
+
+export interface EnvironmentHistoryEntry extends Omit<EnvironmentReading, 'roomName' | 'stale'> {
+  runs: AutomationRun[]
+}
+
 export interface EnvironmentReading {
+  asOf?: string
+  automation?: RoomAutomation
+  lastRun?: AutomationRun | null
+  holds?: ManualHold[]
   sampleId?: number | null
   illuminanceLux?: number | null
   occupied?: boolean | null

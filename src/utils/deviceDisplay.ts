@@ -24,6 +24,12 @@ export function needsConfirmation(typeId: string, key: string, value: unknown) {
     || (typeId === 'builtin.motorized-window' && key === 'opening' && Number(value) > 0)
 }
 
+export function confirmationLabel(cap: DeviceCapability, value: unknown) {
+  if (cap.key === 'locked') return '解锁'
+  if (cap.key === 'open') return '开门'
+  return '开窗至 ' + valueLabel(cap, value)
+}
+
 export function deviceSummary(device?: DeviceSnapshot) {
   if (!device) return '暂无状态'
   if (!device.online) return '离线'
@@ -35,7 +41,8 @@ export function deviceSummary(device?: DeviceSnapshot) {
   if (typeof values.locked === 'boolean') parts.push(values.locked ? '已锁' : '未锁')
   if (typeof values.brightness === 'number' && values.power !== false) parts.push(values.brightness + '%')
   if (typeof values.targetTemperature === 'number' && values.power !== false) {
-    parts.push(optionLabel(String(values.mode ?? '')) + values.targetTemperature + '°C')
+    const label = optionLabel(String(values.mode ?? ''))
+    parts.push(values.mode === 'dry' || values.mode === 'fan' ? label : label + values.targetTemperature + '°C')
   }
   return parts.join(' · ') || '在线'
 }

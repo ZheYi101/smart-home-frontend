@@ -13,7 +13,7 @@ import { useCatalogStore } from '@/stores/catalog'
 import { useLayoutStore } from '@/stores/layout'
 import { useSceneStore } from '@/stores/scenes'
 import type { Scene, SceneKind } from '@/types/scene'
-import EnvironmentPanel from './EnvironmentPanel/EnvironmentPanel.vue'
+import RoomEnvironment from '@/components/scenes/RoomEnvironment/RoomEnvironment.vue'
 import RunTimeline from '@/components/scenes/RunTimeline/RunTimeline.vue'
 import SceneEditor from './SceneEditor/SceneEditor.vue'
 import { actionSummary, modeLabels, sceneActionLabels } from '@/components/scenes/sceneLabels'
@@ -217,11 +217,11 @@ onMounted(() => {
 
         <section class="panel scenes__panel">
           <div class="panel__head">
-            <h2 class="panel__title">环境</h2>
+            <h2 class="panel__title">房间环境</h2>
             <span class="hint">{{ rooms.length }} 个房间</span>
           </div>
-          <div class="scenes__panel-body">
-            <EnvironmentPanel />
+          <div class="scenes__panel-body scenes__environment">
+            <RoomEnvironment />
           </div>
         </section>
 
