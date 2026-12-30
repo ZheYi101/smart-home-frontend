@@ -45,7 +45,7 @@ pnpm dev
 
 也可执行 `sh start.sh`。浏览器打开 `http://127.0.0.1:5173`，登录后用顶栏直达各页。需要指定不同后端时，将 `SMART_HOME_API_TARGET` 设为对应的本机地址。Vite 代理 `/api` 和 `/ws`。
 
-[三维设备控制与手机验收](docs/records/2026-12-30-mobile-3d.md)、[账号、识图和楼层验收](docs/records/2026-12-15-accounts-and-photo.md)、[全景、多楼层和绘图验收](docs/records/2026-12-14-panorama.md)与[早期联调记录](docs/records/2026-12-14-acceptance.md)列出复测方法和临时数据库核对结果。运行 `pnpm test` 执行回归测试，运行 `pnpm build` 检查 TypeScript 并生成生产构建。部署需为前端路由提供回退，并为后端路径配置同源代理。
+[三维设备控制与手机验收](docs/records/2026-12-30-mobile-3d.md)、[账号、识图和楼层验收](docs/records/2026-12-15-accounts-and-photo.md)、[全景、多楼层和绘图验收](docs/records/2026-12-14-panorama.md)与[早期联调记录](docs/records/2026-12-14-acceptance.md)列出复测方法和临时数据库核对结果。运行 `pnpm bench:plan` 生成[50 件家具的离线画布复测页](docs/records/2026-12-30-room-automation.md#50-件家具的二维画布复测)。运行 `pnpm test` 执行回归测试，运行 `pnpm build` 检查 TypeScript 并生成生产构建。部署需为前端路由提供回退，并为后端路径配置同源代理。
 
 ## 目录
 

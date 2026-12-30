@@ -10,6 +10,7 @@
   "scripts": {
     "dev": "vite",
     "test": "node --test tests/workspace.test.mjs",
+    "bench:plan": "node tests/plan-benchmark/build.mjs",
     "type-check": "vue-tsc --noEmit",
     "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview"
