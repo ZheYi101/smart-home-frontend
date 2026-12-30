@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, useId } from 'vue'
+import { backdropTap } from './backdrop'
 import AppButton from '@/components/ui/AppButton/AppButton.vue'
 
 const props = withDefaults(defineProps<{
@@ -14,6 +15,15 @@ const emit = defineEmits<{ close: [] }>()
 const dialog = ref<HTMLDialogElement | null>(null)
 const titleId = useId()
 let trigger: HTMLElement | null = null
+const backdrop = backdropTap()
+
+// 等到 click 再关闭，避免同一次手势落到画布或下层对话框。
+function dismissBackdrop(event: MouseEvent): void {
+  if (!backdrop.finish(dialog.value, event)) return
+  event.preventDefault()
+  event.stopPropagation()
+  requestClose()
+}
 
 function requestClose(): void {
   if (!props.busy) emit('close')
@@ -37,6 +47,10 @@ onBeforeUnmount(() => {
     :class="['app-dialog', `app-dialog--${size}`]"
     :aria-labelledby="titleId"
     :aria-busy="busy || undefined"
+    @pointerdown.capture="backdrop.start(dialog, $event, busy)"
+    @pointermove.capture="backdrop.move"
+    @pointercancel="backdrop.cancel"
+    @click.self="dismissBackdrop"
     @cancel.prevent="requestClose"
   >
     <div class="app-dialog__frame">
