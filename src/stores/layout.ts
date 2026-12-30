@@ -144,8 +144,20 @@ export const useLayoutStore = defineStore('layout', () => {
     return walls.value.find(wall => wall.id === wallId)
   }
 
+  // 一次落笔及其同步产生的布局改动共用一份撤销快照。单独点“识别房间”仍能独立撤销。
+  let strokeStart: FloorContents | null = null
+  function commitStroke(commit: () => void): void {
+    if (strokeStart) return commit()
+    strokeStart = draft.value
+    try {
+      commit()
+    } finally {
+      strokeStart = null
+    }
+  }
+
   function pushHistory(): void {
-    if (!draft.value) return
+    if (!draft.value || (strokeStart && strokeStart !== draft.value)) return
     past.value = [...past.value, cloneContents(draft.value)].slice(-MAX_HISTORY)
     future.value = []
   }
@@ -923,6 +935,7 @@ export const useLayoutStore = defineStore('layout', () => {
     archived,
     recoverDraft,
     syncHome,
+    commitStroke,
     beginGesture,
     endGesture,
     undo,

@@ -154,6 +154,10 @@ export function useDrawing(
   }
 
   function release(event: PointerEvent, world: Point) {
+    layout.commitStroke(() => finishStroke(event, world))
+  }
+
+  function finishStroke(event: PointerEvent, world: Point) {
     const down = press.value
     if (!down || down.pointerId !== event.pointerId) return
     if (event.type !== 'pointerup') { press.value = null; return }
