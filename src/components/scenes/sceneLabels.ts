@@ -49,6 +49,11 @@ export function valueLabel(key: string | null | undefined, value: unknown): stri
   return String(value)
 }
 
+export function delayLabel(milliseconds: unknown): string {
+  if (typeof milliseconds !== 'number' || !Number.isFinite(milliseconds) || milliseconds <= 0) return ''
+  return milliseconds < 1000 ? `延时 ${milliseconds} 毫秒` : `延时 ${milliseconds / 1000} 秒`
+}
+
 export function actionSummary(action: SceneAction): string {
   if (action.actionType === 'dynamic_temperature') {
     const strategy = action.parameters.strategy as Record<string, number> | undefined

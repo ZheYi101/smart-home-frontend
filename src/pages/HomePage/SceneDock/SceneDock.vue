@@ -6,7 +6,7 @@ import AppDialog from '@/components/ui/AppDialog/AppDialog.vue'
 import ConfirmEmpty from '@/components/scenes/ConfirmEmpty.vue'
 import RunTimeline from '@/components/scenes/RunTimeline/RunTimeline.vue'
 import { useSceneControls } from '@/components/scenes/useSceneControls'
-import { actionSummary } from '@/components/scenes/sceneLabels'
+import { actionSummary, delayLabel } from '@/components/scenes/sceneLabels'
 import { useSceneStore } from '@/stores/scenes'
 import { useLayoutStore } from '@/stores/layout'
 import { useDeviceStore } from '@/stores/devices'
@@ -33,7 +33,12 @@ const message = computed(() => {
   if (notice.value) return notice.value
   if (scenes.error) return '暂时无法更新场景'
   if (!scene) return ''
-  if (inProgress(scene)) return scene.name + ' · 执行中'
+  if (inProgress(scene)) {
+    const step = run.value?.steps.find(s => s.status === 'running')
+    const delay = delayLabel(step?.details.delayMs)
+    if (step && delay) return `${scene.name} · 第 ${step.position + 1} 步 · ${delay}`
+    return scene.name + ' · 执行中'
+  }
   return run.value ? scene.name + ' · ' + runLabel(run.value) : ''
 })
 function details(scene: Scene) {
@@ -106,7 +111,10 @@ onMounted(() => { void scenes.load() })
         <strong>{{ action.deviceName ?? devices.devices[action.deviceId]?.name ?? '设备已移除' }}</strong>
         <p class="hint">{{ locationLabel(layout.floors, devices.devices[action.deviceId]) }}</p>
       </div>
-      <span>{{ actionSummary(action) }}</span>
+      <span>
+        {{ actionSummary(action) }}
+        <small v-if="action.delayMs" class="hint">{{ delayLabel(action.delayMs) }}</small>
+      </span>
     </div>
     <template v-if="lastRun(selected) || inProgress(selected)">
       <p class="panel__title scene-history">最近运行</p>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { SceneRun } from '@/types/scene'
-import { sceneActionLabels } from '../sceneLabels'
+import { delayLabel, sceneActionLabels } from '../sceneLabels'
 
 const props = defineProps<{ run: SceneRun | null }>()
 
@@ -89,6 +89,7 @@ function detailText(details: Record<string, unknown>): string {
             <div class="timeline__title">
               <span>{{ step.actionType ? sceneActionLabels[step.actionType] : '步骤' }}</span>
               <span v-if="step.deviceName" class="hint">{{ step.deviceName }}</span>
+              <span v-if="delayLabel(step.details.delayMs)" class="hint">{{ delayLabel(step.details.delayMs) }}</span>
               <span :class="stepStatusClass(step.status)">{{ statusLabels[step.status] ?? step.status }}</span>
             </div>
             <p v-if="step.reason" class="timeline__reason">{{ step.reason }}</p>

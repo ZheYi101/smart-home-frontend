@@ -16,7 +16,7 @@ import type { Scene, SceneKind } from '@/types/scene'
 import RoomEnvironment from '@/components/scenes/RoomEnvironment/RoomEnvironment.vue'
 import RunTimeline from '@/components/scenes/RunTimeline/RunTimeline.vue'
 import SceneEditor from './SceneEditor/SceneEditor.vue'
-import { actionSummary, modeLabels, sceneActionLabels } from '@/components/scenes/sceneLabels'
+import { actionSummary, delayLabel, modeLabels, sceneActionLabels } from '@/components/scenes/sceneLabels'
 
 const session = useSessionStore()
 const sceneStore = useSceneStore()
@@ -165,7 +165,7 @@ onMounted(() => {
               <span>{{ sceneActionLabels[action.actionType] }}</span>
               <span class="hint">{{ locationLabel(layoutStore.floors, devices.devices[action.deviceId]) }} {{ action.deviceName ?? devices.devices[action.deviceId]?.name ?? '设备已移除' }}</span>
               <span class="scenes__action-value">{{ actionSummary(action) }}</span>
-              <span v-if="action.delayMs" class="pill">延迟 {{ action.delayMs }}ms</span>
+              <span v-if="action.delayMs" class="pill">{{ delayLabel(action.delayMs) }}</span>
             </li>
             <li v-if="!scene.actions.length" class="hint">尚未配置动作。</li>
           </ul>

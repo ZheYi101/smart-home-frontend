@@ -15,6 +15,7 @@ const { starterPlan } = await moduleFor('utils/starterPlan')
 const { useDrawing } = await moduleFor('pages/PlanPage/Plan2D/useDrawing')
 const { backdropTap } = await moduleFor('components/ui/AppDialog/backdrop')
 const { touchViewport } = await moduleFor('pages/PlanPage/Plan2D/touchViewport')
+const { delayLabel } = await moduleFor('components/scenes/sceneLabels')
 const { useSceneControls } = await moduleFor('components/scenes/useSceneControls')
 const { useLayoutStore } = await moduleFor('stores/layout')
 const { useDeviceStore } = await moduleFor('stores/devices')
@@ -101,6 +102,13 @@ beforeEach(async () => {
   store = useLayoutStore()
   await store.initialize()
   assert.equal(store.floor?.id, 'f')
+})
+
+test('场景按步骤快照标明延时，立即执行与旧记录不显示假等待', () => {
+  for (const value of [undefined, null, 0, -1, NaN, '5000']) assert.equal(delayLabel(value), '')
+  assert.equal(delayLabel(200), '延时 200 毫秒')
+  assert.equal(delayLabel(1500), '延时 1.5 秒')
+  assert.equal(delayLabel(5000), '延时 5 秒')
 })
 
 test('409 后重提同时保留他人新增设备和本地房间名', async () => {
