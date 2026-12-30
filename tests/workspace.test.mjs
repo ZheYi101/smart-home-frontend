@@ -10,7 +10,7 @@ const vite = await createServer({
 })
 const moduleFor = name => vite.ssrLoadModule('/src/' + name + '.ts')
 const { useSessionStore } = await moduleFor('stores/session')
-const { inventoryFloors, inventoryRows, matchesRow } = await moduleFor('utils/inventory')
+const { inventoryFloors, inventoryRows, matchesRow, categoryId, categoryLabel } = await moduleFor('utils/inventory')
 const { starterPlan } = await moduleFor('utils/starterPlan')
 const { useDrawing } = await moduleFor('pages/PlanPage/Plan2D/useDrawing')
 const { backdropTap } = await moduleFor('components/ui/AppDialog/backdrop')
@@ -24,8 +24,12 @@ const { itemCenter, itemFootprint, doorwayRoomPair } = await moduleFor('utils/ge
 const { slabGeometry, placeTags } = await moduleFor('utils/planProjection')
 const { renderCadence } = await moduleFor('components/layout/Plan3D/renderCadence')
 const { placeControls, visibleAnchor, sliderValue, interlock, CARD_WIDTH, framingOffset, controlRows } = await moduleFor('utils/sceneControls')
-const { needsConfirmation } = await moduleFor('utils/deviceDisplay')
-const { wallPanels, surface } = await moduleFor('utils/sceneGeometry')
+const { acceptsReading, isStale, presetSample, ruleError, duration } = await moduleFor('utils/roomEnvironment')
+const { missingAwayDevices, awayTarget } = await moduleFor('utils/awayActions')
+const { editableSchema, propertyKind, propertyOptions, propertyProblem } = await moduleFor('utils/templateProperties')
+const { placementHints } = await moduleFor('utils/layoutHints')
+const { needsConfirmation, deviceSummary } = await moduleFor('utils/deviceDisplay')
+const { wallPanels, surface, doorPose, slidingPanels, pleats } = await moduleFor('utils/sceneGeometry')
 const { copyDraft, houseInput, settingsFor, moveLevel, renumber } = await moduleFor('utils/house')
 const { copyItem, readItems, importProblem } = await moduleFor('utils/itemTransfer')
 const { parseCommand } = await moduleFor('utils/voiceCommand')
@@ -646,10 +650,10 @@ test('清单只合入当前编辑楼层草稿，控制设备与三维首页保�
   assert.equal(inventoryFloors([lower, upper], lower, null)[0], lower)
 })
 
-function pointerDrawing(tool, withWalls = true) {
+function pointerDrawing(tool, withWalls = true, autoRooms = true) {
   let now = 100
   const status = []
-  const draw = useDrawing({ tool, withWalls, snapEnabled: true }, () => 1, msg => status.push(msg), () => {})
+  const draw = useDrawing({ tool, withWalls, snapEnabled: true, autoRooms }, () => 1, msg => status.push(msg), () => {})
   function gesture(a, b = a, key = {}) {
     const pointer = (at, type) => ({ pointerId: 1, isPrimary: true, clientX: at.xCm, clientY: at.yCm,
       timeStamp: now += 50, type, ...key })
@@ -1228,4 +1232,180 @@ test('触屏三维静止后限制补绘，按下、相机惯性和设备更新�
   assert.equal(frames.shouldDraw(1970, true, true), true)
   assert.equal(frames.shouldDraw(2400, true, false), true)
   assert.equal(frames.shouldDraw(2450, false, false), true)
+})
+
+test('画墙闭环只识别本笔围出的空间，旧空区不补画，分墙跟着一次撤销', async () => {
+  house = home({ ...floor(), rooms: [], walls: [] })
+  await store.initialize(true)
+  const unused = rect(0, 200)
+  unused.forEach((start, i) => store.addWall(start, unused[(i + 1) % 4]))
+  const { gesture } = pointerDrawing('wall')
+  const active = rect(360, 800)
+  active.forEach((start, i) => gesture(start, active[(i + 1) % 4]))
+  assert.equal(store.rooms.length, 1)
+  assert.ok(store.rooms[0].vertices.every(p => p.xCm >= 360))
+  store.undo()
+  assert.deepEqual([store.walls.length, store.rooms.length], [7, 0])
+  store.redo()
+  const previous = store.rooms[0].id
+  gesture(pt(560, 0), pt(560, 600))
+  assert.equal(store.rooms.length, 2)
+  store.undo()
+  assert.deepEqual(store.rooms.map(r => r.id), [previous])
+  store.redo()
+  assert.equal(store.rooms.length, 2)
+})
+
+test('连续点墙闭合也创建房间，可关闭自动识别只画轮廓', async () => {
+  house = home({ ...floor(), rooms: [], walls: [] })
+  await store.initialize(true)
+  const multi = [...rect(0, 400), pt(0, 0)]
+  const { gesture } = pointerDrawing('wall', true, false)
+  for (const p of multi) gesture(p)
+  assert.deepEqual([store.walls.length, store.rooms.length], [4, 0])
+  await store.initialize(true)
+  const { gesture: click } = pointerDrawing('wall')
+  for (const p of multi) click(p)
+  assert.deepEqual([store.walls.length, store.rooms.length], [4, 1])
+  store.undo()
+  assert.deepEqual([store.walls.length, store.rooms.length], [3, 0])
+})
+
+test('家具挡住通道、窗帘没有同侧窗时给建议，移开与配窗后消失', () => {
+  const level = floor()
+  level.doorways = [{ id: 'door', name: '主门', wallId: 'middle', roomIds: ['甲', '乙'], widthCm: 90, offsetCm: 300 }]
+  const furniture = { ...lamp, id: 'desk', anchorType: 'floor', position: pt(350, 300) }
+  const curtain = { ...lamp, id: 'fabric', itemTypeId: 'builtin.curtain', wallId: 'left',
+    anchorType: 'wall', position: { offsetCm: 120, zCm: 115 } }
+  level.items = [furniture, curtain, lamp]
+  assert.deepEqual(placementHints(level).map(h => h.id), ['desk', 'fabric'])
+  furniture.position = pt(200, 300)
+  level.windows = [{ id: 'w', roomId: '乙', wallId: 'left', widthCm: 90, offsetCm: 120 }]
+  assert.deepEqual(placementHints(level).map(h => h.id), ['fabric'])
+  level.windows[0].roomId = '甲'
+  assert.deepEqual(placementHints(level), [])
+})
+
+test('新空调按墙顶与净高限制自动挂高，普通挂件保持原始放置方式', () => {
+  const ac = { ...type('wall', 30), deviceTypeId: 'builtin.air_conditioner' }
+  const place = (template, offsetCm, heightCm) => store.addItem(template, {
+    wall: { ...store.walls[0], heightCm }, offsetCm,
+  }).value.position.zCm
+  assert.equal(place(ac, 100, 280), 210)
+  assert.equal(place(ac, 300, 200), 185)
+  assert.equal(place(type('wall', 30), 500, 280), 15)
+})
+
+test('第 3 版混合清单不继承设备，旧格式禁止混入门窗，逐件定位损坏的数据', () => {
+  const window = { ...lamp, id: 'window', elementKind: 'window', widthCm: 90, heightCm: 110, bottomCm: 80, offsetCm: 150 }
+  const door = { ...window, id: 'door', elementKind: 'doorway', bottomCm: 0 }
+  const file = (formatVersion, ...items) => JSON.stringify({ formatVersion, items })
+  const parsed = readItems(file(3, lamp, door, window))
+  assert.deepEqual(parsed.map(i => i.elementKind), ['item', 'doorway', 'window'])
+  assert.ok(parsed.every(i => i.deviceId === null && copyItem(i).id !== i.id))
+  assert.throws(() => readItems(file(2, lamp, window)), /第 2 件/)
+  assert.throws(() => readItems(file(3, door, lamp, { ...window, bottomCm: -1 })), /第 3 件/)
+})
+
+test('离家补全仅推荐尚未添加的灯、空调、窗帘，保留手工动作，绝不动门锁', () => {
+  const devices = ['curtain', 'smart_door', 'air_conditioner', 'light', 'motorized_window', 'light']
+    .map((name, i) => ({ deviceId: 'd' + i, typeId: 'builtin.' + name }))
+  const manual = [{ deviceId: 'd3', capability: 'brightness', value: 15 }]
+  const missing = missingAwayDevices(devices, manual)
+  assert.deepEqual(missing.map(d => d.deviceId), ['d5', 'd2', 'd0'])
+  const additions = missing.map(awayTarget)
+  assert.deepEqual(additions.map(a => [a.actionType, a.capability, a.value]), [
+    ['device_command', 'power', false], ['stop_temperature', '', null], ['device_command', 'opening', 0],
+  ])
+  assert.deepEqual(missingAwayDevices(devices, [...manual, ...additions]), [])
+  assert.equal(manual[0].value, 15)
+})
+
+test('环境模拟适应最小和最大阈值，保持气温季节，模拟无人同时产生相反需求', () => {
+  for (const [lightBelowLux, dryAtPercent] of [[1, 40], [150, 70], [5000, 95]]) {
+    const settings = { lightBelowLux, dryAtPercent, manualMinutes: 1, enabled: true, vacantOff: true }
+    const base = { indoorTemperature: 17, outdoorTemperature: 0, season: 'winter' }
+    const make = name => presetSample(name, '甲', settings, base)
+    assert.ok(make('dim').illuminanceLux < lightBelowLux)
+    assert.ok(make('wet').humidityPercent >= dryAtPercent && make('wet').humidityPercent <= 100)
+    assert.ok(make('clear').illuminanceLux >= lightBelowLux + 50)
+    assert.ok(make('clear').humidityPercent <= dryAtPercent - 5)
+    assert.deepEqual(make('away'), {
+      ...base, roomId: '甲', occupied: false, illuminanceLux: make('dim').illuminanceLux,
+      humidityPercent: make('wet').humidityPercent,
+    })
+    assert.equal(ruleError(settings), '')
+    for (const patch of [{ manualMinutes: 0 }, { manualMinutes: 1.1 }, { lightBelowLux: 0 },
+      { dryAtPercent: 96 }, { vacantOff: false }]) assert.ok(ruleError({ ...settings, ...patch }))
+  }
+})
+
+test('较旧的推送和失序 HTTP 回包不能覆盖新规则、新采样或刚确认的接管', () => {
+  const now = Date.parse('2026-12-30T00:00:00.000Z')
+  const at = ms => new Date(now + ms).toISOString()
+  const current = { automation: { version: 3 }, sampleId: 15, observedAt: at(-1000), asOf: at(0) }
+  assert.equal(acceptsReading(undefined, current), true)
+  for (const change of [{ automation: { version: 2 } }, { sampleId: 14 }, { asOf: at(-10) }, { observedAt: at(-2000) }]) {
+    assert.equal(acceptsReading(current, { ...current, ...change }), false)
+  }
+  assert.equal(acceptsReading(current, { ...current, asOf: at(5) }), true)
+  assert.equal(isStale(current, now), false)
+  assert.equal(isStale(current, now + 30 * 60_000), true)
+  assert.equal(duration(at(60_008), now, 1), '1:00')
+  assert.equal(duration(at(3001), now, 1), '0:04')
+  assert.equal(duration(at(-1), now, 1), '0:00')
+})
+
+test('空调除湿和送风不展示无效的目标温度，异常开锁状态仍允许解锁', () => {
+  const display = mode => deviceSummary({ online: true, values: { power: true, mode, targetTemperature: 25 } })
+  assert.equal(display('dry'), '开 · 除湿')
+  assert.equal(display('fan'), '开 · 送风')
+  assert.equal(display('cool'), '开 · 制冷25°C')
+  assert.equal(interlock('locked', { locked: true, opening: 10 }), '')
+})
+
+test('开门时铰链固定，斜墙回合后复原，窗扇推到底、对开帘不会越过轨道', () => {
+  for (const angle of [0, Math.PI / 2, Math.PI * -.37, Math.PI]) {
+    for (const side of [-1, 1]) {
+      const pose = doorPose(1.4, 2.1, .9, angle, side, true)
+      assert.ok(Math.abs(pose.x - Math.cos(pose.angle) * .45 - (1.4 - Math.cos(angle) * .45)) < 1e-8)
+      assert.ok(Math.abs(pose.z + Math.sin(pose.angle) * .45 - (2.1 + Math.sin(angle) * .45)) < 1e-8)
+      assert.deepEqual(doorPose(1.4, 2.1, .9, angle, side, false), { x: 1.4, z: 2.1, angle })
+    }
+  }
+  assert.equal(slidingPanels(100)[0].x, slidingPanels(100)[1].x)
+  assert.notEqual(slidingPanels(100)[0].z, slidingPanels(100)[1].z)
+  assert.equal(slidingPanels(50)[1].x, 0)
+  assert.deepEqual(slidingPanels(-5), slidingPanels(0))
+  assert.deepEqual(pleats(110), pleats(100))
+  for (const amount of [0, 50, 73, 100]) {
+    const fabric = pleats(amount)
+    assert.equal(fabric.length, 16)
+    assert.ok(fabric.every(({ x, width }) => Math.abs(x) + width / 2 <= .500001))
+    assert.ok(Math.abs(fabric[8].x - fabric[7].x - fabric[8].width - amount * .0084) < 1e-9)
+  }
+})
+
+test('模板表单保留属性键，切类型不带入旧约束，单选去重并修正失效默认值', () => {
+  const number = { ...propertyKind('n', '承重', 'number'), default: 50, minimum: 5, maximum: 40 }
+  assert.match(propertyProblem({ properties: [number] }), /超出范围/)
+  const field = propertyKind(number.key, number.label, 'boolean')
+  assert.deepEqual(field, { key: 'n', label: '承重', type: 'boolean', default: false })
+  const choices = propertyOptions('木、木，布, 皮', '布')
+  assert.deepEqual(choices, { options: ['木', '布', '皮'], default: '布' })
+  assert.equal(propertyOptions('木、皮', '布').default, '木')
+  assert.equal(propertyProblem({ properties: [field] }), '')
+  assert.equal(editableSchema('{"properties":[null]}'), null)
+  assert.equal(editableSchema('{"properties":['), null)
+  assert.equal(editableSchema(JSON.stringify({ properties: [field] })).properties[0].default, false)
+})
+
+test('自定义外观跟随实例颜色，编辑时显示中文分类且保持已保存的分类键', () => {
+  assert.equal(categoryId(categoryLabel('lighting')), 'lighting')
+  assert.equal(categoryId('其他', 'other'), 'other')
+  assert.equal(categoryId('办公椅'), '办公椅')
+  assert.equal(categoryLabel('constructor'), 'constructor')
+  const item = { ...lamp, deviceId: null, itemTypeId: 'builtin.bed', properties: { fabric: '#345678' } }
+  assert.equal(surface(item, undefined, 'fabric').color, '#345678')
+  assert.equal(surface(item).color, '#F6ECD8')
 })
