@@ -51,6 +51,7 @@ const selectedType = computed(() => catalog.itemTypesById.get(filters.type))
 const controlCount = computed(() => visibleRows.value.filter(row => !!row.deviceId).length)
 const filtered = computed(() => Object.values(filters).some(Boolean))
 const extra = computed(() => !!(filters.kind || filters.category || filters.deviceType))
+const activeFilters = computed(() => [filters.floor, filters.room, filters.kind, filters.category, filters.deviceType].filter(Boolean).length)
 const otherDraft = computed(() => dirty.value && floor.value?.id !== selected.value?.floorId)
 
 watch(() => route.query, query => {
@@ -58,6 +59,12 @@ watch(() => route.query, query => {
   filters.devices = query.devices === '1'
   filters.deviceType = typeof query.deviceType === 'string' ? query.deviceType : ''
   if (filters.deviceType) showFilters.value = true
+}, { immediate: true })
+
+watch(() => route.query.item, id => {
+  if (typeof id !== 'string') return
+  selectedId.value = id
+  void router.replace({ name: 'items' })
 }, { immediate: true })
 
 function reset() {
@@ -122,7 +129,7 @@ async function save() {
 </script>
 
 <template>
-  <div class="app-page items">
+  <div class="app-page items" :class="{ 'items--expanded': showFilters }">
     <header class="items__toolbar">
       <input v-model="filters.keyword" class="input items__search" type="search" aria-label="搜索物品与设备" placeholder="搜索名称、模板或房间" />
       <select v-model="filters.floor" class="select" aria-label="所在楼层" @change="filters.room = ''">
@@ -136,12 +143,17 @@ async function save() {
       <label class="items__check">
         <input v-model="filters.devices" type="checkbox" />仅看设备
       </label>
-      <AppButton size="sm" :variant="extra ? 'soft' : 'ghost'" :aria-expanded="showFilters" @click="showFilters = !showFilters">
-        {{ showFilters ? '收起筛选' : '更多筛选' }}{{ !showFilters && extra ? ' · 已选' : '' }}
+      <AppButton class="items__expand" size="sm" :variant="extra ? 'soft' : 'ghost'" :aria-expanded="showFilters" @click="showFilters = !showFilters">
+        <span class="items__wide">{{ showFilters ? '收起筛选' : '更多筛选' }}{{ !showFilters && extra ? ' · 已选' : '' }}</span>
+        <span class="items__compact">{{ showFilters ? '收起' : '筛选' }}{{ activeFilters ? ' · ' + activeFilters : '' }}</span>
+        <AppIcon class="items__compact" name="manage" :size="16" />
       </AppButton>
       <div class="items__actions">
-        <AppButton size="sm" @click="commandOpen = true"><AppIcon name="command" :size="16" />中文指令</AppButton>
-        <AppButton v-if="session.admin" size="sm" variant="primary" @click="router.push({ name: 'catalog', query: { floor: filters.floor || undefined } })">从模板布置</AppButton>
+        <AppButton class="items__command" size="sm" @click="commandOpen = true"><AppIcon name="command" :size="16" />中文指令</AppButton>
+        <AppButton v-if="session.admin" aria-label="从模板布置" title="从模板布置" class="items__add" size="sm" variant="primary" @click="router.push({ name: 'catalog', query: { floor: filters.floor || undefined } })">
+          <AppIcon class="items__compact" name="plus" :size="20" />
+          <span class="items__wide">从模板布置</span>
+        </AppButton>
       </div>
       <div v-if="showFilters" class="items__filters">
         <select v-model="filters.kind" class="select" aria-label="元素种类">
@@ -178,9 +190,9 @@ async function save() {
         <div class="items__total">
           <h2 class="panel__title">{{ selectedType?.name || '空间清单' }}</h2>
           <span class="hint">{{ visibleRows.length }} 项 · {{ controlCount }} 台设备</span>
-          <AppButton v-if="filtered" size="sm" variant="ghost" @click="reset">清除筛选</AppButton>
+          <AppButton v-if="filtered" size="sm" class="items__clear" variant="ghost" @click="reset">清除筛选</AppButton>
         </div>
-        <div class="items__actions">
+        <div class="items__actions items__transfer">
           <ItemTransfer ref="transfer" :scope="filters.floor" @notice="notice = $event" />
         </div>
       </div>

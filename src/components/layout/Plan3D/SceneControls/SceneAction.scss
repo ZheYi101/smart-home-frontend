@@ -1,0 +1,8 @@
+.scene-action {
+  cursor: pointer;
+  outline: none;
+  &:hover .scene-action__hit { fill: #a7442412; }
+  &:focus-visible .scene-action__hit { stroke: var(--accent); stroke-width: 2; }
+  &[aria-disabled=true] { cursor: default; opacity: .55; }
+  &[aria-disabled=true] .scene-action__hit { fill: transparent; }
+}

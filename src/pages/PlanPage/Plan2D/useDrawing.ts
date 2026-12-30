@@ -154,6 +154,10 @@ export function useDrawing(
   }
 
   function release(event: PointerEvent, world: Point) {
+    layout.commitStroke(() => finishStroke(event, world))
+  }
+
+  function finishStroke(event: PointerEvent, world: Point) {
     const down = press.value
     if (!down || down.pointerId !== event.pointerId) return
     if (event.type !== 'pointerup') { press.value = null; return }
@@ -221,5 +225,6 @@ export function useDrawing(
   watch(() => layout.saving, busy => { if (busy && !room.value) reset() })
   return { path, future, active, unfinished, start, point, tip, sketch, draggingBox, warning, closed,
     draggingWall, measure, previewIssue, begin, move, release, reset, cancel, back, forward, done, handleKey,
+    interrupt: () => { press.value = null; hover.value = null },
     leave: () => { if (!press.value) hover.value = null } }
 }

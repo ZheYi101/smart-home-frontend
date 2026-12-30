@@ -57,19 +57,34 @@
     --dialog-padding: 14px;
 
     width: min(var(--dialog-width), calc(100% - 20px));
-    max-height: calc(100dvh - 20px);
+    max-height: calc(100dvh - env(safe-area-inset-top) - 20px);
     border-radius: 15px;
     &__head, &__foot { padding-block: 11px; }
     &__body { padding-block: 14px; }
   }
 
-  @media (max-width: 480px) {
-    width: min(var(--dialog-width), 100%);
-    max-height: calc(100dvh - 16px);
+  @media (max-width: 540px) {
+    --dialog-padding: 16px;
+    width: 100%;
+    max-height: calc(100dvh - max(52px, 9dvh, env(safe-area-inset-top) + 12px));
     margin: auto auto 0;
     border-bottom: 0;
     border-radius: 20px 20px 0 0;
 
-    &__foot { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+    &__head { padding-block: 7px; h2 { font-size: 18px; } }
+    &__body { padding-block: 14px; scroll-padding-block: 16px; }
+    &__body:last-child, &__foot { padding-bottom: calc(12px + env(safe-area-inset-bottom)); }
+    &__foot {
+      gap: 6px;
+      :deep(.app-button) { flex: 1 1 auto; min-height: 44px; padding-inline: 10px; }
+    }
+  }
+  @media (max-height: 500px) {
+    --dialog-padding: 14px;
+    max-height: calc(100dvh - max(16px, env(safe-area-inset-top)));
+    max-width: calc(100vw - 16px - env(safe-area-inset-left) - env(safe-area-inset-right));
+    &__head, &__foot { padding-block: 4px; }
+    &__head h2 { font-size: 16px; }
+    &__body { padding-block: 10px; }
   }
 }

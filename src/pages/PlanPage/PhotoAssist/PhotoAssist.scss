@@ -84,7 +84,13 @@
     grid-template-columns: minmax(0, 1fr);
     gap: 16px;
     &__left { position: static; }
-    &__image, &__preview { height: 205px; }
+    &__image { height: clamp(148px, 23dvh, 205px); }
+    &__preview { height: clamp(180px, 32dvh, 300px); }
+    &__file .app-button { flex: 1; min-width: 105px; min-height: 44px; }
+    &__drop-hint { display: none; }
+    &__method .app-button { min-height: 44px; }
+    summary { min-height: 40px; padding-block: 9px; font-size: 14px; }
+    input[type='range'] { min-height: 40px; margin: 0; }
     &__counts { flex-basis: 100%; }
   }
   @media (max-height: 650px) {

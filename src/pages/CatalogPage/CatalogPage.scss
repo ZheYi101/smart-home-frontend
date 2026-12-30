@@ -55,7 +55,30 @@
 
   &__filter { width: auto; margin-right: auto; }
 
-  @media (max-width: 620px) { &__search { width: 100%; order: 1; } &__tab { padding: 6px 8px; } }
+  &__create span { margin-left: -5px; }
+  @media (max-width: 760px) {
+    &__bar {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 8px;
+      padding: 8px;
+    }
+    &__tabs { width: 100%; }
+    &__tab { flex: 1; min-height: 40px; padding-inline: 3px; font-size: 14px; }
+    &__bar .catalog__create { grid-area: 1 / 2; min-height: 44px; font-size: 14px; }
+    &__create span { display: none; }
+    &__search { width: 100%; grid-area: 2 / 1; }
+    &__filter { grid-area: 2 / 2; min-width: 108px; }
+    &__actions a, &__advanced summary { display: inline-flex; min-height: 44px; align-items: center; }
+    &__caps li { flex-wrap: wrap; }
+    &__target { justify-content: space-between; overflow-wrap: anywhere; }
+    &__grid .catalog__card { gap: 5px; padding: 12px; }
+  }
+  @media (max-width: 360px) {
+    &__tab { font-size: 13px; }
+    &__bar { gap: 6px; }
+    &__filter { padding-inline: 4px; min-width: 102px; }
+  }
 
   &__grid {
     display: grid;

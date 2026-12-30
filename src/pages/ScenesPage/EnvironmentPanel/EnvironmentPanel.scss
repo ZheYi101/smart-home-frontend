@@ -28,6 +28,12 @@
 
   &__values { color: var(--muted); font-size: 12px; margin-top: 2px; }
 
+  @media (max-width: 760px) {
+    &__room { flex-wrap: wrap; font-size: 14px; overflow-wrap: anywhere; }
+    &__values { font-size: 13px; }
+    &__readings li { padding: 10px; }
+  }
+
   &__form {
     display: flex;
     flex-direction: column;

@@ -6,6 +6,7 @@ import { categoryLabel, inventoryFloors, inventoryRows } from '@/utils/inventory
 import { capabilityLabel, valueLabel } from '@/utils/deviceDisplay'
 import CapabilityFields from './CapabilityFields/CapabilityFields.vue'
 import { storeToRefs } from 'pinia'
+import AppIcon from '@/components/ui/AppIcon/AppIcon.vue'
 import AppButton from '@/components/ui/AppButton/AppButton.vue'
 import AppDialog from '@/components/ui/AppDialog/AppDialog.vue'
 import { formError } from '@/services/http/client'
@@ -300,16 +301,20 @@ function deviceTypeName(deviceTypeId?: string | null): string {
       </div>
 
       <template v-if="tab === 'items'">
-        <input v-model="keyword" class="input catalog__search" type="search" aria-label="搜索模板" placeholder="搜索名称、分类或设备" />
+        <input v-model="keyword" class="input catalog__search" type="search" aria-label="搜索模板" placeholder="搜索名称或分类" />
         <select v-model="kindFilter" class="select catalog__filter" aria-label="模板种类">
           <option value="all">全部类别</option>
           <option value="item">物品</option>
           <option value="doorway">门洞</option>
           <option value="window">窗户</option>
         </select>
-        <AppButton v-if="session.admin" size="sm" variant="primary" @click="openCreateItem">新增物品模板</AppButton>
+        <AppButton v-if="session.admin" size="sm" class="catalog__create" aria-label="新增物品模板" variant="primary" @click="openCreateItem">
+          <AppIcon name="plus" :size="16" />新增<span>物品模板</span>
+        </AppButton>
       </template>
-      <AppButton v-else-if="session.admin" size="sm" variant="primary" @click="openCreateDevice">新增设备类型</AppButton>
+      <AppButton v-else-if="session.admin" size="sm" class="catalog__create" aria-label="新增设备类型" variant="primary" @click="openCreateDevice">
+        <AppIcon name="plus" :size="16" />新增<span>设备类型</span>
+      </AppButton>
     </header>
 
     <p v-if="tab === 'items'" class="hint catalog__target">

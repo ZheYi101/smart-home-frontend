@@ -13,6 +13,8 @@ const { useSessionStore } = await moduleFor('stores/session')
 const { inventoryFloors, inventoryRows, matchesRow } = await moduleFor('utils/inventory')
 const { starterPlan } = await moduleFor('utils/starterPlan')
 const { useDrawing } = await moduleFor('pages/PlanPage/Plan2D/useDrawing')
+const { backdropTap } = await moduleFor('components/ui/AppDialog/backdrop')
+const { touchViewport } = await moduleFor('pages/PlanPage/Plan2D/touchViewport')
 const { useSceneControls } = await moduleFor('components/scenes/useSceneControls')
 const { useLayoutStore } = await moduleFor('stores/layout')
 const { useDeviceStore } = await moduleFor('stores/devices')
@@ -20,6 +22,9 @@ const { useSceneStore } = await moduleFor('stores/scenes')
 const { mergeFloor } = await moduleFor('utils/layoutMerge')
 const { itemCenter, itemFootprint, doorwayRoomPair } = await moduleFor('utils/geometry')
 const { slabGeometry, placeTags } = await moduleFor('utils/planProjection')
+const { renderCadence } = await moduleFor('components/layout/Plan3D/renderCadence')
+const { placeControls, visibleAnchor, sliderValue, interlock, CARD_WIDTH, framingOffset, controlRows } = await moduleFor('utils/sceneControls')
+const { needsConfirmation } = await moduleFor('utils/deviceDisplay')
 const { wallPanels, surface } = await moduleFor('utils/sceneGeometry')
 const { copyDraft, houseInput, settingsFor, moveLevel, renumber } = await moduleFor('utils/house')
 const { copyItem, readItems, importProblem } = await moduleFor('utils/itemTransfer')
@@ -1002,4 +1007,225 @@ test('重建已归档层的草稿副本时，房间、墙和门窗引用指向�
   assert.deepEqual(copy.doorways[0].roomIds, copy.rooms.map(r => r.id))
   assert.equal(copy.windows[0].roomId, copy.rooms[1].id)
   assert.equal(copy.windows[0].wallId, copy.walls[2].id)
+})
+
+test('灯罩和光斑响应色温、亮度，关灯、零亮度或离线熄灭', () => {
+  const state = (brightness, colorTemperature, power = true, online = true) =>
+    surface(lamp, { online, values: { power, brightness, colorTemperature } })
+  const warm = state(60, 2700)
+  const cool = state(60, 6500)
+  assert.notEqual(warm.color, cool.color)
+  assert.equal(warm.glow, cool.glow)
+  assert.ok(warm.glow > state(20, 2700).glow)
+  assert.equal(state(0, 2700).glow, 0)
+  assert.equal(state(85, 2700, false).glow, 0)
+  assert.equal(state(85, 6500, true, false).glow, 0)
+})
+
+test('画外、无效投影和相机背后的设备没有操作入口，重新入画后恢复', () => {
+  for (const [x, y, z] of [[-1, 2, .2], [391, 0, .5], [50, 671, .8], [200, 300, 1.01], [0, 0, -.1], [NaN, 0, .5]]) {
+    assert.equal(visibleAnchor({ x, y, z }, 390, 670), null)
+  }
+  assert.deepEqual(visibleAnchor({ x: 10, y: 60, z: .99 }, 390, 670), { x: 10, y: 60, width: 390, height: 670 })
+})
+
+test('画面四角的控件不越界，竖屏向上展开，横屏小幅旋转不来回跳', () => {
+  for (const [width, height] of [[320, 402], [390, 678], [384, 580], [780, 270], [1280, 568]]) {
+    for (const x of [4, width / 2, width - 4]) for (const y of [2, height / 2, height - 4]) {
+      const p = placeControls({ x, y, width, height }, 268, true, true)
+      assert.ok(p.x >= 0 && p.x + CARD_WIDTH * p.scale <= width)
+      assert.ok(p.y >= 0 && p.y + 268 * p.scale <= height)
+      assert.ok(p.path.startsWith('M ' + x + ' ' + y + ' C '))
+    }
+  }
+  const phone = { width: 390, height: 678, x: 332, y: 436 }
+  const desktop = { width: 1280, height: 570, x: 630, y: 317 }
+  const side = placeControls(desktop, 216, true, true).side
+  assert.equal(placeControls(phone, 216, true, true).side, 'top')
+  assert.equal(side, 'left')
+  assert.equal(placeControls({ ...desktop, x: 651 }, 216, true, true, side).side, side)
+  assert.equal(placeControls({ ...desktop, x: 50 }, 216, true, true, side).side, 'right')
+})
+
+test('标注避开模型，滑杆按能力范围取整和限幅', () => {
+  const tags = placeTags([{ x: 60, y: 160, label: '灯' }, { x: 140, y: 42, label: '门' }], 390, 600, true, 38)
+  assert.equal(tags[0].anchorY - tags[0].y, 38)
+  assert.equal(tags[1].y - tags[1].anchorY, 38)
+  const kelvin = { key: 'colorTemperature', minimum: 2700, maximum: 6500 }
+  assert.deepEqual([-.1, .51, 1.5].map(v => sliderValue(kelvin, v)), [2700, 4650, 6500])
+  assert.equal(sliderValue({ key: 'targetTemperature', minimum: 16, maximum: 30 }, .5), 23)
+  assert.equal(sliderValue({ key: 'brightness', minimum: 0, maximum: 100 }, .778), 78)
+})
+
+test('门窗互锁，打开及解锁与中文指令共用确认条件', () => {
+  for (const key of ['open', 'opening']) assert.ok(interlock(key, { locked: true }))
+  for (const values of [{ open: true }, { opening: 12 }]) assert.ok(interlock('locked', values))
+  assert.equal(interlock('locked', { opening: 0 }), '')
+  assert.equal(needsConfirmation('builtin.smart-door', 'open', true), true)
+  assert.equal(needsConfirmation('builtin.smart-door', 'locked', false), true)
+  assert.equal(needsConfirmation('builtin.motorized-window', 'opening', 40), true)
+  assert.equal(needsConfirmation('builtin.motorized-window', 'opening', 0), false)
+  assert.equal(needsConfirmation('builtin.curtain', 'opening', 50), false)
+})
+
+const touchPoint = (pointerId, clientX, clientY, type = 'pointerup') =>
+  ({ pointerId, clientX, clientY, type, pointerType: 'touch', isPrimary: pointerId === 1 })
+
+test('双指缩放和平移保持指间世界点，抬起最后一指也不落笔，下一笔仍可画', () => {
+  const box = { value: { x: 0, y: 0, width: 800, height: 600 } }
+  const world = p => pt(box.value.x + p.clientX * box.value.width / 400, box.value.y + p.clientY * box.value.height / 300)
+  let interrupted = 0
+  const touch = touchViewport(box, world, () => box.value.width / 400, () => interrupted++)
+  assert.equal(touch.down(touchPoint(1, 100, 100)), false)
+  assert.equal(touch.move(touchPoint(1, 102, 100)), true)
+  assert.equal(touch.move(touchPoint(1, 100, 100)), true)
+  assert.equal(touch.down(touchPoint(2, 200, 100)), true)
+  assert.equal(interrupted, 1)
+  touch.move(touchPoint(1, 80, 120))
+  touch.move(touchPoint(2, 280, 120))
+  assert.deepEqual(box.value, { x: 120, y: 80, width: 400, height: 300 })
+  assert.deepEqual(world({ clientX: 180, clientY: 120 }), pt(300, 200))
+  assert.equal(touch.up(touchPoint(2, 280, 120)), true)
+  assert.equal(touch.move(touchPoint(1, 94, 150)), true)
+  assert.equal(touch.up(touchPoint(1, 94, 150)), true)
+  assert.equal(touch.down(touchPoint(3, 88, 70)), false)
+  assert.equal(touch.up(touchPoint(3, 88, 70)), false)
+  assert.equal(touch.down(touchPoint(4, 88, 70)), false)
+  assert.equal(touch.up(touchPoint(4, 88, 70, 'pointercancel')), true)
+  assert.equal(interrupted, 2)
+})
+
+test('双指接管不提交正在画的房间，也不丢失已经点下的顶点', async () => {
+  house = home({ ...floor(), rooms: [], walls: [] })
+  await store.initialize(true)
+  const { gesture, draw } = pointerDrawing('room')
+  gesture(pt(100, 100))
+  const pointer = touchPoint(1, 360, 120)
+  draw.begin(pointer, pt(360, 120))
+  draw.interrupt()
+  draw.release(pointer, pt(360, 120))
+  assert.deepEqual(draw.path.value, [pt(100, 100)])
+  assert.equal(store.dirty, false)
+  assert.equal(store.rooms.length, 0)
+})
+
+test('双指接管撤回误拖，不丢弃上次重做；一次正常拖动仍只占一步撤销', async () => {
+  house = home({ ...floor(), items: [lamp] })
+  await store.initialize(true)
+  store.updateRoom('甲', { name: '书房' })
+  store.undo()
+  assert.equal(store.canRedo, true)
+  store.beginGesture()
+  store.moveItem('lamp', { ...lamp.position, xCm: 140 })
+  assert.equal(store.items[0].position.xCm, 140)
+  store.endGesture(true)
+  assert.equal(store.items[0].position.xCm, 100)
+  assert.equal(store.canUndo, false)
+  assert.equal(store.dirty, false)
+  store.redo()
+  assert.equal(store.rooms[0].name, '书房')
+  store.beginGesture()
+  store.moveItem('lamp', { ...lamp.position, xCm: 180 })
+  store.moveItem('lamp', { ...lamp.position, xCm: 200 })
+  store.endGesture()
+  store.undo()
+  assert.equal(store.items[0].position.xCm, 100)
+  assert.equal(store.rooms[0].name, '书房')
+})
+
+test('手机横竖屏和编辑分屏给灯留位，多组控制保持可点', () => {
+  for (const [width, height] of [[494, 221], [770, 291], [320, 386], [390, 495], [390, 659], [320, 383]]) {
+    for (const x of [width * .22, width * .5, width * .86]) {
+      const center = { width, height, x, y: height * .48 }
+      const offset = framingOffset(center)
+      const anchor = { ...center, x: x + offset.x, y: center.y + offset.y }
+      for (const count of [2, 3, 9]) {
+        const perPage = controlRows(height, count)
+        assert.ok(perPage >= 1 && perPage <= Math.min(4, count))
+        const h = 112 + perPage * 52 + (perPage < count ? 42 : 0)
+        const p = placeControls(anchor, h, true, true, undefined, true)
+        assert.ok(p.scale >= .88, JSON.stringify({ width, height, x, count, p }))
+        const visible = p.x + CARD_WIDTH * p.scale < anchor.x - 12 || p.x > anchor.x + 12 ||
+          p.y + h * p.scale < anchor.y - 12 || p.y > anchor.y + 12
+        assert.ok(visible)
+      }
+    }
+  }
+  assert.equal(controlRows(400, 0), 0)
+  assert.equal(controlRows(221, 2), 2)
+  assert.equal(controlRows(221, 3), 1)
+  assert.equal(controlRows(659, 3), 3)
+})
+
+test('相邻楼层投影中，门锁的触摸范围避开空调本体和空调图标', () => {
+  const models = [{ x: 213, y: 327, label: '空调' }, { x: 223, y: 378, label: '卧室门' }]
+  const tags = placeTags(models, 390, 659, true, 42)
+  assert.equal(tags.length, models.length)
+  for (const tag of tags) {
+    for (const model of models) assert.ok(Math.hypot(tag.x - model.x, tag.y - model.y) >= 28)
+  }
+  assert.ok(Math.hypot(tags[1].x - tags[0].x, tags[1].y - tags[0].y) >= 45)
+})
+
+test('遮罩只响应完整轻点，弹窗内留白、跨界拖动、滚动取消、忙碌和第二指均不关闭', () => {
+  const dialog = { getBoundingClientRect: () => ({ left: 0, right: 390, top: 76, bottom: 844 }) }
+  const tap = backdropTap()
+  const mask = { target: dialog, clientX: 190, clientY: 35, button: 0, isPrimary: true }
+  const inside = { ...mask, clientY: 78 }
+  tap.start(dialog, mask, false)
+  assert.equal(tap.finish(dialog, { ...mask, clientX: 194 }), true)
+  assert.equal(tap.finish(dialog, mask), false)
+  for (const event of [inside, { ...mask, target: {} }, { ...mask, button: 2 }, { ...mask, isPrimary: false }]) {
+    tap.start(dialog, event, false)
+    assert.equal(tap.finish(dialog, mask), false)
+  }
+  tap.start(dialog, mask, false)
+  assert.equal(tap.finish(dialog, inside), false)
+  tap.start(dialog, mask, true)
+  assert.equal(tap.finish(dialog, mask), false)
+  tap.start(dialog, mask, false)
+  tap.move({ ...mask, clientX: 230 })
+  assert.equal(tap.finish(dialog, mask), false)
+  tap.start(dialog, mask, false)
+  tap.cancel()
+  assert.equal(tap.finish(dialog, mask), false)
+})
+
+test('同一笔的隔墙与同步生成房间一步撤销重做，单独识别仍可单独撤销', async () => {
+  house = home({ ...floor(), rooms: [], walls: [] })
+  await store.initialize(true)
+  store.addOuterWalls()
+  store.commitStroke(() => {
+    store.addWall(pt(400, 0), pt(400, 600))
+    assert.equal(store.detectRooms().added, 2)
+  })
+  assert.deepEqual([store.walls.length, store.rooms.length], [5, 2])
+  store.undo()
+  assert.deepEqual([store.walls.length, store.rooms.length], [4, 0])
+  store.redo()
+  assert.deepEqual([store.walls.length, store.rooms.length], [5, 2])
+  store.undo()
+  store.commitStroke(() => {})
+  assert.equal(store.canRedo, true)
+  store.addWall(pt(400, 0), pt(400, 600))
+  store.detectRooms()
+  store.undo()
+  assert.deepEqual([store.walls.length, store.rooms.length], [5, 0])
+})
+
+test('触屏三维静止后限制补绘，按下、相机惯性和设备更新可立即恢复', () => {
+  const frames = renderCadence()
+  assert.equal(frames.shouldDraw(0, true, true), true)
+  assert.equal(frames.shouldDraw(400, true, false), true)
+  assert.equal(frames.shouldDraw(480, true, false), false)
+  assert.equal(frames.shouldDraw(900, true, false), true)
+  assert.equal(frames.shouldDraw(917, true, false), false)
+  frames.wake(923)
+  assert.equal(frames.shouldDraw(934, true, false), true)
+  frames.wake(1340)
+  assert.equal(frames.shouldDraw(1720, true, false), true)
+  assert.equal(frames.shouldDraw(1960, true, false), false)
+  assert.equal(frames.shouldDraw(1970, true, true), true)
+  assert.equal(frames.shouldDraw(2400, true, false), true)
+  assert.equal(frames.shouldDraw(2450, false, false), true)
 })

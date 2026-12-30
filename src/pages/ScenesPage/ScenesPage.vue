@@ -2,6 +2,8 @@
 import { computed, onMounted, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useDeviceStore } from '@/stores/devices'
+import { useMediaQuery } from '@/utils/useMediaQuery'
+import AppIcon from '@/components/ui/AppIcon/AppIcon.vue'
 import { locationLabel } from '@/utils/panorama'
 import { useSceneControls } from '@/components/scenes/useSceneControls'
 import ConfirmEmpty from '@/components/scenes/ConfirmEmpty.vue'
@@ -24,6 +26,13 @@ const devices = useDeviceStore()
 const { scenes, loading, error, sessions } = storeToRefs(sceneStore)
 const rooms = computed(() => layoutStore.floors.flatMap(floor => floor.rooms))
 
+const compact = useMediaQuery('(max-width: 1080px)')
+const sections = [
+  { id: 'scenes', label: '场景' },
+  { id: 'environment', label: '环境温控' },
+  { id: 'runs', label: '运行详情' },
+] as const
+const section = ref<typeof sections[number]['id']>('scenes')
 const editing = ref<Scene | null>(null)
 const editorOpen = ref(false)
 const {
@@ -83,6 +92,10 @@ function onSaved(scene: Scene): void {
 
 function showRun(scene: Scene): void {
   selectedSceneId.value = scene.id
+  if (compact.value) {
+    section.value = 'runs'
+    window.scrollTo(0, 0)
+  }
 }
 
 function sessionMode(session: { mode: 'cool' | 'heat' }): string {
@@ -103,11 +116,21 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="app-page scenes">
+  <div class="app-page scenes" :class="'scenes--' + section">
     <header class="scenes__bar">
-      <span class="hint">启用后的场景可在全景首页执行，动作覆盖整个家。</span>
-      <AppButton size="sm" variant="secondary" @click="sceneStore.load()">刷新</AppButton>
-      <AppButton v-if="session.admin" size="sm" variant="primary" @click="openCreate">新增场景</AppButton>
+      <div v-if="compact" class="scenes__segments" role="group" aria-label="切换场景与环境">
+        <AppButton v-for="entry in sections" :key="entry.id" size="sm"
+          :variant="section === entry.id ? 'soft' : 'ghost'" :aria-pressed="section === entry.id"
+          @click="section = entry.id">{{ entry.label }}</AppButton>
+      </div>
+      <span v-else class="hint">启用后的场景可在全景首页执行，动作覆盖整个家。</span>
+      <AppButton aria-label="刷新" title="刷新" :size="compact ? 'icon' : 'sm'" variant="secondary" @click="sceneStore.load()">
+        <AppIcon v-if="compact" name="reset" :size="18" /><template v-else>刷新</template>
+      </AppButton>
+      <AppButton v-if="session.admin && (!compact || section === 'scenes')" aria-label="新增场景" title="新增场景"
+        :size="compact ? 'icon' : 'sm'" variant="primary" @click="openCreate">
+        <AppIcon v-if="compact" name="plus" :size="20" /><template v-else>新增场景</template>
+      </AppButton>
     </header>
 
     <p v-if="error" class="notice notice--error" role="alert">{{ error }}</p>
@@ -124,14 +147,14 @@ onMounted(() => {
           v-for="scene in orderedScenes"
           :key="scene.id"
           :class="['scenes__card', { 'scenes__card--selected': selectedSceneId === scene.id }]"
-          @click="showRun(scene)"
+          @click="!compact && showRun(scene)"
         >
           <header class="scenes__card-head">
             <div>
               <h2>{{ scene.name }}</h2>
               <p class="hint">{{ kindLabels[scene.kind] }} · {{ scene.actions.length }} 个动作</p>
             </div>
-            <label class="scenes__switch" :title="scene.enabled ? '已启用' : '已停用'">
+            <label class="scenes__switch" @click.stop :title="scene.enabled ? '已启用' : '已停用'">
               <input v-if="session.admin" type="checkbox" :checked="scene.enabled" @click.stop @change="toggleEnabled(scene, $event)" />
               <span>{{ scene.enabled ? '启用' : '停用' }}</span>
             </label>
@@ -154,7 +177,10 @@ onMounted(() => {
           </p>
 
           <footer class="scenes__card-foot">
-            <span v-if="lastRun(scene)" :class="runPill(lastRun(scene))">
+            <AppButton v-if="compact" size="sm" variant="ghost" :aria-label="scene.name + '运行详情'" @click.stop="showRun(scene)">
+              {{ lastRun(scene) ? runLabel(lastRun(scene)) : '运行详情' }}<AppIcon name="next" :size="14" />
+            </AppButton>
+            <span v-else-if="lastRun(scene)" :class="runPill(lastRun(scene))">
               {{ runLabel(lastRun(scene)) }}
             </span>
             <span v-else class="hint">尚未运行</span>
@@ -175,12 +201,16 @@ onMounted(() => {
       </section>
 
       <aside class="scenes__side">
-        <section class="panel scenes__panel">
+        <section class="panel scenes__panel scenes__runs">
           <div class="panel__head">
             <h2 class="panel__title">运行详情</h2>
             <span v-if="selectedRun" class="hint">{{ formatTime(selectedRun.createdAt) }}</span>
           </div>
           <div class="scenes__panel-body">
+            <select v-if="compact" v-model="selectedSceneId" aria-label="查看场景运行详情" class="select">
+              <option :value="null">最近一次运行</option>
+              <option v-for="entry in orderedScenes" :key="entry.id" :value="entry.id">{{ entry.name }}</option>
+            </select>
             <RunTimeline :run="selectedRun" />
           </div>
         </section>

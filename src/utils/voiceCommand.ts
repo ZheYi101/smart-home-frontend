@@ -1,6 +1,6 @@
 import type { DeviceSnapshot } from '@/types/device'
 import type { DeviceType, FloorView } from '@/types/layout'
-import { capabilityLabel, optionLabel } from './deviceDisplay'
+import { capabilityLabel, needsConfirmation, optionLabel } from './deviceDisplay'
 
 export interface Intent {
   device: DeviceSnapshot
@@ -99,8 +99,7 @@ export function parseCommand(
     output.push({
       device, location: [floor?.name, rooms.map(room => room.name).join(' / ')].filter(Boolean).join(' · '),
       key, value, description: label,
-      sensitive: (key === 'locked' && !value) || (key === 'open' && !!value)
-        || (device.typeId === 'builtin.motorized-window' && key === 'opening' && Number(value) > 0),
+      sensitive: needsConfirmation(device.typeId, key, value),
     })
   }
   if (!output.length) throw new Error(issue || '未匹配到设备和动作。请核对房间、设备名称和参数，或使用设备面板。')

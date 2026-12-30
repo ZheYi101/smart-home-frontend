@@ -48,3 +48,14 @@
   .input { min-height: 42px; font-size: 15px; }
   &__fields .app-button { margin-top: 4px; min-height: 44px; }
 }
+
+@media (max-width: 760px), (pointer: coarse) {
+  .account {
+    padding: max(16px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+    .input { min-height: 44px; font-size: 16px; }
+    &__panel { padding: 18px; gap: 14px; }
+    &__fields { gap: 10px; }
+    &__header { gap: 10px; }
+    h1 { font-size: 21px; }
+  }
+}

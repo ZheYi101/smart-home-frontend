@@ -3,6 +3,9 @@ import { createRouter, createWebHistory } from 'vue-router'
 
 export const router = createRouter({
   history: createWebHistory(),
+  scrollBehavior(to, from, savedPosition) {
+    return savedPosition ?? (to.path !== from.path ? { left: 0, top: 0 } : false)
+  },
   routes: [
     {
       path: '/',

@@ -53,6 +53,28 @@
 
   &__action-tools { display: flex; gap: 3px; margin-left: auto; }
 
+  @media (max-width: 540px) {
+    &__check { padding-top: 0; min-height: 40px; }
+    &__conditions {
+      min-inline-size: 0;
+      gap: 0;
+      label { min-height: 38px; font-size: 13px; }
+    }
+    &__action-head {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+      gap: 4px 8px;
+      .select { min-width: 0; width: 100%; }
+    }
+    &__action-tools {
+      grid-column: 1 / -1;
+      margin: 0;
+      :deep(.app-button) { flex: 1; }
+    }
+    &__action-head + .field-row { grid-template-columns: minmax(0, 1fr); }
+    &__actions-head { flex-wrap: wrap; }
+  }
+
   &__code {
     font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
     font-size: 12px;

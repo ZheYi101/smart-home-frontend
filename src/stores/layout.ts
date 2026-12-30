@@ -144,19 +144,40 @@ export const useLayoutStore = defineStore('layout', () => {
     return walls.value.find(wall => wall.id === wallId)
   }
 
+  // 一次落笔及其同步产生的布局改动共用一份撤销快照。单独点“识别房间”仍能独立撤销。
+  let strokeStart: FloorContents | null = null
+  function commitStroke(commit: () => void): void {
+    if (strokeStart) return commit()
+    strokeStart = draft.value
+    try {
+      commit()
+    } finally {
+      strokeStart = null
+    }
+  }
+
   function pushHistory(): void {
-    if (!draft.value) return
+    if (!draft.value || (strokeStart && strokeStart !== draft.value)) return
     past.value = [...past.value, cloneContents(draft.value)].slice(-MAX_HISTORY)
     future.value = []
   }
 
-  let gestureStarted = false
+  // 草稿和历史都是写时替换。保留拖动前的引用，第二根手指按下时可撤销本次预览。
+  let gesture: { initial: FloorContents; last: FloorContents; level: FloorView | null
+    undo: FloorContents[]; redo: FloorContents[] } | undefined
   function beginGesture(): void {
-    gestureStarted = true
+    if (!draft.value) return
+    gesture = { initial: draft.value, last: draft.value, level: floor.value, undo: past.value, redo: future.value }
   }
 
-  function endGesture(): void {
-    gestureStarted = false
+  function endGesture(cancel = false): void {
+    if (cancel && gesture && gesture.level === floor.value && gesture.last === draft.value && !saving.value) {
+      draft.value = gesture.initial
+      past.value = gesture.undo
+      future.value = gesture.redo
+      updateDirty()
+    }
+    gesture = undefined
   }
 
   function updateDirty(): void {
@@ -166,11 +187,12 @@ export const useLayoutStore = defineStore('layout', () => {
 
   function apply(mutate: (contents: FloorContents) => void, history = true): void {
     if (!draft.value || loading.value || conflict.value) return
-    if (history || gestureStarted) pushHistory()
-    gestureStarted = false
+    if (history || gesture?.last !== draft.value) gesture = undefined
+    if (history || gesture?.initial === draft.value) pushHistory()
     const next = cloneContents(draft.value)
     mutate(next)
     draft.value = next
+    if (gesture) gesture.last = draft.value
     updateDirty()
   }
 
@@ -913,6 +935,7 @@ export const useLayoutStore = defineStore('layout', () => {
     archived,
     recoverDraft,
     syncHome,
+    commitStroke,
     beginGesture,
     endGesture,
     undo,

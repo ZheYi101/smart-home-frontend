@@ -113,5 +113,44 @@
 
   @media (max-width: 1080px) {
     &__layout { grid-template-columns: minmax(0, 1fr); }
+    &__bar {
+      background: none;
+      border: 0;
+      padding: 0;
+      gap: 6px;
+      > :last-child { margin-left: 0; }
+      > :deep(.app-button) { width: 44px; min-height: 44px; }
+    }
+    &__segments {
+      display: grid;
+      grid-template-columns: 0.72fr 1fr 1fr;
+      flex: 1;
+      padding: 3px;
+      background: var(--paper);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      :deep(.app-button) { min-height: 40px; padding-inline: 3px; font-size: 14px; }
+    }
+    &--scenes &__side, &--environment &__cards, &--runs &__cards,
+    &--environment &__runs, &--runs &__panel:not(&__runs) { display: none; }
+    &__panel-body { max-height: none; overflow: visible; }
+    &__runs .select { margin-bottom: 12px; }
+    &__card {
+      cursor: auto;
+      min-width: 0;
+      padding: 12px;
+      gap: 6px;
+      overflow-wrap: anywhere;
+    }
+    &__card-head { align-items: center; h2 { font-size: 16px; } }
+    &__card-foot { flex-wrap: wrap; gap: 4px; }
+    &__card-actions :deep(.app-button) { min-width: 56px; }
+    &__card-foot > :deep(.app-button) { padding-inline: 1px; gap: 4px; }
+    &__switch { min-height: 44px; font-size: 13px; }
+    &__actions li { font-size: 13px; gap: 4px 6px; padding-block: 6px; }
+    @media (max-width: 360px) {
+      &__segments :deep(.app-button) { font-size: 13px; padding-inline: 0; }
+      &__bar { gap: 4px; }
+    }
   }
 }
