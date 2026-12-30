@@ -2,6 +2,8 @@ import { getJson, sendJson } from '@/services/http/client'
 import type {
   CreateScenePayload,
   EnvironmentList,
+  EnvironmentHistoryEntry,
+  RoomAutomation,
   EnvironmentReading,
   InjectEnvironmentPayload,
   SaveScenePayload,
@@ -52,6 +54,22 @@ export async function fetchSceneRuns(sceneId: string, limit = 1): Promise<SceneR
 export async function fetchEnvironment(): Promise<EnvironmentReading[]> {
   const result = await getJson<EnvironmentList>('/api/env/latest')
   return result.items
+}
+
+function roomPath(roomId: string) {
+  return '/api/env/rooms/' + encodeURIComponent(roomId)
+}
+
+export async function fetchRoomHistory(roomId: string): Promise<EnvironmentHistoryEntry[]> {
+  return (await getJson<{ items: EnvironmentHistoryEntry[] }>(roomPath(roomId) + '/history?limit=20')).items
+}
+
+export function saveRoomAutomation(roomId: string, rules: RoomAutomation) {
+  return sendJson<EnvironmentReading>('PUT', roomPath(roomId) + '/automation', rules)
+}
+
+export function resumeRoomDevice(roomId: string, deviceId: string, version: number) {
+  return sendJson<EnvironmentReading>('POST', roomPath(roomId) + '/devices/' + encodeURIComponent(deviceId) + '/resume', { version })
 }
 
 export function injectEnvironment(payload: InjectEnvironmentPayload): Promise<EnvironmentReading> {

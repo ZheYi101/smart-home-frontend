@@ -84,6 +84,6 @@ export function sliderValue(cap: DeviceCapability, ratio: number) {
 
 export function interlock(key: string, values: Record<string, unknown>) {
   if ((key === 'open' || key === 'opening') && values.locked === true) return '请先解锁'
-  if (key === 'locked' && (values.open === true || Number(values.opening) > 0)) return '关好后可上锁'
+  if (key === 'locked' && values.locked !== true && (values.open === true || Number(values.opening) > 0)) return '关好后可上锁'
   return ''
 }

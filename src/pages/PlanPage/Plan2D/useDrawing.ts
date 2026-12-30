@@ -15,7 +15,7 @@ interface Press {
 }
 
 export function useDrawing(
-  props: { tool: EditorTool; snapEnabled: boolean; withWalls: boolean },
+  props: { tool: EditorTool; snapEnabled: boolean; withWalls: boolean; autoRooms?: boolean },
   units: () => number,
   status: (label: string) => void,
   finish: () => void,
@@ -109,6 +109,15 @@ export function useDrawing(
     status(added.name + ' · ' + (polygonArea(vertices) / 10000).toFixed(2) + ' m²，已加入草稿。')
   }
 
+  function recognizeStroke(start: Point, end: Point): string {
+    if (props.autoRooms === false || layout.walls.length < 3) return ''
+    const result = layout.detectRooms({ start, end })
+    if (!result) return ''
+    const split = result.divided.length ? '已分隔' + result.divided.join('、') + '。' : ''
+    const added = result.added ? '自动新增 ' + result.added + ' 个房间。' : ''
+    return split + added + result.blocked.join(' ')
+  }
+
   function put(next: Point) {
     const previous = path.value.at(-1)
     const closes = path.value.length >= 3 && samePoint(path.value[0], next)
@@ -117,20 +126,22 @@ export function useDrawing(
       ? wallIssue(previous, next, layout.boundary, layout.walls)
       : pointIssue(room.value ? path.value : [], next, layout.boundary)
     if (issue) return reject(issue)
+    let message = ''
     if (!room.value && previous) {
       const added = layout.addWall(previous, next)
       if (!added) return reject('墙体无法添加，请重新选择终点。')
       layout.select('wall', added.id)
+      message = recognizeStroke(previous, next)
       if (closes) {
         reset()
-        status('墙体已闭合。可以继续加隔墙，或点“识别房间”。')
+        status(message || '墙体已闭合。可继续画隔墙或手动识别房间。')
         return
       }
     } else if (!previous) layout.clearSelection()
     path.value = [...path.value, next]
     future.value = []
     warning.value = ''
-    status('')
+    status(message)
   }
 
   function move(event: PointerEvent, world: Point) {
@@ -174,7 +185,7 @@ export function useDrawing(
       const added = layout.addWall(down.start, end)
       if (!added) return reject('墙体无法添加，请重新选择终点。')
       layout.select('wall', added.id)
-      status('已建墙，可继续拖出新的墙段。')
+      status(recognizeStroke(down.start, end) || '已建墙，可继续拖出新的墙段。')
       return
     }
     if (justClosed && event.timeStamp - justClosed.at < 420 && samePoint(justClosed.end, end)) return

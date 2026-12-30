@@ -9,6 +9,9 @@ import DeviceControlPanel from '@/components/devices/DeviceControlPanel/DeviceCo
 import { useLayoutStore } from '@/stores/layout'
 import { useDeviceStore } from '@/stores/devices'
 import { useSessionStore } from '@/stores/session'
+import { useSceneStore } from '@/stores/scenes'
+import { isStale } from '@/utils/roomEnvironment'
+import RoomEnvironment from '@/components/scenes/RoomEnvironment/RoomEnvironment.vue'
 import { deviceSummary } from '@/utils/deviceDisplay'
 import { elementLocation, locationLabel, roomCount } from '@/utils/panorama'
 import { starterPlan } from '@/utils/starterPlan'
@@ -24,14 +27,20 @@ const session = useSessionStore()
 const sample = [starterPlan()]
 const preview = computed(() => !layout.home && layout.status === 'empty')
 const floors = computed(() => preview.value ? sample : layout.floors)
-const floorId = ref(typeof route.query.floor === 'string' ? route.query.floor : '')
-const current = computed(() => floors.value.find(f => f.id === floorId.value)
-  ?? (floors.value.length === 1 ? floors.value[0] : null))
+const floorId = ref(typeof route.query.floor === 'string' ? route.query.floor : undefined)
+// 初次打开优先看有设备的一层。显式选择全屋才展示层叠视图，避免楼板挡住设备。
+const current = computed(() => {
+  const list = floors.value
+  if (floorId.value === '' && list.length > 1) return null
+  return list.find(f => f.id === floorId.value) ??
+    list.find(f => [...f.items, ...f.doorways, ...f.windows].some(item => item.id === route.query.item)) ??
+    list.find(f => f.items.some(item => item.deviceId)) ?? list.find(f => f.rooms.length) ?? list[0] ?? null
+})
 const visible = computed(() => current.value ? [current.value] : floors.value)
 const quiet = ref(false)
 const viewTools = ref(false)
 const noScene = ref(false)
-const panel = ref<'devices' | 'command' | 'element' | 'floors' | null>(null)
+const panel = ref<'environment' | 'devices' | 'command' | 'element' | 'floors' | null>(null)
 const selection = ref<Selection | null>(null)
 const elements = computed(() => visible.value.flatMap(floor =>
   [...floor.items, ...floor.doorways, ...floor.windows].map(item => ({ item, floor }))))
@@ -41,6 +50,26 @@ const chosenLocation = computed(() => chosen.value ? elementLocation(chosen.valu
 const deviceList = computed(() => devices.deviceList.filter(d => visible.value.some(f => f.id === d.floorId)))
 const empty = computed(() => visible.value.every(f => !f.rooms.length && !f.walls.length && !f.items.length))
 const needsSetup = computed(() => preview.value || empty.value)
+const scenes = useSceneStore()
+const envBusy = ref(false)
+const roomChoice = ref('')
+const visibleRooms = computed(() => visible.value.flatMap(f => f.rooms))
+const environmentRoom = computed(() => {
+  const rooms = visibleRooms.value
+  const chosenRoom = deviceList.value.find(d => d.deviceId === chosen.value?.item.deviceId)?.roomId
+  const last = rooms.find(r => r.id === roomChoice.value)
+  const active = rooms.find(r => scenes.environment.some(e => e.roomId === r.id && e.automation?.enabled))
+  const equipped = rooms.find(r => deviceList.value.some(d => d.roomId === r.id && d.typeId === 'builtin.air_conditioner'))
+  return chosenRoom || last?.id || active?.id || equipped?.id || rooms[0]?.id
+})
+const summary = computed(() => scenes.environment.find(e => e.roomId === environmentRoom.value))
+const now = ref(Date.now())
+let freshnessClock = 0
+function openEnvironment() {
+  roomChoice.value = environmentRoom.value ?? ''
+  envBusy.value = false
+  panel.value = 'environment'
+}
 const floorLevels = computed(() => [...floors.value].reverse())
 
 const Plan3D = defineAsyncComponent({
@@ -72,6 +101,8 @@ function close() {
 }
 watch([() => route.query.item, () => layout.home], ([itemId, home]) => {
   if (!home || typeof itemId !== 'string') return
+  const owner = home.floors.find(f => [...f.items, ...f.windows, ...f.doorways].some(item => item.id === itemId))
+  if (owner) floorId.value = owner.id
   const found = elements.value.find(({ item }) => item.id === itemId)
   if (found) select({ kind: found.item.elementKind, id: found.item.id })
   void router.replace({ name: 'home' })
@@ -89,14 +120,18 @@ function onEscape(event: KeyboardEvent) {
   }
 }
 onMounted(() => {
+  freshnessClock = window.setInterval(() => { now.value = Date.now() }, 30_000)
   window.addEventListener('keydown', onEscape)
   if (layout.home) void layout.syncHome()
 })
-onUnmounted(() => window.removeEventListener('keydown', onEscape))
+onUnmounted(() => {
+  window.clearInterval(freshnessClock)
+  window.removeEventListener('keydown', onEscape)
+})
 </script>
 
 <template>
-  <section class="panorama" :class="{ 'panorama--quiet': quiet }" aria-label="全景首页">
+  <section class="panorama" :class="{ 'panorama--quiet': quiet, 'panorama--environment': panel === 'environment' }" aria-label="全景首页">
     <template v-if="floors.length">
       <div class="panorama__view" :class="{ 'panorama__view--tools': viewTools }">
         <Plan3D v-if="!noScene" :key="String(preview)" :floors="visible" :has-floors="floors.length > 1" panorama :preview="preview" :quiet="quiet"
@@ -106,6 +141,12 @@ onUnmounted(() => window.removeEventListener('keydown', onEscape))
       </div>
       <div class="panorama__tools">
         <template v-if="!quiet && !preview">
+          <AppButton v-if="visibleRooms.length" class="panorama__weather" :class="{ 'panorama__weather--auto': summary?.automation?.enabled }" aria-label="房间环境"
+            :title="(summary?.roomName || '') + ' · 房间环境'" @click="openEnvironment">
+            <AppIcon name="temperature" :size="19" />
+            <span>环境</span>
+            <b v-if="summary && !isStale(summary, now) && summary.indoorTemperature != null">{{ summary.indoorTemperature }}°</b>
+          </AppButton>
           <AppButton aria-label="中文指令" title="中文指令" @click="panel = 'command'">
             <AppIcon name="command" :size="18" /><span>中文指令</span>
           </AppButton>
@@ -159,6 +200,11 @@ onUnmounted(() => window.removeEventListener('keydown', onEscape))
     </div>
     <p v-else class="empty" role="status">正在打开我的家…</p>
 
+    <AppDialog v-if="panel === 'environment'" class="panorama__environment" title="房间环境"
+      size="compact" :busy="envBusy" @close="close">
+      <RoomEnvironment :initial-room="roomChoice" :floor-id="current?.id"
+        @room="roomChoice = $event" @busy="envBusy = $event" />
+    </AppDialog>
     <AppDialog v-if="panel === 'floors'" size="compact" title="选择楼层" @close="close">
       <AppButton class="panorama__row" :variant="current ? 'ghost' : 'soft'" @click="changeFloor('')">
         <strong>全屋</strong><span>{{ floors.length }} 层</span>

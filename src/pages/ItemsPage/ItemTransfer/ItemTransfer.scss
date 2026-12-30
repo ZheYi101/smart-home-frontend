@@ -1,4 +1,32 @@
 .items {
+  &__choices {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+    strong { margin-right: auto; font-size: 14px; }
+  }
+  &__picker {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(215px, 100%), 1fr));
+    gap: 6px;
+    margin-top: 12px;
+    label {
+      display: flex;
+      align-items: center;
+      min-height: 46px;
+      padding: 8px 10px;
+      gap: 6px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      font-size: 14px;
+      cursor: pointer;
+    }
+    label:has(input:checked) { background: var(--accent-wash); border-color: transparent; }
+    input { width: 17px; height: 17px; flex: none; accent-color: var(--accent); }
+    span, small { overflow-wrap: anywhere; }
+    small { margin-left: auto; color: var(--muted); text-align: right; }
+  }
   &__mapping {
     margin: 12px 0;
     padding: 0;

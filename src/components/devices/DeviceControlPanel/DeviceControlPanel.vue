@@ -3,9 +3,10 @@ import { computed, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import AppButton from '@/components/ui/AppButton/AppButton.vue'
 import HistoryChart from '../HistoryChart/HistoryChart.vue'
-import { capabilityLabel, optionLabel, valueLabel } from '@/utils/deviceDisplay'
+import { capabilityLabel, confirmationLabel, needsConfirmation, optionLabel, valueLabel } from '@/utils/deviceDisplay'
 import { fetchDeviceHistory } from '@/services/devices'
 import { useCatalogStore } from '@/stores/catalog'
+import { interlock } from '@/utils/sceneControls'
 import { useDeviceStore } from '@/stores/devices'
 import type { DeviceCapability } from '@/types/layout'
 import type { DeviceHistoryEntry } from '@/types/device'
@@ -26,8 +27,16 @@ const deviceType = computed(() => (device.value
   ? catalogStore.deviceTypesById.get(device.value.typeId) ?? null
   : null))
 const capabilities = computed(() => deviceType.value?.capabilities ?? [])
+function restriction(key: string) {
+  const target = device.value
+  if (!target || !['builtin.smart-door', 'builtin.motorized-window'].includes(target.typeId)) return ''
+  return interlock(key, target.values)
+}
+const lockHint = computed(() => capabilities.value.map(cap => restriction(cap.key)).find(Boolean))
 const busy = computed(() => Boolean(pending.value[props.deviceId]))
 const feedback = ref('')
+const confirmation = ref<{ capability: DeviceCapability; value: unknown; label: string }>()
+watch([() => props.deviceId, () => device.value?.version], () => { confirmation.value = undefined })
 const history = ref<DeviceHistoryEntry[]>([])
 const historyLoading = ref(false)
 const historyOpen = ref(false)
@@ -48,9 +57,15 @@ watch([historyOpen, () => device.value?.version], () => {
   if (historyOpen.value) void loadHistory()
 })
 
-async function send(capability: DeviceCapability, value: unknown) {
-  if (busy.value || !device.value?.online) return
+async function send(capability: DeviceCapability, value: unknown, approved = false) {
+  const current = device.value
+  if (busy.value || !current?.online || restriction(capability.key) || current.values[capability.key] === value) return
   feedback.value = ''
+  if (!approved && needsConfirmation(current.typeId, capability.key, value)) {
+    confirmation.value = { capability, value, label: confirmationLabel(capability, value) }
+    return
+  }
+  confirmation.value = undefined
   const id = props.deviceId
   const result = await deviceStore.sendCommand(id, capability.key, value)
   if (id !== props.deviceId) return
@@ -129,7 +144,7 @@ function formatTime(value: string): string {
             v-if="capability.valueType === 'boolean'"
             size="sm"
             :variant="device.values[capability.key] === true ? 'soft' : 'secondary'"
-            :disabled="!device.online || busy"
+            :disabled="!device.online || busy || !!confirmation || !!restriction(capability.key)"
             @click="toggle(capability)"
           >
             {{ capability.key === 'locked' ? (device.values.locked ? '解锁' : '上锁') : (device.values[capability.key] ? '关闭' : '开启') }}
@@ -139,7 +154,7 @@ function formatTime(value: string): string {
             class="select control__input"
             :aria-label="capabilityLabel(capability.key)"
             :value="String(device.values[capability.key] ?? '')"
-            :disabled="!device.online || busy"
+            :disabled="!device.online || busy || !!confirmation || !!restriction(capability.key)"
             @change="onSelect(capability, $event)"
           >
             <option v-for="option in capability.options ?? []" :key="option" :value="option">{{ optionLabel(option) }}</option>
@@ -152,7 +167,7 @@ function formatTime(value: string): string {
             :min="capability.minimum ?? undefined"
             :max="capability.maximum ?? undefined"
             :value="Number(device.values[capability.key] ?? 0)"
-            :disabled="!device.online || busy"
+            :disabled="!device.online || busy || !!confirmation || !!restriction(capability.key)"
             @change="onNumberChange(capability, $event)"
           />
         </template>
@@ -160,6 +175,13 @@ function formatTime(value: string): string {
       </div>
     </div>
 
+    <div v-if="confirmation" class="control__confirm" role="group" aria-label="确认设备操作">
+      <span role="status">确认对「{{ device.name }}」{{ confirmation.label }}？</span>
+      <AppButton size="sm" variant="ghost" @click="confirmation = undefined">取消</AppButton>
+      <AppButton size="sm" variant="primary" :disabled="busy || !device.online"
+        @click="send(confirmation.capability, confirmation.value, true)">确认{{ confirmation.label }}</AppButton>
+    </div>
+    <p v-else-if="lockHint" class="hint">{{ lockHint }}</p>
     <p v-if="feedback" class="control__feedback" role="status">{{ feedback }}</p>
 
     <div class="control__history">

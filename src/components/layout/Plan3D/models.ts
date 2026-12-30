@@ -1,10 +1,11 @@
+import { pleats, slidingPanels } from '@/utils/sceneGeometry'
 import { Matrix } from '@babylonjs/core/Maths/math.vector'
 import { CreateBoxVertexData } from '@babylonjs/core/Meshes/Builders/boxBuilder'
 import { CreateCylinderVertexData } from '@babylonjs/core/Meshes/Builders/cylinderBuilder'
 import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData'
 
 /** 统一中心与单位包围盒。各零件合并成一个可点选网格，同款设备只共享几何。 */
-export function modelData(key: string): VertexData {
+export function modelData(key: string, opening = 0): VertexData {
   const parts: VertexData[] = []
   function add(data: VertexData, shade: number | [number, number, number], x: number, y: number, z: number) {
     data.transform(Matrix.Translation(x, y, z))
@@ -116,7 +117,7 @@ export function modelData(key: string): VertexData {
       break
     case 'builtin.curtain':
       block(1, .045, .9, 0, .4775, 0, .5)
-      for (let i = 0; i < 16; i++) block(1 / 16, .955, i % 2 ? .98 : .78, (i + .5) / 16 - .5, -.0225, 0, i % 2 ? .84 : 1)
+      pleats(opening).forEach(({ x, width }, i) => block(width, .955, i % 2 ? .98 : .78, x, -.0225, 0, i % 2 ? .84 : 1))
       break
     case 'builtin.doorway':
     case 'builtin.smart-door':
@@ -126,8 +127,16 @@ export function modelData(key: string): VertexData {
         block(.165, .034, .14, .34, -.03, side * .428, 1.46)
       }
       break
-    case 'builtin.window':
     case 'builtin.motorized-window':
+      for (const x of [-.482, .482]) block(.036, 1, .98, x, 0, 0, .64)
+      for (const y of [-.475, .475]) block(1, .05, 1, 0, y, 0, .71)
+      for (const panel of slidingPanels(opening)) {
+        block(.444, .85, .075, panel.x, 0, panel.z, 1.16)
+        for (const x of [-.218, .218]) block(.028, .9, .32, panel.x + x, 0, panel.z, .57)
+        for (const y of [-.436, .436]) block(.464, .028, .32, panel.x, y, panel.z, .64)
+      }
+      break
+    case 'builtin.window':
       block(1, 1, .24, 0, 0, 0, 1.16)
       for (const x of [-.482, 0, .482]) block(.036, 1, .87, x, 0, 0, .62)
       for (const y of [-.475, .475]) block(1, .05, 1, 0, y, 0, .71)

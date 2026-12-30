@@ -4,6 +4,7 @@ import AppButton from '@/components/ui/AppButton/AppButton.vue'
 import AppDialog from '@/components/ui/AppDialog/AppDialog.vue'
 import { useCatalogStore } from '@/stores/catalog'
 import { useLayoutStore } from '@/stores/layout'
+import { awayTarget, missingAwayDevices } from '@/utils/awayActions'
 import { locationLabel } from '@/utils/panorama'
 import { useDeviceStore } from '@/stores/devices'
 import { useSceneStore } from '@/stores/scenes'
@@ -47,6 +48,16 @@ const form = reactive({
 
 const isEdit = computed(() => Boolean(props.scene))
 const deviceOptions = computed<DeviceSnapshot[]>(() => deviceStore.deviceList)
+
+const missing = computed(() => props.scene?.kind === 'away'
+  ? missingAwayDevices(deviceOptions.value, form.actions) : [])
+
+function completeAway() {
+  const extra = missing.value.slice(0, Math.max(0, 20 - form.actions.length)).map(device => ({
+    ...temperatureFields(), ...awayTarget(device), reason: '离家时结束自动温控',
+  }))
+  form.actions.push(...extra)
+}
 
 function capabilityOptions(deviceId: string): string[] {
   const device = deviceStore.devices[deviceId]
@@ -95,7 +106,7 @@ function loadScene(scene: Scene | null): void {
   form.enabled = scene?.enabled ?? true
   form.requireConfirmedEmpty = scene?.conditions.requireConfirmedEmpty ?? false
   form.requireAnyDeviceOnline = scene?.conditions.requireAnyDeviceOnline ?? false
-  form.actions = scene?.actions.length
+  form.actions = scene
     ? scene.actions.map(action => ({
       actionType: action.actionType,
       deviceId: action.deviceId,
@@ -176,6 +187,10 @@ function parametersOf(action: ActionDraft, index: number): Record<string, unknow
 
 async function submit(): Promise<void> {
   error.value = ''
+  if (form.actions.length > 20) {
+    error.value = '一个场景最多支持 20 个动作。'
+    return
+  }
   if (!form.name.trim()) {
     error.value = '请填写场景名称。'
     return
@@ -258,9 +273,17 @@ async function submit(): Promise<void> {
       <div class="scene-editor__actions">
         <div class="scene-editor__actions-head">
           <strong>动作（按顺序执行）</strong>
-          <AppButton size="sm" variant="secondary" @click="addAction">添加动作</AppButton>
+          <AppButton size="sm" variant="secondary" :disabled="form.actions.length >= 20" @click="addAction">添加动作</AppButton>
         </div>
 
+        <div v-if="missing.length" class="scene-editor__suggest">
+          <p>另有 {{ missing.length }} 台灯、空调或窗帘尚未纳入离家场景。</p>
+          <p class="hint">{{ missing.map(d => d.name).join('、') }}</p>
+          <p v-if="form.actions.length + missing.length > 20" class="hint">最多 20 个动作，当前可再加入 {{ 20 - form.actions.length }} 台。</p>
+          <AppButton v-if="form.actions.length < 20" variant="soft" size="sm" @click="completeAway">
+            补充关闭动作（{{ Math.min(missing.length, 20 - form.actions.length) }}）
+          </AppButton>
+        </div>
         <div v-for="(action, index) in form.actions" :key="index" class="scene-editor__action">
           <div class="scene-editor__action-head">
             <span class="pill">{{ index + 1 }}</span>

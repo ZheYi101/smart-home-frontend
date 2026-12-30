@@ -36,6 +36,8 @@ const { rooms, walls, selection, floor, home } = storeToRefs(store)
 const confirming = ref<string | null>(null)
 const placementError = ref('')
 
+const placementNotes = computed(() => store.hints.filter(note =>
+  !selection.value || note.id === selection.value.id || note.relatedId === selection.value.id))
 const selectedRoom = computed<Room | null>(() =>
   selection.value?.kind === 'room' ? store.selectedElement as Room : null)
 const selectedWall = computed<Wall | null>(() =>
@@ -365,6 +367,16 @@ const openingWarning = computed(() => {
     <div class="inspector__body">
       <p v-if="placementError" class="notice notice--error" role="alert">{{ placementError }}</p>
 
+      <div v-if="placementNotes.length" class="inspector__advice">
+        <strong>摆放建议 · {{ placementNotes.length }}</strong>
+        <template v-for="note in placementNotes" :key="note.id + (note.relatedId ?? '')">
+          <p v-if="selection?.id === note.id">{{ note.message }}</p>
+          <button v-else type="button" @click="store.select('item', note.id)">
+            <b>{{ note.targetName }}</b> {{ note.message }}
+          </button>
+        </template>
+      </div>
+
       <!-- 房间 -->
       <template v-if="!session.admin && selection">
         <strong>{{ controlled?.name ?? selectedRoom?.name ?? '墙段' }}</strong>
@@ -650,7 +662,7 @@ const openingWarning = computed(() => {
             </button>
           </li>
         </ul>
-        <p v-else class="hint">还没有房间。用“画墙”围合后点“识别房间”，用“画房间”勾勒轮廓，也可以点“拍照画房”导入图纸或照片。</p>
+        <p v-else class="hint">还没有房间。用“画墙”围合自动识别房间，用“画房间”勾勒轮廓，也可以点“拍照画房”导入图纸或照片。</p>
         <p class="hint">在画布中点选房间、墙体、门窗或物品，可在此检查并修改属性。</p>
       </template>
       <template v-if="controlled">

@@ -66,6 +66,8 @@
   padding-block: 12px;
   border-bottom: 1px solid var(--line);
   > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  > span { max-width: 58%; text-align: right; overflow-wrap: anywhere; }
+  small { display: block; }
 }
 .scene-history { margin: 18px 0 10px; }
 @media (max-width: 720px), (max-height: 540px) {

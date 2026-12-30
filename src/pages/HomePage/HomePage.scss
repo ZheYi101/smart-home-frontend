@@ -34,7 +34,7 @@
   }
   &__title {
     left: var(--home-gap);
-    max-width: calc(100% - 340px);
+    max-width: calc(100% - 530px);
     color: var(--muted);
     font-size: 13px;
     gap: 14px;
@@ -181,5 +181,44 @@
     &__title { max-width: 50%; }
     &__title, &__tools { top: 4px; }
     &__welcome { max-width: 70%; }
+  }
+}
+
+
+.panorama {
+  &__tools .panorama__weather--auto.app-button { background: var(--accent-wash); color: var(--accent); }
+  @media (min-width: 1024px) and (min-height: 560px) {
+    &--environment &__view { right: 438px; }
+    &--environment :deep(.dock) { left: calc((100% - 438px) / 2); }
+    &--environment &__guide, &--environment &__tools { visibility: hidden; }
+    &__environment.app-dialog {
+      margin-right: 18px;
+      margin-block: auto;
+      height: min(700px, calc(100dvh - 40px));
+      --dialog-padding: 18px;
+      &::backdrop { background: #30210f17; }
+    }
+  }
+  @media (max-width: 840px), (max-height: 540px) {
+    &__tools .panorama__weather b, &__tools .panorama__weather > span { display: none; }
+  }
+  @media (max-width: 720px) {
+    &__title { max-width: calc(100% - 289px); }
+    &__tools .panorama__view-toggle > span { display: none; }
+    &__tools b { display: none; }
+  }
+  @media (min-width: 375px) and (max-width: 720px) {
+    &__tools .panorama__weather > span { display: inline; }
+  }
+  @media (max-width: 390px) {
+    &__tools { gap: 3px; right: max(6px, env(safe-area-inset-right)); }
+    &__title { left: max(6px, env(safe-area-inset-left)); max-width: calc(100% - 250px); }
+    &__title .panorama__switch { padding: 4px 6px; }
+  }
+  @media (max-width: 355px) {
+    &__title .panorama__switch > svg:first-child { display: none; }
+    &__title .panorama__switch { gap: 0; }
+    &__title { max-width: calc(100% - 248px); }
+    &__tools { gap: 2px; }
   }
 }

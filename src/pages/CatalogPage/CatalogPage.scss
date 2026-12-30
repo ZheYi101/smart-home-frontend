@@ -1,4 +1,10 @@
 .catalog {
+  &__appearance {
+    display: grid;
+    align-items: center;
+    gap: 12px;
+    grid-template-columns: auto minmax(0, 1fr);
+  }
   &__bar {
     display: flex;
     flex-wrap: wrap;

@@ -33,9 +33,9 @@ import '@babylonjs/core/Shaders/default.fragment'
 import '@babylonjs/core/Shaders/outline.vertex'
 import '@babylonjs/core/Shaders/outline.fragment'
 import '@babylonjs/core/Rendering/outlineRenderer'
-import { surface, wallPanels } from '@/utils/sceneGeometry'
+import { doorPose, surface, wallPanels } from '@/utils/sceneGeometry'
 import type { Item, Room, Selection, LayoutElement, Point, FloorView } from '@/types/layout'
-import { pointOnWall, wallAngleDeg, itemCenter } from '@/utils/geometry'
+import { pointOnWall, wallAngleDeg, itemCenter, polygonCoversPoint } from '@/utils/geometry'
 
 const colors = {
   canvas: '#F4F1EBFF',
@@ -90,6 +90,8 @@ const dense = computed(() => !!props.panorama &&
   (stacked.value || elements.value.filter(element => element.deviceId).length > 3))
 const cutaway = ref(true)
 const models = new Map<string, VertexData>()
+const hinges = new WeakMap<Mesh, { x: number; z: number; angle: number; side: number }>()
+const openingPositions = new WeakMap<Mesh, number>()
 const profiles = new Map<string, string>()
 let camera: ArcRotateCamera | undefined
 let reproject = true
@@ -473,6 +475,13 @@ function syncLevel(all: Set<string>, floor: FloorView, lift: number) {
       const mesh = model(id, opening.widthCm, opening.heightCm, wall.thicknessCm * 0.9, renderKey(opening))
       mesh.position.set(center.xCm / 100, (lift + opening.bottomCm + opening.heightCm / 2) / 100, center.yCm / 100)
       mesh.rotation.y = angle
+      hinges.delete(mesh)
+      if (opening.elementKind === 'doorway' && opening.deviceId) {
+        const room = floor.rooms.find(room => room.id === opening.roomIds[0])
+        const inside = { xCm: center.xCm + Math.sin(angle) * 2, yCm: center.yCm + Math.cos(angle) * 2 }
+        const side = room && !polygonCoversPoint(room.vertices, inside) ? -1 : 1
+        hinges.set(mesh, { x: mesh.position.x, z: mesh.position.z, angle, side })
+      }
       mesh.metadata = { kind: opening.elementKind, id: opening.id, wallId: wall.id, floorId: floor.id }
     }
   }
@@ -545,7 +554,26 @@ function applyDeviceStates(): void {
     const mesh = meshes.get(element.elementKind + ':' + element.id)
     if (!mesh) continue
     const state = element.deviceId ? devices.value[element.deviceId] : undefined
-    const { key, color, glow } = surface(element, state)
+    const hinge = hinges.get(mesh)
+    if (hinge) {
+      const door = doorPose(hinge.x, hinge.z, mesh.scaling.x, hinge.angle, hinge.side, state?.values.open === true)
+      mesh.position.x = door.x
+      mesh.position.z = door.z
+      mesh.rotation.y = door.angle
+      mesh.computeWorldMatrix(true)
+    }
+    const profile = renderKey(element)
+    if (profile === 'builtin.curtain' || profile === 'builtin.motorized-window') {
+      const opening = Number(state?.values.opening) || 0
+      if ((openingPositions.get(mesh) ?? 0) !== opening) {
+        // 保持原网格与命中绑定，只在确认值变化时替换局部几何，不为每种开度缓存模型。
+        modelData(profile, opening).applyToMesh(mesh)
+        openingPositions.set(mesh, opening)
+      }
+    }
+    const fields = catalog.itemTypesById.get(element.itemTypeId)?.configSchema.properties
+    const colorField = fields?.find(p => p.type === 'color' && p.key === 'color') ?? fields?.find(p => p.type === 'color')
+    const { key, color, glow } = surface(element, state, colorField?.key)
     meshes.get('light:' + element.id)?.setEnabled(glow > 0)
     used.add(key)
     const material = materialFor(key, color)
