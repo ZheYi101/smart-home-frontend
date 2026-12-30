@@ -19,6 +19,11 @@ export function valueLabel(capability: DeviceCapability, value: unknown) {
   return optionLabel(String(value)) + (capability.unit ?? '')
 }
 
+export function needsConfirmation(typeId: string, key: string, value: unknown) {
+  return (key === 'locked' && value === false) || (key === 'open' && value === true)
+    || (typeId === 'builtin.motorized-window' && key === 'opening' && Number(value) > 0)
+}
+
 export function deviceSummary(device?: DeviceSnapshot) {
   if (!device) return '暂无状态'
   if (!device.online) return '离线'

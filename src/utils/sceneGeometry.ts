@@ -30,6 +30,15 @@ export function wallPanels(wall: Wall, openings: Opening[]): Block[] {
 
 const defaults = { item: '#B7A491', doorway: '#B48863', window: '#A3C7DD' }
 
+/** 按灯具的暖白、自然白到冷白分段配色。 */
+function lampColor(kelvin: unknown) {
+  if (typeof kelvin !== 'number') return '#F6D99A'
+  const stops = [[255, 167, 70], [255, 222, 158], [179, 218, 255]]
+  const i = kelvin < 4000 ? 0 : 1
+  const t = i ? clampValue((kelvin - 4000) / 2500, 0, 1) : clampValue((kelvin - 2700) / 1300, 0, 1)
+  return '#' + stops[i].map((v, j) => Math.round(v + (stops[i + 1][j] - v) * t).toString(16).padStart(2, '0')).join('')
+}
+
 export function surface(element: LayoutElement, state?: DeviceSnapshot) {
   const custom = element.properties.color
   let color = typeof custom === 'string' && /^#[0-9a-f]{6}$/i.test(custom) ? custom : defaults[element.elementKind]
@@ -44,8 +53,8 @@ export function surface(element: LayoutElement, state?: DeviceSnapshot) {
     const { power, brightness, targetTemperature, mode, open, opening, locked } = state.values
     if (power === true) {
       if (typeof brightness === 'number') {
-        color = '#F6D99A'
-        glow = 0.1 + 0.75 * clampValue(brightness, 0, 100) / 100
+        glow = .85 * clampValue(brightness, 0, 100) / 100
+        if (glow > 0) color = lampColor(state.values.colorTemperature)
       } else if (typeof targetTemperature === 'number') {
         color = mode === 'heat' ? '#D77842' : '#4E9FBB'
       } else color = '#5E9D80'

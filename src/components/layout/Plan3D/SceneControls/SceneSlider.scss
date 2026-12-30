@@ -1,0 +1,9 @@
+.scene-slider {
+  outline: none;
+  color: var(--muted);
+  text { font-size: 13px; font-variant-numeric: tabular-nums; fill: var(--ink); }
+  &__hit { cursor: ew-resize; touch-action: none; }
+  &:focus-visible &__hit { stroke: var(--accent); stroke-width: 1.5; }
+  &[aria-disabled=true] { opacity: .55; }
+  &[aria-disabled=true] &__hit { cursor: default; }
+}

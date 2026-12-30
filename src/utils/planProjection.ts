@@ -48,9 +48,9 @@ export function slabGeometry(points: Point[], bottomCm: number, topCm: number) {
   return { positions, indices, normals }
 }
 
-/** 标注居中于设备投影，碰撞时就近换行，并给三维工具栏留出空间。 */
+/** 标注向上让出模型本体，靠近顶部时改向下，碰撞时就近换行。 */
 export function placeTags<T extends { x: number; y: number; label: string }>(
-  targets: T[], width: number, height: number, compact = false,
+  targets: T[], width: number, height: number, compact = false, lift = 0,
 ) {
   const placed: { x: number; y: number; half: number }[] = []
   const directions = compact ? [[0, 1], [0, -1], [1, 0], [-1, 0]] : [[0, 1], [0, -1]]
@@ -64,7 +64,7 @@ export function placeTags<T extends { x: number; y: number; label: string }>(
     const origin = Math.max(left, Math.min(right, target.x))
     const minY = compact || origin + half > width - 220 ? 64 : 18
     const maxY = Math.max(minY, height - 50)
-    const home = Math.min(maxY, Math.max(minY, target.y))
+    const home = Math.min(maxY, Math.max(minY, target.y - lift < minY ? target.y + lift : target.y - lift))
     let x = origin
     let y = home
     // 小圆点优先在模型附近上下或左右错开，保留引线指向原始投影。

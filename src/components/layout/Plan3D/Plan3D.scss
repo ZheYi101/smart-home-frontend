@@ -50,8 +50,9 @@
     cursor: pointer;
     white-space: nowrap;
     overflow: hidden;
-    i { display: block; flex: none; width: 10px; height: 10px; border: 1px solid #0002; border-radius: 50%; }
-    &:hover, &:focus-visible, &--selected { z-index: 1; border-color: var(--accent); }
+    svg { flex-shrink: 0; }
+    &--muted { opacity: .64; }
+    &:hover, &:focus-visible { z-index: 1; opacity: 1; border-color: var(--accent); }
     &:hover { max-width: none; }
   }
 
@@ -94,20 +95,21 @@
     font-size: 12px;
     font-weight: 550;
     &:hover, &:focus-visible { background: #fff; border-color: var(--accent); }
-    i { box-shadow: 0 0 0 2px white; width: 9px; height: 9px; }
+    &--on { background: #ffedc5; color: #94421e; }
   }
   .plan-3d__leaders { stroke: #6e5648; stroke-width: 1; opacity: .64; }
   .plan-3d__fallback { background: transparent; padding: 12px; }
 }
 .plan-3d--panorama .plan-3d__tag--pin {
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   justify-content: center;
   border: 1px solid #fffc;
-  background: #ffffffce;
+  background: #fffefaed;
+  color: #594436;
+  &.plan-3d__tag--on { background: #ffedc5; color: #94421e; }
   overflow: visible;
-  i { width: 12px; height: 12px; box-shadow: inset 0 0 0 1px #50332236; }
   span {
     display: none;
     position: absolute;

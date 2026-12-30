@@ -21,6 +21,12 @@ export function selectionFor(element: LayoutElement): Selection {
   return { kind: element.elementKind, id: element.id }
 }
 
+export function elementLocation(floor: FloorView, item: LayoutElement) {
+  const ids = item.elementKind === 'doorway' ? item.roomIds : [item.roomId]
+  const rooms = floor.rooms.filter(room => ids.includes(room.id)).map(room => room.name)
+  return [floor.name, rooms.join(' / ')].filter(Boolean).join(' · ')
+}
+
 export function locationLabel(floors: FloorView[], device?: DeviceSnapshot) {
   const level = floors.find(f => f.id === device?.floorId)
   if (!level || !device) return ''

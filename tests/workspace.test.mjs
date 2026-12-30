@@ -20,6 +20,8 @@ const { useSceneStore } = await moduleFor('stores/scenes')
 const { mergeFloor } = await moduleFor('utils/layoutMerge')
 const { itemCenter, itemFootprint, doorwayRoomPair } = await moduleFor('utils/geometry')
 const { slabGeometry, placeTags } = await moduleFor('utils/planProjection')
+const { placeControls, visibleAnchor, sliderValue, interlock, CARD_WIDTH } = await moduleFor('utils/sceneControls')
+const { needsConfirmation } = await moduleFor('utils/deviceDisplay')
 const { wallPanels, surface } = await moduleFor('utils/sceneGeometry')
 const { copyDraft, houseInput, settingsFor, moveLevel, renumber } = await moduleFor('utils/house')
 const { copyItem, readItems, importProblem } = await moduleFor('utils/itemTransfer')
@@ -1002,4 +1004,63 @@ test('重建已归档层的草稿副本时，房间、墙和门窗引用指向�
   assert.deepEqual(copy.doorways[0].roomIds, copy.rooms.map(r => r.id))
   assert.equal(copy.windows[0].roomId, copy.rooms[1].id)
   assert.equal(copy.windows[0].wallId, copy.walls[2].id)
+})
+
+test('灯罩和光斑响应色温、亮度，关灯、零亮度或离线熄灭', () => {
+  const state = (brightness, colorTemperature, power = true, online = true) =>
+    surface(lamp, { online, values: { power, brightness, colorTemperature } })
+  const warm = state(60, 2700)
+  const cool = state(60, 6500)
+  assert.notEqual(warm.color, cool.color)
+  assert.equal(warm.glow, cool.glow)
+  assert.ok(warm.glow > state(20, 2700).glow)
+  assert.equal(state(0, 2700).glow, 0)
+  assert.equal(state(85, 2700, false).glow, 0)
+  assert.equal(state(85, 6500, true, false).glow, 0)
+})
+
+test('画外、无效投影和相机背后的设备没有操作入口，重新入画后恢复', () => {
+  for (const [x, y, z] of [[-1, 2, .2], [391, 0, .5], [50, 671, .8], [200, 300, 1.01], [0, 0, -.1], [NaN, 0, .5]]) {
+    assert.equal(visibleAnchor({ x, y, z }, 390, 670), null)
+  }
+  assert.deepEqual(visibleAnchor({ x: 10, y: 60, z: .99 }, 390, 670), { x: 10, y: 60, width: 390, height: 670 })
+})
+
+test('画面四角的控件不越界，竖屏向上展开，横屏小幅旋转不来回跳', () => {
+  for (const [width, height] of [[320, 402], [390, 678], [384, 580], [780, 270], [1280, 568]]) {
+    for (const x of [4, width / 2, width - 4]) for (const y of [2, height / 2, height - 4]) {
+      const p = placeControls({ x, y, width, height }, 268, true, true)
+      assert.ok(p.x >= 0 && p.x + CARD_WIDTH * p.scale <= width)
+      assert.ok(p.y >= 0 && p.y + 268 * p.scale <= height)
+      assert.ok(p.path.startsWith('M ' + x + ' ' + y + ' C '))
+    }
+  }
+  const phone = { width: 390, height: 678, x: 332, y: 436 }
+  const desktop = { width: 1280, height: 570, x: 630, y: 317 }
+  const side = placeControls(desktop, 216, true, true).side
+  assert.equal(placeControls(phone, 216, true, true).side, 'top')
+  assert.equal(side, 'left')
+  assert.equal(placeControls({ ...desktop, x: 651 }, 216, true, true, side).side, side)
+  assert.equal(placeControls({ ...desktop, x: 50 }, 216, true, true, side).side, 'right')
+})
+
+test('标注避开模型，滑杆按能力范围取整和限幅', () => {
+  const tags = placeTags([{ x: 60, y: 160, label: '灯' }, { x: 140, y: 42, label: '门' }], 390, 600, true, 38)
+  assert.equal(tags[0].anchorY - tags[0].y, 38)
+  assert.equal(tags[1].y - tags[1].anchorY, 38)
+  const kelvin = { key: 'colorTemperature', minimum: 2700, maximum: 6500 }
+  assert.deepEqual([-.1, .51, 1.5].map(v => sliderValue(kelvin, v)), [2700, 4650, 6500])
+  assert.equal(sliderValue({ key: 'targetTemperature', minimum: 16, maximum: 30 }, .5), 23)
+  assert.equal(sliderValue({ key: 'brightness', minimum: 0, maximum: 100 }, .778), 78)
+})
+
+test('门窗互锁，打开及解锁与中文指令共用确认条件', () => {
+  for (const key of ['open', 'opening']) assert.ok(interlock(key, { locked: true }))
+  for (const values of [{ open: true }, { opening: 12 }]) assert.ok(interlock('locked', values))
+  assert.equal(interlock('locked', { opening: 0 }), '')
+  assert.equal(needsConfirmation('builtin.smart-door', 'open', true), true)
+  assert.equal(needsConfirmation('builtin.smart-door', 'locked', false), true)
+  assert.equal(needsConfirmation('builtin.motorized-window', 'opening', 40), true)
+  assert.equal(needsConfirmation('builtin.motorized-window', 'opening', 0), false)
+  assert.equal(needsConfirmation('builtin.curtain', 'opening', 50), false)
 })

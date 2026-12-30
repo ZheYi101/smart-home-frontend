@@ -10,7 +10,7 @@ import { useLayoutStore } from '@/stores/layout'
 import { useDeviceStore } from '@/stores/devices'
 import { useSessionStore } from '@/stores/session'
 import { deviceSummary } from '@/utils/deviceDisplay'
-import { locationLabel, roomCount } from '@/utils/panorama'
+import { elementLocation, locationLabel, roomCount } from '@/utils/panorama'
 import { starterPlan } from '@/utils/starterPlan'
 import type { Selection } from '@/types/layout'
 import SceneDock from './SceneDock/SceneDock.vue'
@@ -36,13 +36,7 @@ const elements = computed(() => visible.value.flatMap(floor =>
   [...floor.items, ...floor.doorways, ...floor.windows].map(item => ({ item, floor }))))
 const chosen = computed(() => elements.value.find(({ item }) =>
   item.id === selection.value?.id && item.elementKind === selection.value?.kind))
-const chosenLocation = computed(() => {
-  if (!chosen.value) return ''
-  const { item, floor } = chosen.value
-  const ids = item.elementKind === 'doorway' ? item.roomIds : [item.roomId]
-  return [floor.name, floor.rooms.filter(room => ids.includes(room.id)).map(r => r.name).join(' / ')]
-    .filter(Boolean).join(' · ')
-})
+const chosenLocation = computed(() => chosen.value ? elementLocation(chosen.value.floor, chosen.value.item) : '')
 const deviceList = computed(() => devices.deviceList.filter(d => visible.value.some(f => f.id === d.floorId)))
 const empty = computed(() => visible.value.every(f => !f.rooms.length && !f.walls.length && !f.items.length))
 const needsSetup = computed(() => preview.value || empty.value)
@@ -63,7 +57,7 @@ function changeFloor(id: string) {
 function select(target: Selection | null) {
   if (preview.value || quiet.value) return
   selection.value = target
-  panel.value = chosen.value ? 'element' : null
+  panel.value = noScene.value && chosen.value ? 'element' : null
 }
 function openDevice(id: string) {
   const record = elements.value.find(({ item }) => item.deviceId === id)
@@ -79,7 +73,11 @@ watch([() => route.query.item, () => layout.home], ([itemId, home]) => {
   if (found) select({ kind: found.item.elementKind, id: found.item.id })
   void router.replace({ name: 'home' })
 }, { immediate: true })
-watch(chosen, entry => { if (!entry && panel.value === 'element') close() })
+watch(chosen, entry => { if (!entry && selection.value) close() })
+watch(noScene, unavailable => { if (unavailable && chosen.value) panel.value = 'element' })
+watch([panel, quiet], ([open, silent]) => {
+  if (silent || (open && open !== 'element')) selection.value = null
+})
 function onEscape(event: KeyboardEvent) {
   if (event.key === 'Escape' && quiet.value) quiet.value = false
 }
@@ -94,7 +92,8 @@ onUnmounted(() => window.removeEventListener('keydown', onEscape))
   <section class="panorama" :class="{ 'panorama--quiet': quiet }" aria-label="全景首页">
     <template v-if="floors.length">
       <div class="panorama__view">
-        <Plan3D v-if="!noScene" :key="String(preview)" :floors="visible" panorama :preview="preview" :quiet="quiet"
+        <Plan3D v-if="!noScene" :key="String(preview)" :floors="visible" :has-floors="floors.length > 1" panorama :preview="preview" :quiet="quiet"
+          @details="id => router.push({ name: 'items', query: { item: id } })"
           :selection="selection" @floor="changeFloor" @pick="select" @unavailable="noScene = true" />
         <FloorOverview v-else :floors="visible" :preview="preview || quiet" @floor="changeFloor" @pick="select" />
       </div>
@@ -141,7 +140,7 @@ onUnmounted(() => window.removeEventListener('keydown', onEscape))
         </RouterLink>
       </div>
       <div v-if="layout.home" v-show="!quiet"><SceneDock /></div>
-      <p v-if="!quiet && !noScene && !needsSetup" class="panorama__guide">拖动旋转 · 滚轮缩放 · 点选设备</p>
+      <p v-if="!quiet && !noScene && !needsSetup" class="panorama__guide">拖动旋转 · 滚轮缩放 · 点设备调节</p>
     </template>
     <div v-else-if="layout.status === 'error'" class="empty">
       <p role="alert">{{ layout.error }}</p>

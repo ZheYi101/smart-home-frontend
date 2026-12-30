@@ -60,6 +60,12 @@ watch(() => route.query, query => {
   if (filters.deviceType) showFilters.value = true
 }, { immediate: true })
 
+watch(() => route.query.item, id => {
+  if (typeof id !== 'string') return
+  selectedId.value = id
+  void router.replace({ name: 'items' })
+}, { immediate: true })
+
 function reset() {
   Object.assign(filters, defaults)
   if (Object.keys(route.query).length) void router.replace({ name: 'items' })
