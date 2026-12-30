@@ -2,8 +2,10 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useLayoutStore } from '@/stores/layout'
-import { categoryLabel, inventoryFloors, inventoryRows } from '@/utils/inventory'
+import { categoryId, categoryLabel, inventoryFloors, inventoryRows } from '@/utils/inventory'
 import { capabilityLabel, valueLabel } from '@/utils/deviceDisplay'
+import PropertyFields from './PropertyFields/PropertyFields.vue'
+import { editableSchema, propertyProblem } from '@/utils/templateProperties'
 import CapabilityFields from './CapabilityFields/CapabilityFields.vue'
 import { storeToRefs } from 'pinia'
 import AppIcon from '@/components/ui/AppIcon/AppIcon.vue'
@@ -134,12 +136,31 @@ function openCreateItem(): void {
   itemDialog.value = 'create'
 }
 
+const categories = computed(() => [...new Set(itemTypes.value.map(t => categoryLabel(t.category)))])
+const appearances = computed(() => itemTypes.value.filter(t =>
+  t.id.startsWith('builtin.') && t.elementKind === itemForm.elementKind))
+const appearance = computed(() => appearances.value.find(t => t.renderKey === itemForm.renderKey &&
+  t.imageRef === itemForm.imageRef)?.id ?? '')
+function useAppearance(event: Event) {
+  const type = appearances.value.find(t => t.id === (event.target as HTMLSelectElement).value)
+  itemForm.renderKey = type?.renderKey ?? 'box'
+  itemForm.imageRef = type?.imageRef ?? '/template.svg'
+  itemForm.iconRef = type?.iconRef ?? '/template.svg'
+}
+
+function duplicateItem(type: ItemType) {
+  openEditItem(type)
+  itemForm.id = ''
+  itemForm.name = type.name + ' 副本'
+  itemDialog.value = 'create'
+}
+
 function openEditItem(type: ItemType): void {
   Object.assign(itemForm, {
     id: type.id,
     name: type.name,
     elementKind: type.elementKind,
-    category: type.category,
+    category: categoryLabel(type.category),
     widthCm: String(type.widthCm),
     depthCm: String(type.depthCm),
     heightCm: String(type.heightCm),
@@ -171,21 +192,17 @@ async function submitItem(): Promise<void> {
     dialogError.value = '请在高级设置中填写图标与图片来源。'
     return
   }
-  let configSchema: ItemType['configSchema']
-  try {
-    configSchema = JSON.parse(itemForm.configSchemaText || '{"properties": []}')
-    if (!Array.isArray(configSchema?.properties)) {
-      dialogError.value = '属性定义需要包含 properties 数组。'
-      return
-    }
-  } catch {
+  const configSchema = editableSchema(itemForm.configSchemaText)
+  if (!configSchema) {
     dialogError.value = '请检查高级设置中的属性格式。'
     return
   }
+  dialogError.value = propertyProblem(configSchema)
+  if (dialogError.value) return
   const payload = {
     elementKind: itemForm.elementKind,
     name: itemForm.name.trim(),
-    category: itemForm.category.trim() || '其他',
+    category: categoryId(itemForm.category, catalogStore.itemTypesById.get(itemForm.id)?.category) || 'other',
     widthCm,
     depthCm,
     heightCm,
@@ -346,6 +363,7 @@ function deviceTypeName(deviceTypeId?: string | null): string {
               已布置 {{ usage.items.get(type.id) }} 件
             </RouterLink>
             <span v-else class="hint">未布置</span>
+            <AppButton size="sm" variant="ghost" :aria-label="'复制模板 ' + type.name" @click="duplicateItem(type)">复制</AppButton>
             <AppButton size="sm" variant="ghost" @click="openEditItem(type)">编辑</AppButton>
             <AppButton size="sm" variant="soft" :disabled="layout.loading || layout.saving" @click="place(type)">去布置</AppButton>
           </div>
@@ -396,7 +414,10 @@ function deviceTypeName(deviceTypeId?: string | null): string {
           </label>
           <label class="field">
             分类
-            <input v-model="itemForm.category" class="input" />
+            <input v-model="itemForm.category" class="input" list="template-categories" />
+            <datalist id="template-categories">
+              <option v-for="category in categories" :key="category" :value="category" />
+            </datalist>
           </label>
         </div>
         <div class="field-row">
@@ -445,6 +466,16 @@ function deviceTypeName(deviceTypeId?: string | null): string {
             {{ capabilityLabel(cap.key) }}
           </span>
         </div>
+        <div class="catalog__appearance">
+          <span class="catalog__thumb"><img :src="itemForm.imageRef" alt="模板示意图" /></span>
+          <label class="field">三维外观与示意图
+            <select class="select" :value="appearance" @change="useAppearance">
+              <option value="">{{ itemForm.renderKey === 'box' ? '通用方形' : '自定义外观' }}</option>
+              <option v-for="t in appearances" :key="t.id" :value="t.id">{{ t.name }}</option>
+            </select>
+          </label>
+        </div>
+        <PropertyFields v-model="itemForm.configSchemaText" />
         <details class="catalog__advanced">
           <summary>高级设置 · 外观与属性</summary>
           <label v-if="itemDialog === 'create'" class="field">模板编号（留空自动生成）<input v-model="itemForm.id" class="input" /></label>

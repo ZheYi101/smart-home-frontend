@@ -4,7 +4,12 @@ import { wallLength } from '@/utils/geometry'
 const categoryLabels: Record<string, string> = {
   furniture: '家具', lighting: '照明', appliance: '电器', opening: '门窗', others: '其他', other: '其他', curtain: '窗帘',
 }
-export const categoryLabel = (category: string) => categoryLabels[category] ?? category
+export const categoryLabel = (category: string) => Object.hasOwn(categoryLabels, category) ? categoryLabels[category] : category
+export function categoryId(label: string, previous = '') {
+  const value = label.trim()
+  if (previous && categoryLabel(previous) === value) return previous
+  return Object.keys(categoryLabels).find(key => categoryLabels[key] === value) ?? value
+}
 
 /** 管理区预览本层草稿和其他楼层的已保存内容，首页和控制指令只用已保存内容。 */
 export function inventoryFloors(floors: FloorView[], base: FloorView | null, draft: FloorContents | null) {
