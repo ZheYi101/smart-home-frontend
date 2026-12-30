@@ -642,6 +642,7 @@ defineExpose({ fitView, zoom, unfinished, hasPath: computed(() => path.value.len
       @pointermove="onPointerMove"
       @pointerup="endDrag"
       @pointercancel="endDrag"
+      @lostpointercapture.self="touch.up($event)"
       @pointerleave="drawing.leave(); cursor = null"
       @wheel.prevent="onWheel"
       @contextmenu.prevent="active && ($event as PointerEvent).pointerType !== 'touch' && drawing.cancel()"

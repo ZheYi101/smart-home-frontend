@@ -14,6 +14,7 @@ import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData'
 import SceneControls from './SceneControls/SceneControls.vue'
 import { visibleAnchor, type SceneAnchor } from '@/utils/sceneControls'
 import { useMediaQuery } from '@/utils/useMediaQuery'
+import { renderCadence } from './renderCadence'
 import { useDeviceFraming } from './deviceFraming'
 import { modelData } from './models'
 import { slabGeometry, placeTags } from '@/utils/planProjection'
@@ -61,6 +62,9 @@ const footprintKey = computed(() => JSON.stringify(levels.value.map(({ floor, li
   [floor.id, floor.boundary, lift, floor.heightCm])))
 const selection = computed(() => props.selection)
 const framing = useDeviceFraming()
+const cadence = renderCadence()
+const touchScreen = useMediaQuery('(pointer: coarse)')
+function wake() { cadence.wake(performance.now()) }
 const deviceStore = useDeviceStore()
 const catalog = useCatalogStore()
 const { devices } = storeToRefs(deviceStore)
@@ -197,7 +201,10 @@ function modelPoint(item: LayoutElement) {
 function focusDevice() {
   if (!camera || !active.value) return
   const point = modelPoint(active.value.item)
-  if (point) framing.focus(camera, point)
+  if (point) {
+    wake()
+    framing.focus(camera, point)
+  }
 }
 
 function closeControl() {
@@ -568,6 +575,7 @@ function hover(target?: Selection) {
 }
 
 function applySelection(): void {
+  wake()
   for (const mesh of meshes.values()) {
     const target = mesh.metadata as Selection | undefined
     const selected = !!target && selection.value?.kind === target.kind && selection.value.id === target.id
@@ -609,9 +617,13 @@ watch(devices, applyDeviceStates, { deep: true })
 onMounted(() => {
   if (!canvas.value) return
   window.addEventListener('keydown', dismiss)
+  document.addEventListener('visibilitychange', wake)
   try {
     const element = canvas.value
-    const renderer = new Engine(element, true, { alpha: true, stencil: true })
+    // 小屏提高模型边缘的清晰度，限制高像素比手机的绘制开销。
+    const renderer = new Engine(element, true, {
+      alpha: true, stencil: true, adaptToDeviceRatio: true, limitDeviceRatio: 1.5,
+    })
     engine = renderer
     const current = new Scene(renderer)
     scene = current
@@ -625,7 +637,7 @@ onMounted(() => {
     camera.useNaturalPinchZoom = true
     camera.onAfterCheckInputsObservable.add(() => { if (camera) framing.update(camera, element.clientHeight) })
     setView(false)
-    camera.onViewMatrixChangedObservable.add(() => { fitProjection(); updateCutaway(); reproject = true })
+    camera.onViewMatrixChangedObservable.add(() => { wake(); fitProjection(); updateCutaway(); reproject = true })
     current.onAfterRenderObservable.add(projectTags)
     const daylight = new HemisphericLight('daylight', new Vector3(-.38, 1, .21), current)
     daylight.intensity = 0.99
@@ -637,7 +649,9 @@ onMounted(() => {
     let start: { id: number; x: number; y: number } | null = null
     current.onPointerObservable.add(pointerInfo => {
       const event = pointerInfo.event
+      if (pointerInfo.type === PointerEventTypes.POINTERWHEEL) wake()
       if (!(event instanceof PointerEvent)) return
+      if (event.buttons || pointerInfo.type === PointerEventTypes.POINTERDOWN) wake()
       if (pointerInfo.type === PointerEventTypes.POINTERMOVE && !event.buttons && event.pointerType === 'mouse') {
         if (!props.quiet && !props.preview) {
           const target = pointerInfo.pickInfo?.pickedMesh?.metadata as Selection | undefined
@@ -684,7 +698,8 @@ onMounted(() => {
     })
     resizeObserver.observe(element)
     renderer.runRenderLoop(() => {
-      if (!document.hidden && !unavailable.value) current.render()
+      if (document.hidden || unavailable.value) return
+      if (cadence.shouldDraw(performance.now(), mobile.value || touchScreen.value, reproject)) current.render()
     })
   } catch {
     unavailable.value = true
@@ -693,6 +708,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   window.removeEventListener('keydown', dismiss)
+  document.removeEventListener('visibilitychange', wake)
   parts.clear()
   resizeObserver?.disconnect()
   if (rebuildTimer) window.clearTimeout(rebuildTimer)
@@ -711,7 +727,7 @@ onUnmounted(() => {
 
 <template>
   <div :class="['plan-3d', { 'plan-3d--panorama': panorama, 'plan-3d--active': !!active }]">
-    <canvas ref="canvas" @pointerleave="hover()" tabindex="0" aria-label="户型三维视图"></canvas>
+    <canvas ref="canvas" @keydown="wake" @pointerleave="hover()" tabindex="0" aria-label="户型三维视图"></canvas>
     <div v-if="unavailable" class="plan-3d__fallback">
       <slot name="fallback"><p>三维视图暂时不可用，仍可切回二维视图。</p></slot>
     </div>
