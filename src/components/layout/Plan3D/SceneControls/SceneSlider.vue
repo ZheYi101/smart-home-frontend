@@ -84,7 +84,7 @@ function keydown(event: KeyboardEvent) {
       <circle :cx="offset" r="9" fill="white" stroke="#8d5b3e" stroke-width="1.4" />
       <circle :cx="offset" r="3.5" fill="var(--accent)" />
     </g>
-    <rect class="scene-slider__hit" x="10" y="18" :width="trackWidth + 24" height="32" rx="10" fill="transparent"
+    <rect class="scene-slider__hit" x="10" y="10" :width="trackWidth + 24" height="42" rx="10" fill="transparent"
       @pointerdown.prevent="start" @pointermove="move" @pointerup="finish"
       @pointercancel="cancel" @lostpointercapture="cancel" />
   </g>

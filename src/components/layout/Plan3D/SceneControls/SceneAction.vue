@@ -21,7 +21,7 @@ function activate() {
     :aria-label="label" :aria-disabled="disabled" :aria-checked="checked" :aria-pressed="selected"
     :tabindex="disabled ? -1 : 0" class="scene-action" @click.stop="activate"
     @keydown.enter.prevent.stop="activate" @keydown.space.prevent.stop="activate">
-    <rect class="scene-action__hit" :width="width" :height="height" rx="9" fill="transparent" />
+    <rect class="scene-action__hit" :width="width" :y="(height - 42) / 2" height="42" rx="9" fill="transparent" />
     <slot />
   </g>
 </template>

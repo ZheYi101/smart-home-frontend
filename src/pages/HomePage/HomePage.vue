@@ -29,6 +29,7 @@ const current = computed(() => floors.value.find(f => f.id === floorId.value)
   ?? (floors.value.length === 1 ? floors.value[0] : null))
 const visible = computed(() => current.value ? [current.value] : floors.value)
 const quiet = ref(false)
+const viewTools = ref(false)
 const noScene = ref(false)
 const panel = ref<'devices' | 'command' | 'element' | 'floors' | null>(null)
 const selection = ref<Selection | null>(null)
@@ -52,9 +53,11 @@ const Plan3D = defineAsyncComponent({
 
 function changeFloor(id: string) {
   floorId.value = id
+  viewTools.value = false
   close()
 }
 function select(target: Selection | null) {
+  viewTools.value = false
   if (preview.value || quiet.value) return
   selection.value = target
   panel.value = noScene.value && chosen.value ? 'element' : null
@@ -76,10 +79,14 @@ watch([() => route.query.item, () => layout.home], ([itemId, home]) => {
 watch(chosen, entry => { if (!entry && selection.value) close() })
 watch(noScene, unavailable => { if (unavailable && chosen.value) panel.value = 'element' })
 watch([panel, quiet], ([open, silent]) => {
+  if (silent || open) viewTools.value = false
   if (silent || (open && open !== 'element')) selection.value = null
 })
 function onEscape(event: KeyboardEvent) {
-  if (event.key === 'Escape' && quiet.value) quiet.value = false
+  if (event.key === 'Escape') {
+    quiet.value = false
+    viewTools.value = false
+  }
 }
 onMounted(() => {
   window.addEventListener('keydown', onEscape)
@@ -91,7 +98,7 @@ onUnmounted(() => window.removeEventListener('keydown', onEscape))
 <template>
   <section class="panorama" :class="{ 'panorama--quiet': quiet }" aria-label="全景首页">
     <template v-if="floors.length">
-      <div class="panorama__view">
+      <div class="panorama__view" :class="{ 'panorama__view--tools': viewTools }">
         <Plan3D v-if="!noScene" :key="String(preview)" :floors="visible" :has-floors="floors.length > 1" panorama :preview="preview" :quiet="quiet"
           @details="id => router.push({ name: 'items', query: { item: id } })"
           :selection="selection" @floor="changeFloor" @pick="select" @unavailable="noScene = true" />
@@ -103,9 +110,13 @@ onUnmounted(() => window.removeEventListener('keydown', onEscape))
             <AppIcon name="command" :size="18" /><span>中文指令</span>
           </AppButton>
           <AppButton aria-label="查看设备" title="查看设备" @click="panel = 'devices'">
-            <AppIcon name="device" :size="18" /><span>设备</span>{{ deviceList.length }}
+            <AppIcon name="device" :size="18" /><span>设备</span><b>{{ deviceList.length }}</b>
           </AppButton>
         </template>
+        <AppButton v-if="!noScene && !quiet" class="panorama__view-toggle" aria-label="视角工具" title="视角工具"
+          :aria-expanded="viewTools" aria-controls="camera-tools" @click="selection = null; viewTools = !viewTools">
+          <AppIcon :name="viewTools ? 'close' : 'panorama'" :size="19" /><span>视角</span>
+        </AppButton>
         <AppButton :aria-label="quiet ? '退出沉浸' : '沉浸浏览'" :title="quiet ? '退出沉浸' : '沉浸浏览'"
           :aria-pressed="quiet" @click="quiet = !quiet">
           <AppIcon :name="quiet ? 'close' : 'focus'" :size="18" />

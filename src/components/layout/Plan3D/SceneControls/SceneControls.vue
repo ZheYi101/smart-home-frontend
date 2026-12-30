@@ -5,7 +5,8 @@ import { useCatalogStore } from '@/stores/catalog'
 import { useDeviceStore } from '@/stores/devices'
 import type { DeviceCapability, LayoutElement } from '@/types/layout'
 import { capabilityLabel, needsConfirmation, optionLabel, valueLabel } from '@/utils/deviceDisplay'
-import { CARD_WIDTH, interlock, placeControls, type SceneAnchor } from '@/utils/sceneControls'
+import { useMediaQuery } from '@/utils/useMediaQuery'
+import { CARD_WIDTH, controlRows, interlock, placeControls, type SceneAnchor } from '@/utils/sceneControls'
 import SceneAction from './SceneAction.vue'
 import SceneSlider from './SceneSlider.vue'
 
@@ -27,8 +28,15 @@ const values = computed(() => device.value?.values ?? {})
 const capabilities = computed(() => device.value ? catalog.deviceTypesById.get(device.value.typeId)?.capabilities ?? [] : [])
 const power = computed(() => capabilities.value.find(c => c.key === 'power' && c.valueType === 'boolean'))
 const priority = ['brightness', 'colorTemperature', 'targetTemperature', 'mode', 'fanSpeed', 'opening', 'open', 'locked']
+const rank = (key: string) => priority.includes(key) ? priority.indexOf(key) : priority.length
 const rows = computed(() => capabilities.value.filter(c => c !== power.value)
-  .sort((a, b) => priority.indexOf(a.key) - priority.indexOf(b.key)))
+  .sort((a, b) => rank(a.key) - rank(b.key)))
+const compactView = useMediaQuery('(max-width: 720px), (max-height: 540px)')
+const page = ref(0)
+const pageSize = computed(() => controlRows(props.anchor.height, rows.value.length))
+const paged = computed(() => rows.value.length > pageSize.value)
+const visibleRows = computed(() => rows.value.slice(page.value * pageSize.value, (page.value + 1) * pageSize.value))
+const pages = computed(() => Math.ceil(rows.value.length / (pageSize.value || 1)))
 const busy = computed(() => !!device.value && store.pending[device.value.deviceId])
 const feedback = ref('')
 const confirm = ref<{ cap: DeviceCapability; value: unknown; label: string }>()
@@ -58,10 +66,11 @@ const status = computed(() => {
   if (power.value) return '已开启'
   return ''
 })
-const footer = computed(() => 68 + rows.value.length * 52)
+const pagerY = computed(() => 68 + pageSize.value * 52)
+const footer = computed(() => pagerY.value + (paged.value ? 42 : 0))
 const height = computed(() => footer.value + 44)
 const placement = computed<ReturnType<typeof placeControls>>(last =>
-  placeControls(props.anchor, height.value, props.panorama, props.hasFloors, last?.side))
+  placeControls(props.anchor, height.value, props.panorama, props.hasFloors, last?.side, compactView.value))
 const width = CARD_WIDTH
 
 function shorten(text: string, limit: number) {
@@ -87,6 +96,7 @@ async function send(cap: DeviceCapability, value: unknown, approved = false) {
   const result = await store.sendCommand(target.deviceId, cap.key, value)
   if (result.status !== 'succeeded') feedback.value = result.reason || (result.status === 'timed_out' ? '等待确认超时' : '操作失败')
 }
+watch([pageSize, pages], () => { page.value = 0; confirm.value = undefined })
 watch(() => device.value?.version, () => { confirm.value = undefined; feedback.value = '' })
 onMounted(() => body.value?.focus({ preventScroll: true }))
 </script>
@@ -116,11 +126,11 @@ onMounted(() => body.value?.focus({ preventScroll: true }))
           <rect x="6" y="8" width="42" height="24" rx="12" :fill="values.power ? 'var(--accent)' : '#b9b0a7'" />
           <circle :cx="values.power ? 36 : 18" cy="20" r="9" fill="white" />
         </SceneAction>
-        <SceneAction :x="235" :y="12" :width="36" :height="40" :label="element.deviceId ? '收起控制' : '收起信息'" @activate="emit('close')">
+        <SceneAction :x="235" :y="12" :width="44" :height="40" :label="element.deviceId ? '收起控制' : '收起信息'" @activate="emit('close')">
           <g transform="translate(10 12)"><AppIcon name="close" :size="16" /></g>
         </SceneAction>
         <path d="M18 62H262" stroke="#eae2d9" />
-        <g v-for="(cap, index) in rows" :key="cap.key" :transform="'translate(0 ' + (68 + index * 52) + ')'">
+        <g v-for="(cap, index) in visibleRows" :key="cap.key" :transform="'translate(0 ' + (68 + index * 52) + ')'">
           <SceneSlider v-if="cap.writable && cap.valueType === 'number' && cap.minimum != null && cap.maximum != null && cap.maximum > cap.minimum"
             :capability="cap" :value="Number(values[cap.key] ?? cap.minimum)" :disabled="disabled(cap) || !!confirm"
             @change="send(cap, $event)" />
@@ -147,6 +157,15 @@ onMounted(() => body.value?.focus({ preventScroll: true }))
             </SceneAction>
           </template>
         </g>
+        <g v-if="paged" :transform="'translate(0 ' + pagerY + ')'">
+          <SceneAction :x="15" :y="1" :width="90" :height="40" label="上一组" :disabled="page === 0 || !!confirm" @activate="page--">
+            <text x="45" y="25" text-anchor="middle" class="active">上一组</text>
+          </SceneAction>
+          <text x="140" y="26" text-anchor="middle" class="scene-controls__status">{{ page + 1 }} / {{ pages }}</text>
+          <SceneAction :x="175" :y="1" :width="90" :height="40" label="下一组" :disabled="page >= pages - 1 || !!confirm" @activate="page++">
+            <text x="45" y="25" text-anchor="middle" class="active">下一组</text>
+          </SceneAction>
+        </g>
         <g :transform="'translate(0 ' + footer + ')'" role="status" aria-live="polite">
           <template v-if="confirm">
             <text x="16" y="24">{{ confirm.label }}？</text>
@@ -161,14 +180,14 @@ onMounted(() => body.value?.focus({ preventScroll: true }))
           </template>
           <template v-else>
             <text x="18" y="24" class="scene-controls__status" :class="{ active: feedback }">
-              <title>{{ status }}</title>{{ shorten(status, element.deviceId ? (feedback ? 20 : 9) : 26) }}
+              <title>{{ status }}</title>{{ shorten(status, element.deviceId ? (feedback ? (panorama ? 13 : 20) : 8) : 26) }}
             </text>
             <SceneAction v-if="element.deviceId && !feedback && !busy && device?.online" :x="panorama ? 114 : 188"
               :y="2" :width="70" :height="34" :label="focused ? '回到原视角' : '近看设备'" @activate="emit('focus')">
               <g transform="translate(9 10)"><AppIcon :name="focused ? 'reset' : 'focus'" :size="15" /></g>
               <text x="29" y="21" class="scene-controls__status">{{ focused ? '还原' : '近看' }}</text>
             </SceneAction>
-            <SceneAction v-if="element.deviceId && panorama && !feedback" :x="185" :y="2" :width="85" :height="34" label="查看设备详情" @activate="emit('details')">
+            <SceneAction v-if="element.deviceId && panorama" :x="185" :y="2" :width="85" :height="34" label="查看设备详情" @activate="emit('details')">
               <text x="10" y="21" class="active">设备详情</text>
               <g transform="translate(62 10)" class="scene-controls__icon"><AppIcon name="next" :size="14" /></g>
             </SceneAction>

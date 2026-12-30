@@ -70,12 +70,43 @@
 .scene-history { margin: 18px 0 10px; }
 @media (max-width: 720px), (max-height: 540px) {
   .dock {
-    bottom: max(10px, env(safe-area-inset-bottom));
-    &__bar { padding: 4px; border-radius: 17px; }
-    &__bar .app-button { flex-direction: column; gap: 3px; padding: 4px clamp(7px, 3vw, 18px); border-radius: 12px; }
-    &__icon { height: 28px; width: 28px; }
+    bottom: calc(10px + env(safe-area-inset-bottom));
+    width: min(422px, calc(100% - 24px));
+    &__bar { padding: 5px; border-radius: 21px; gap: 0; }
+    &__bar .app-button { flex: 1; flex-direction: column; gap: 3px; padding: 4px 2px; border-radius: 15px; min-height: 60px; }
+    &__icon { height: 32px; width: 32px; }
+    &__label { max-width: 100%; }
     &__rule { margin-inline: 0; }
     &__label { text-align: center; strong { font-size: 12px; max-width: 5em; } small { display: none; } }
-    &__bar .dock__more { padding-inline: 6px; gap: 8px; }
+    &__bar .dock__more { padding-inline: 2px; gap: 9px; font-size: 12px; }
+    &__status { width: 100%; font-size: 12px; }
+    &__status > span { flex: 1; }
+    &__bar:not(:has(.dock__rule)) { width: 110px; margin-inline: auto; }
   }
+}
+
+@media (max-height: 540px) and (orientation: landscape) and (min-width: 480px) {
+  .dock {
+    bottom: max(6px, env(safe-area-inset-bottom));
+    top: 54px;
+    left: max(8px, env(safe-area-inset-left));
+    transform: none;
+    width: 64px;
+    display: flex;
+    align-items: center;
+    &__bar { width: 100%; max-height: 100%; flex-direction: column; padding: 3px; border-radius: 18px; }
+    &__bar .app-button {
+      width: 100%;
+      padding: 2px 0;
+      gap: 1px;
+      min-height: min(56px, max(40px, calc((100dvh - 140px) / 4)));
+    }
+    &__bar .dock__more { gap: 4px; }
+    &__icon { width: 25px; height: 25px; }
+    &__rule { height: 1px; width: 28px; border: none; background: var(--line); margin-block: 2px; }
+    &__status { position: absolute; width: max-content; max-width: 55vw; left: 70px; bottom: 0; margin: 0; }
+  }
+}
+@media (max-height: 340px) and (orientation: landscape) and (min-width: 480px) {
+  .dock__icon, .dock__more > svg { display: none; }
 }

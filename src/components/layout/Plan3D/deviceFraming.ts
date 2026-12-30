@@ -2,7 +2,7 @@ import { shallowRef } from 'vue'
 import type { ArcRotateCamera } from '@babylonjs/core/Cameras/arcRotateCamera'
 import { Camera } from '@babylonjs/core/Cameras/camera'
 import { Vector2, type Vector3 } from '@babylonjs/core/Maths/math.vector'
-import type { SceneAnchor } from '@/utils/sceneControls'
+import { framingOffset, type SceneAnchor } from '@/utils/sceneControls'
 
 function viewpoint(camera: ArcRotateCamera) {
   const { alpha, beta, radius, target } = camera
@@ -24,22 +24,23 @@ function move(camera: ArcRotateCamera, next: ReturnType<typeof viewpoint>) {
 export function useDeviceFraming() {
   const previous = shallowRef<ReturnType<typeof viewpoint>>()
   const motion = window.matchMedia('(prefers-reduced-motion: reduce)')
-  let shift = 0
-  let goal = 0
+  const shift = new Vector2()
+  const goal = new Vector2()
   let framing = true
 
   function reset(camera: ArcRotateCamera) {
     camera.stopInterpolation()
     camera.targetScreenOffset.set(0, 0)
     previous.value = undefined
-    shift = goal = 0
+    shift.set(0, 0)
+    goal.set(0, 0)
     framing = true
   }
 
   function leave(camera: ArcRotateCamera) {
     if (previous.value) move(camera, previous.value)
     previous.value = undefined
-    goal = 0
+    goal.set(0, 0)
     framing = true
   }
 
@@ -54,21 +55,22 @@ export function useDeviceFraming() {
     }
   }
 
-  // 竖屏和分屏只在点选时给上方留出操作空间。设备靠近底部时不再往下移。
   function frame(anchor: SceneAnchor) {
     if (!framing) return
     framing = false
-    if (anchor.width < 600 && anchor.height > anchor.width * .8) {
-      goal = Math.max(0, Math.min(110, anchor.height * .17, anchor.height - anchor.y + shift - 90))
-    }
+    const offset = framingOffset({ ...anchor, x: anchor.x - shift.x, y: anchor.y - shift.y })
+    goal.set(offset.x, offset.y)
   }
 
   function update(camera: ArcRotateCamera, height: number) {
-    if (!height || (!shift && !goal)) return
+    if (!height || (!shift.x && !shift.y && !goal.x && !goal.y)) return
     const dt = camera.getEngine().getDeltaTime()
-    shift = motion.matches || Math.abs(goal - shift) < .5 ? goal : shift + (goal - shift) * (1 - Math.exp(-dt / 65))
+    const t = motion.matches ? 1 : 1 - Math.exp(-dt / 65)
+    shift.x = Math.abs(goal.x - shift.x) < .5 ? goal.x : shift.x + (goal.x - shift.x) * t
+    shift.y = Math.abs(goal.y - shift.y) < .5 ? goal.y : shift.y + (goal.y - shift.y) * t
     const span = camera.mode === Camera.ORTHOGRAPHIC_CAMERA ? .8 : 2 * Math.tan(camera.fov / 2)
-    camera.targetScreenOffset.y = -shift * camera.radius * span / height
+    const ratio = camera.radius * span / height
+    camera.targetScreenOffset.set(shift.x * ratio, -shift.y * ratio)
   }
 
   return { previous, reset, leave, focus, frame, update }

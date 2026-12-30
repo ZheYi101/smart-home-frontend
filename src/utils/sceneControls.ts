@@ -19,16 +19,39 @@ export function visibleAnchor(point: { x: number; y: number; z: number }, width:
 
 export const CARD_WIDTH = 280
 
+/** 矮屏给控制卡横向留位。竖屏给上方留位，底部仍能看到选中的设备。 */
+export function framingOffset({ x, y, width, height }: SceneAnchor) {
+  if (width < 600 && height > width * .8) {
+    const desired = Math.max(0, 326 - y, Math.min(110, height * .17))
+    return { x: 0, y: Math.max(0, Math.min(desired, height - y - 64)) }
+  }
+  if (width < 640) {
+    const gap = Math.min(CARD_WIDTH + 36, width - 58)
+    return { x: x < width / 2 ? Math.min(0, width - gap - x) : Math.max(0, gap - x), y: 0 }
+  }
+  return { x: 0, y: 0 }
+}
+
+/** 控件主体按 52px 行高排版。短屏或自定义能力较多时分页，保留手指操作空间。 */
+export function controlRows(height: number, count: number) {
+  if (count <= 2 || (count <= 3 && height >= 288) || (count === 4 && height >= 400)) return count
+  if (height < 254) return 1
+  if (height < 380) return 2
+  return height < 550 ? 3 : 4
+}
+
 /** 横屏优先向房屋外侧展开，窄屏沿竖向排布。已有方向放得下时保持，避免转动镜头时左右跳动。 */
-export function placeControls(anchor: SceneAnchor, cardHeight: number, panorama: boolean, hasFloors: boolean, last?: Side) {
+export function placeControls(anchor: SceneAnchor, cardHeight: number, panorama: boolean, hasFloors: boolean, last?: Side, compact?: boolean) {
   const { x, y, width, height } = anchor
-  const mobile = width <= 720 || height < 360
+  const mobile = compact ?? (width <= 720 || height < 360)
   const portrait = width < 600 && height > width * .8
   const left = panorama && hasFloors && width > 840 && height >= 410 ? 138 : 10
   const right = width - (panorama && !mobile ? Math.min(106, width * .027 + 62) : 10)
-  const top = panorama ? mobile ? 20 : 72 : 54
-  const bottom = height - (panorama && mobile ? 54 : panorama ? 10 : 42)
-  const scale = Math.max(.1, Math.min(1, (right - left) / CARD_WIDTH, (bottom - top) / cardHeight))
+  const top = panorama ? mobile ? 10 : 72 : height < 420 ? 10 : 54
+  const bottom = height - 10
+  const fitX = (Math.max(x - left, right - x) - 20) / CARD_WIDTH
+  const fitY = (Math.max(y - top, bottom - y) - 20) / cardHeight
+  const scale = Math.max(.1, Math.min(1, (right - left) / CARD_WIDTH, (bottom - top) / cardHeight, Math.max(fitX, fitY)))
   const w = CARD_WIDTH * scale
   const h = cardHeight * scale
   const space = { left: x - left - w, right: right - x - w, top: y - top - h, bottom: bottom - y - h }
@@ -36,7 +59,7 @@ export function placeControls(anchor: SceneAnchor, cardHeight: number, panorama:
   const farSide = nearSide === 'left' ? 'right' : 'left'
   const order: Side[] = portrait ? ['top', 'bottom', nearSide, farSide] : [nearSide, farSide, 'top', 'bottom']
   const keep = last && space[last] >= 24 && (portrait ? last === 'top' : last === 'left' || last === 'right')
-  const side = keep ? last : order.find(d => space[d] >= (portrait ? 18 : 42))
+  const side = keep ? last : order.find(d => space[d] >= 19)
     ?? order.reduce((a, b) => space[a] > space[b] ? a : b)
   const gap = Math.min(portrait ? 118 : 56, Math.max(16, space[side]))
   const horizontal = side === 'left' || side === 'right'

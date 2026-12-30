@@ -80,3 +80,12 @@
   .app-button { transition: none; }
   .app-button__progress { animation: none; }
 }
+
+@media (max-width: 760px), (pointer: coarse) {
+  .app-button {
+    min-height: 44px;
+    font-size: 14px;
+    &--icon { width: 44px; }
+    &--sm { min-height: 40px; font-size: 13px; }
+  }
+}

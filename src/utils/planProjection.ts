@@ -58,7 +58,8 @@ export function placeTags<T extends { x: number; y: number; label: string }>(
   return targets.map(target => {
     const textWidth = compact ? 0 : Array.from(target.label).reduce((total, char) =>
       total + (/[^\x00-\xff]/.test(char) ? 12 : 7), 0)
-    const half = compact ? 13 : Math.min(176, textWidth + 36, Math.max(1, width - 10)) / 2
+    const touch = lift >= 40
+    const half = compact ? (touch ? 17 : 14) : Math.min(176, textWidth + 36, Math.max(1, width - 10)) / 2
     const left = half + 5
     const right = width - left
     const origin = Math.max(left, Math.min(right, target.x))
@@ -67,18 +68,28 @@ export function placeTags<T extends { x: number; y: number; label: string }>(
     const home = Math.min(maxY, Math.max(minY, target.y - lift < minY ? target.y + lift : target.y - lift))
     let x = origin
     let y = home
-    // 小圆点优先在模型附近上下或左右错开，保留引线指向原始投影。
-    search: for (let offset = 0; offset <= limit; offset += 35) {
-      for (const [dx, dy] of directions) {
+    // 给可点的模型本体也留空间，防止门锁图标挡住邻近的灯或空调。
+    const spacing = touch ? 46 : 35
+    const clearance = touch ? 28 : 21
+    let fallback: { x: number; y: number } | undefined
+    search: for (let offset = 0; offset <= limit; offset += spacing) {
+      for (const [dx, dy] of offset === 0 ? [[0, 0]] : directions) {
         const cx = origin + offset * dx
         const cy = home + offset * dy
         if (cx < left || cx > right || cy < minY || cy > maxY) continue
-        if (placed.some(p => Math.abs(p.x - cx) < p.half + half + 5 && Math.abs(p.y - cy) < 34)) continue
+        if (placed.some(p => Math.abs(p.x - cx) < Math.max(p.half + half + 5, spacing - 1) && Math.abs(p.y - cy) < spacing - 1)) continue
+        if (lift > 0 && targets.some(other => Math.abs(other.x - cx) < Math.max(half + 7, clearance) &&
+          Math.abs(other.y - cy) < clearance)) {
+          fallback ??= { x: cx, y: cy }
+          continue
+        }
         x = cx
         y = cy
+        fallback = undefined
         break search
       }
     }
+    if (fallback) ({ x, y } = fallback)
     placed.push({ x, y, half })
     return { ...target, anchorX: target.x, anchorY: target.y, x, y }
   })

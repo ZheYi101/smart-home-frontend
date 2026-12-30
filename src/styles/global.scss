@@ -167,3 +167,31 @@ textarea:focus-visible, summary:focus-visible, [tabindex]:focus-visible {
   text-align: center;
 }
 
+
+// 手机输入时保持系统缩放可用，避免在聚焦小字号输入框时来回放大。
+html { -webkit-text-size-adjust: 100%; }
+html:has(dialog[open]) { overflow: hidden; }
+button, a, select, summary, input[type=checkbox], [role=button] {
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+.app-page, .app-page > *, .panel, .panel__head, .input, .select, .textarea { min-width: 0; }
+.hint, .notice, .panel__title { overflow-wrap: anywhere; }
+@media (max-width: 760px), (pointer: coarse) {
+  .app-page {
+    padding: 12px max(12px, env(safe-area-inset-right)) calc(20px + env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+    gap: 12px;
+  }
+  .field { font-size: 13px; }
+  input.input, select.select, textarea.textarea { font-size: 16px; min-height: 44px; }
+  input[type=checkbox], input[type=radio] { width: 19px; height: 19px; flex-shrink: 0; margin: 0; }
+  .hint, .notice { font-size: 13px; }
+  .pill { font-size: 12px; }
+  .panel__head { padding: 12px; flex-wrap: wrap; }
+  .panel__title { font-size: 15px; }
+  .empty { padding: 25px 12px; }
+  .field-row { gap: 8px; }
+}
+@media (max-width: 350px) {
+  .field-row { grid-template-columns: minmax(0, 1fr); }
+}
