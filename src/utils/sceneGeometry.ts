@@ -39,13 +39,14 @@ function lampColor(kelvin: unknown) {
   return '#' + stops[i].map((v, j) => Math.round(v + (stops[i + 1][j] - v) * t).toString(16).padStart(2, '0')).join('')
 }
 
-export function surface(element: LayoutElement, state?: DeviceSnapshot) {
-  const custom = element.properties.color
-  let color = typeof custom === 'string' && /^#[0-9a-f]{6}$/i.test(custom) ? custom : defaults[element.elementKind]
+export function surface(element: LayoutElement, state?: DeviceSnapshot, colorKey = 'color') {
+  const custom = element.properties[colorKey]
+  let color = defaults[element.elementKind]
   if (element.itemTypeId === 'builtin.bed') color = '#F6ECD8'
   if (element.itemTypeId === 'builtin.dining-table') color = '#BF936C'
   if (element.itemTypeId === 'builtin.air-conditioner') color = '#D2D9DF'
   if (element.itemTypeId === 'builtin.curtain') color = '#A8C7C4'
+  if (typeof custom === 'string' && /^#[0-9a-f]{6}$/i.test(custom)) color = custom
   const key = element.deviceId ? 'device:' + element.deviceId : 'static:' + color
   let glow = 0
   if (state && !state.online) color = '#8B847B'
@@ -62,4 +63,29 @@ export function surface(element: LayoutElement, state?: DeviceSnapshot) {
     else if (locked === true) color = '#946449'
   }
   return { key, color, glow }
+}
+
+/** 窗扇在两条轨道内重叠，100% 表示活动扇完全推到固定扇后。 */
+export function slidingPanels(percent: number) {
+  const amount = clampValue(percent, 0, 100) / 100
+  return [{ x: -.232, z: -.19 }, { x: .232 - amount * .464, z: .19 }]
+}
+
+/** 对开帘收拢后仍保留两侧布料和固定上轨。 */
+export function pleats(percent: number) {
+  const width = (1 - .84 * clampValue(percent, 0, 100) / 100) / 16
+  return Array.from({ length: 16 }, (_, i) => ({
+    width, x: i < 8 ? -.5 + (i + .5) * width : .5 - (15.5 - i) * width,
+  }))
+}
+
+/** 门扇绕铰链转。角度使用 Babylon 绕 Y 轴的方向，坐标单位是米。 */
+export function doorPose(x: number, z: number, width: number, angle: number, side: number, open: boolean) {
+  if (!open) return { x, z, angle }
+  const rotation = angle - side * 78 * Math.PI / 180
+  return {
+    x: x + width / 2 * (Math.cos(rotation) - Math.cos(angle)),
+    z: z - width / 2 * (Math.sin(rotation) - Math.sin(angle)),
+    angle: rotation,
+  }
 }
