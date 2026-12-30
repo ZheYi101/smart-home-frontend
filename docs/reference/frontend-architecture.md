@@ -2,7 +2,7 @@
 
 [文档索引](../README.md) · [UI 风格](ui-style.md)
 
-前端采用 Vue 3、TypeScript、Vite、Vue Router 和 Pinia。SVG 负责绘制和编辑二维户型，Babylon.js 负责三维预览。每个登录账号有独立住宅、模板、设备和场景，住宅可有多层。按房间启用并复查环境联动，首页和清单可用本地中文规则控制一台设备。
+前端采用 Vue 3、TypeScript、Vite、Vue Router 和 Pinia。SVG 负责绘制和编辑二维户型，Babylon.js 负责三维预览。每个登录账号有独立住宅、模板、设备和场景，住宅可有多层。按房间启用并复查环境联动，首页和清单可用本地中文规则控制一台设备。扫地机器人在首页面板与二维画布上实时显示位置、朝向、电量与轨迹。
 
 ## 1 页面与导航
 
@@ -10,9 +10,9 @@
 
 | 路由 | 页面与操作 | 角色 | 对应需求 |
 | --- | --- | --- | --- |
-| `/` | 全景首页。全屋与单层、视角、设备列表与控制、中文指令、全屋场景、房间联动和运行详情 | 已登录用户 | F1、F4、F5、E1 |
+| `/` | 全景首页。全屋与单层、视角、设备列表与控制、中文指令、全屋场景、房间联动、清扫机器人和运行详情 | 已登录用户 | F1、F4、F5、E1、E2 |
 | `/manage/items` | 物品与设备。跨层清单、筛选、定位、控制、编辑、复制、删除和导入导出 | 已登录用户 | F1、F2、F4 |
-| `/manage/plan?floor=…` | 户型设计。多层设置、手绘、拍照画房、资源库、检查器及 2D/3D 分屏 | 住宅所有者 | F2、F3 |
+| `/manage/plan?floor=…` | 户型设计。多层设置、手绘、拍照画房、资源库、检查器及 2D/3D 分屏；二维画布叠加机器人位置、朝向、轨迹与规划路径 | 住宅所有者 | F2、F3、E2 |
 | `/manage/catalog` | 模板库。维护物品模板、实例属性和设备能力，查看已布置实例并跳转布置 | 住宅所有者 | F2 |
 | `/manage/scenes` | 场景与环境。编辑场景，查看运行步骤，注入模拟读数，查看温控依据 | 住宅所有者 | F5、E1 |
 | `/account` | 账号、AI 识图设置、退出登录或退出并注册新账号 | 已登录用户 | F1 |
@@ -50,6 +50,7 @@ flowchart LR
     Layout["Pinia 户型快照与编辑草稿"]
     Devices["Pinia 设备确认状态与命令"]
     Scenes["Pinia 场景运行与环境数据"]
+    Robots["Pinia 机器人状态、轨迹与规划预览"]
     API["同源 REST 客户端"]
     WS["同源 WebSocket 客户端"]
     Backend["FastAPI 应用接口"]
@@ -58,13 +59,16 @@ flowchart LR
     Routes --> Scenes
     Views --> Layout
     Views --> Devices
+    Views --> Robots
     Layout --> API
     Devices --> API
     Scenes --> API
+    Robots --> API
     API --> Backend
     WS --> Backend
     WS -. "推送状态" .-> Devices
     WS -. "运行进度" .-> Scenes
+    WS -. "机器人状态" .-> Robots
 ```
 
 | 职责 | 目录或模块 | 所有权与约束 |
@@ -73,7 +77,7 @@ flowchart LR
 | 户型编辑 | `src/pages/PlanPage/` | SVG 渲染、指针坐标转换、吸附、选取。绘图组件向草稿提交编辑意图 |
 | 全景与 3D 预览 | `src/pages/HomePage/`、`src/components/layout/Plan3D/` | 动态加载 Babylon.js，集中维护相机、图元映射、状态表现、尺寸变化及资源清理 |
 | 属性、目录、设备与场景 | `src/pages/`、`src/components/<领域>/` | 根据模板元数据组装控件，设备控制面板在平面图、全景和清单复用 |
-| 数据状态 | `src/stores/` | `session` 管会话和角色，`layout` 管保存版本和草稿，`catalog` 管类型，`devices` 管确认状态和待返回命令，`scenes` 管运行与环境摘要 |
+| 数据状态 | `src/stores/` | `session` 管会话和角色，`layout` 管保存版本和草稿，`catalog` 管类型，`devices` 管确认状态和待返回命令，`scenes` 管运行与环境摘要，`robots` 管机器人位置、轨迹、覆盖率与规划预览 |
 | 通信与类型 | `src/services/`、`src/types/` | 统一请求、事件解析和错误归一。协议字段和枚举与后端设计同源 |
 
 页面根据 URL 和草稿标记决定如何恢复显示。视图类型、当前选择、相机角度、SVG 缩放与面板开合是界面状态。Pinia 只保存可序列化的业务数据和必要的界面状态，Babylon.js 的场景和网格由三维组件持有。
@@ -132,7 +136,9 @@ flowchart LR
 | `PUT /api/env/rooms/{roomId}/automation` | 保存当前房间的启用状态、规则、阈值和接管时长，按版本处理冲突 |
 | `GET /api/env/rooms/{roomId}/history` | 查看最近 20 个样本及当时的阈值、执行结果和原因 |
 | `POST /api/env/rooms/{roomId}/devices/{deviceId}/resume` | 用确认版本提前交回自动控制，只重算该设备 |
-| `/ws/state` | 接收 `device.state`、`device.command`、`scene.run`、`env.updated`、`temperature.session`、`simulation.changed` 和 `workspace.changed`。WebSocket 不通时用 REST 补查 |
+| `GET /api/robots`、`GET /api/robots/{deviceId}` | 读取机器人位置、朝向、电量、状态、覆盖率和轨迹，供清扫面板与二维画布使用 |
+| `POST /api/robots/{deviceId}/plan`、`POST /api/robots/{deviceId}/commands` | 预览栅格覆盖路径与不可达反馈；提交 `start`、`pause`、`resume`、`stop`、`dock` |
+| `/ws/state` | 接收 `device.state`、`device.command`、`scene.run`、`env.updated`、`temperature.session`、`robot.state`、`simulation.changed` 和 `workspace.changed`。WebSocket 不通时用 REST 补查 |
 | `GET /api/vision/providers`、`GET/POST /api/vision/local-model` | 查询可选服务、读取本地模型状态或请求首次下载 |
 | `POST /api/vision/recognize` | 向后端提交本地模型或外部 API 单次识别，返回候选房间和物品 |
 
@@ -161,6 +167,13 @@ flowchart LR
 手动动作只暂停该设备。接管默认 10 分钟，可改为 1～120 分钟。倒计时只负责显示，恢复由服务端执行。读取数据依次核对规则版本、快照时间和样本 ID，避免旧响应覆盖新决定。断线时补查设备状态。自动温控会话优先于除湿，无人关闭优先于温控，手动接管优先于上述策略。离家编辑器可按需补入未覆盖的灯、空调与窗帘，已有动作不重写，门窗锁不自动加入。
 
 中文指令支持识别楼层、房间、设备、开关、亮度、开合、模式与温度。浏览器本地规则只生成预览。控制前按可写能力、数值范围和选项检查，重名必选，敏感操作二次确认，发送前重查设备。最终由同一设备命令接口鉴权与确认。
+
+### 清扫机器人与覆盖路径
+
+- 首页顶栏「清扫」打开 [RobotCleaning](../../src/components/scenes/RobotCleaning/RobotCleaning.vue)，按当前楼层优先显示机器人，可切换多台。面板展示状态、电量、坐标、朝向、覆盖率与最近一次消息，按钮随状态提供开始清扫、暂停、继续、停止、回充和预览路径。
+- [二维画布](../../src/pages/PlanPage/Plan2D/Plan2D.vue)在房间、墙体、门窗和家具之上叠加机器人图层：剩余路径为陶橙虚线，已走轨迹为绿色实线，本体圆点带朝向箭头与电量标签，整层不接收指针事件，不影响原有绘制、拖动与选择。
+- [机器人仓库](../../src/stores/robots.ts)复用设备长连接订阅 `robot.state`，按 `version` 过滤迟到快照；加载时整体替换当前账号列表，切换账号或移除机器人后不残留旧状态。规划预览单独存放，不影响运行中的路径。
+- 机器人能力在设备元数据中全部只读，设备控制面板和场景编辑器只展示状态（状态值与电量显示为中文），启停统一走机器人命令接口。离开页面不终止服务端任务，返回后重新加载即可继续查看。
 
 ## 5 联调与验收顺序
 

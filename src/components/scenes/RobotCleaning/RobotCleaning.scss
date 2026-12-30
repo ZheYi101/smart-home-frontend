@@ -1,0 +1,93 @@
+.robot-cleaning {
+  display: grid;
+  gap: 14px;
+  color: var(--ink);
+
+  &__choose {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  &__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+
+    strong { font-size: 16px; }
+    small { display: block; color: var(--muted); }
+  }
+
+  &__status {
+    margin-left: 10px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--surface);
+    color: var(--muted);
+    font-size: 12px;
+
+    &--cleaning, &--charging { background: #e3f3e8; color: #236b3c; }
+    &--unreachable { background: #fbe9e3; color: var(--danger); }
+    &--paused, &--returning { background: #fdf0dc; color: #9a5b16; }
+  }
+
+  &__offline { color: var(--danger); }
+  &__battery { font-size: 13px; color: var(--muted); }
+
+  &__meter {
+    height: 8px;
+    border-radius: 999px;
+    background: var(--surface);
+    overflow: hidden;
+
+    span {
+      display: block;
+      height: 100%;
+      background: #3f8f5b;
+      transition: width .2s ease;
+    }
+  }
+
+  &__facts {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+    gap: 8px;
+    margin: 0;
+
+    div {
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: var(--surface);
+    }
+    dt { font-size: 12px; color: var(--muted); }
+    dd { margin: 2px 0 0; font-size: 14px; font-weight: 600; }
+  }
+
+  &__message {
+    margin: 0;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--surface);
+    font-size: 13px;
+    color: var(--muted);
+  }
+
+  &__plan {
+    display: grid;
+    gap: 4px;
+    padding: 8px 10px;
+    border: 1px dashed var(--line);
+    border-radius: 8px;
+    font-size: 13px;
+    small { color: var(--muted); }
+    .robot-cleaning__bad { color: var(--danger); }
+  }
+
+  &__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+}

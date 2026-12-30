@@ -29,7 +29,7 @@ const { acceptsReading, isStale, presetSample, ruleError, duration } = await mod
 const { missingAwayDevices, awayTarget } = await moduleFor('utils/awayActions')
 const { editableSchema, propertyKind, propertyOptions, propertyProblem } = await moduleFor('utils/templateProperties')
 const { placementHints } = await moduleFor('utils/layoutHints')
-const { needsConfirmation, deviceSummary } = await moduleFor('utils/deviceDisplay')
+const { needsConfirmation, deviceSummary, valueLabel } = await moduleFor('utils/deviceDisplay')
 const { wallPanels, surface, doorPose, slidingPanels, pleats } = await moduleFor('utils/sceneGeometry')
 const { copyDraft, houseInput, settingsFor, moveLevel, renumber } = await moduleFor('utils/house')
 const { copyItem, readItems, importProblem } = await moduleFor('utils/itemTransfer')
@@ -1369,6 +1369,9 @@ test('空调除湿和送风不展示无效的目标温度，异常开锁状态�
   assert.equal(display('dry'), '开 · 除湿')
   assert.equal(display('fan'), '开 · 送风')
   assert.equal(display('cool'), '开 · 制冷25°C')
+  assert.equal(deviceSummary({ online: true, values: { power: true, batteryPercent: 87.6 } }), '开 · 电量 88%')
+  assert.equal(valueLabel({ key: 'batteryPercent', unit: '%' }, 87.6), '88%')
+  assert.equal(valueLabel({ key: 'status' }, 'cleaning'), '清扫中')
   assert.equal(interlock('locked', { locked: true, opening: 10 }), '')
 })
 

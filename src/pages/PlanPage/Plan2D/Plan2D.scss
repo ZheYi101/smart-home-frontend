@@ -290,3 +290,46 @@
   pointer-events: bounding-box;
   cursor: grab;
 }
+
+.plan2d__robots {
+  .plan2d__robot-path {
+    fill: none;
+    stroke: #a74424;
+    stroke-width: 1.4;
+    stroke-dasharray: 5 4;
+    stroke-linecap: round;
+    opacity: .55;
+    vector-effect: non-scaling-stroke;
+  }
+  .plan2d__robot-trail {
+    fill: none;
+    stroke: #3f8f5b;
+    stroke-width: 2.2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    opacity: .85;
+    vector-effect: non-scaling-stroke;
+  }
+  .plan2d__robot-body {
+    fill: #3f8f5b;
+    stroke: #fffefa;
+    stroke-width: 2.5;
+    vector-effect: non-scaling-stroke;
+  }
+  .plan2d__robot-heading {
+    fill: none;
+    stroke: #fffefa;
+    stroke-width: 2.2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    vector-effect: non-scaling-stroke;
+  }
+  .plan2d__robot-label {
+    fill: #236b3c;
+    font-weight: 700;
+    paint-order: stroke;
+    stroke: #fffefa;
+    stroke-width: 3px;
+    vector-effect: non-scaling-stroke;
+  }
+}

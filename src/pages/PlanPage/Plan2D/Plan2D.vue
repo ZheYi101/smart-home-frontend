@@ -4,6 +4,7 @@ import { touchViewport, type ViewBox } from './touchViewport'
 import { storeToRefs } from 'pinia'
 import { useCatalogStore } from '@/stores/catalog'
 import { useDeviceStore } from '@/stores/devices'
+import { useRobotStore } from '@/stores/robots'
 import { useSessionStore } from '@/stores/session'
 import { deviceSummary } from '@/utils/deviceDisplay'
 import { useLayoutStore } from '@/stores/layout'
@@ -63,7 +64,8 @@ const session = useSessionStore()
 const store = useLayoutStore()
 const catalogStore = useCatalogStore()
 const deviceStore = useDeviceStore()
-const { boundary, rooms, walls, doorways, windows, items, selection } = storeToRefs(store)
+const robotStore = useRobotStore()
+const { boundary, rooms, walls, doorways, windows, items, selection, floor } = storeToRefs(store)
 
 const svg = ref<SVGSVGElement | null>(null)
 const viewBox = ref<ViewBox>({ x: -100, y: -100, width: 1000, height: 800 })
@@ -612,8 +614,23 @@ function isSelected(kind: string, id: string): boolean {
 watch(() => props.armedType, drawing.reset)
 watch(() => JSON.stringify([store.floor?.id, boundary.value]), fitView)
 
+const activeRobots = computed(() => robotStore.forFloor(floor.value?.id))
+const robotLines = computed(() => activeRobots.value.map(robot => ({
+  deviceId: robot.deviceId,
+  name: robot.name,
+  status: robot.status,
+  battery: Math.round(robot.batteryPercent),
+  xCm: robot.xCm,
+  yCm: robot.yCm,
+  headingDeg: robot.headingDeg,
+  path: robot.path.map(point => `${point.xCm},${point.yCm}`).join(' '),
+  trail: robot.trail.map(point => `${point.xCm},${point.yCm}`).join(' '),
+})))
+
 onMounted(() => {
   fitView()
+  robotStore.subscribe()
+  void robotStore.load()
   resize = new ResizeObserver(([entry]) => {
     if (entry.contentRect.width > 0 && entry.contentRect.height > 0) canvasSize.value = entry.contentRect
   })
@@ -781,6 +798,20 @@ defineExpose({ fitView, zoom, unfinished, hasPath: computed(() => path.value.len
           class="plan2d__handle plan2d__handle--vertex"
           @pointerdown="startRoomVertexDrag($event, selectedRoom.id, index)"
         />
+      </g>
+
+      <g v-if="robotLines.length" class="plan2d__robots" pointer-events="none">
+        <template v-for="robot in robotLines" :key="robot.deviceId">
+          <polyline v-if="robot.path" :points="robot.path" class="plan2d__robot-path" />
+          <polyline v-if="robot.trail" :points="robot.trail" class="plan2d__robot-trail" />
+          <g :transform="`translate(${robot.xCm}, ${robot.yCm})`">
+            <circle r="14" class="plan2d__robot-body" />
+            <path d="M -6 0 L 10 0 M 4 -5 L 10 0 L 4 5" class="plan2d__robot-heading"
+              :transform="`rotate(${robot.headingDeg})`" />
+            <text :y="textSize * 2.4" text-anchor="middle" class="plan2d__robot-label"
+              :style="{ fontSize: textSize + 'px' }">{{ robot.battery }}%</text>
+          </g>
+        </template>
       </g>
 
       <g v-if="active && !armedType" class="plan2d__draft" :class="{ 'plan2d__draft--bad': warning || previewIssue }">

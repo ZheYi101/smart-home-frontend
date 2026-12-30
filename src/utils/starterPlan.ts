@@ -47,6 +47,7 @@ export function starterPlan(): FloorView {
       lamp('bed-lamp', '床头灯', 'bedroom', 878, 66),
       furniture('desk', 'dining-table', '书桌', 'study', 140, 80, 75, 758, 486),
       lamp('study-lamp', '阅读灯', 'study', 874, 484),
+      furniture('robot', 'robot-vacuum', '扫地机器人', 'living', 34, 34, 9, 110, 640),
       {
         id: 'ac', name: '客厅空调', itemTypeId: 'builtin.air-conditioner', elementKind: 'item',
         anchorType: 'wall', roomId: 'living', wallId: 'north', rotationDeg: 0,
