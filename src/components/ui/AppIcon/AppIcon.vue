@@ -46,6 +46,7 @@ const paths = {
   check: 'm4 12 5 5L20 6',
   next: 'm9 5 7 7-7 7',
   back: 'm15 5-7 7 7 7',
+  robot: 'M12 4a8 8 0 1 1-8 8 8 8 0 0 1 8-8M12 8v5l3 2M12 2v2M4 12H2m20 0h-2',
 }
 defineProps<{ name: keyof typeof paths; size?: number }>()
 </script>

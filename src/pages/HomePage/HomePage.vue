@@ -8,10 +8,12 @@ import CommandDialog from '@/components/devices/CommandDialog/CommandDialog.vue'
 import DeviceControlPanel from '@/components/devices/DeviceControlPanel/DeviceControlPanel.vue'
 import { useLayoutStore } from '@/stores/layout'
 import { useDeviceStore } from '@/stores/devices'
+import { useRobotStore } from '@/stores/robots'
 import { useSessionStore } from '@/stores/session'
 import { useSceneStore } from '@/stores/scenes'
 import { isStale } from '@/utils/roomEnvironment'
 import RoomEnvironment from '@/components/scenes/RoomEnvironment/RoomEnvironment.vue'
+import RobotCleaning from '@/components/scenes/RobotCleaning/RobotCleaning.vue'
 import { deviceSummary } from '@/utils/deviceDisplay'
 import { elementLocation, locationLabel, roomCount } from '@/utils/panorama'
 import { starterPlan } from '@/utils/starterPlan'
@@ -23,6 +25,7 @@ const route = useRoute()
 const router = useRouter()
 const layout = useLayoutStore()
 const devices = useDeviceStore()
+const robots = useRobotStore()
 const session = useSessionStore()
 const sample = [starterPlan()]
 const preview = computed(() => !layout.home && layout.status === 'empty')
@@ -40,7 +43,7 @@ const visible = computed(() => current.value ? [current.value] : floors.value)
 const quiet = ref(false)
 const viewTools = ref(false)
 const noScene = ref(false)
-const panel = ref<'environment' | 'devices' | 'command' | 'element' | 'floors' | null>(null)
+const panel = ref<'environment' | 'robot' | 'devices' | 'command' | 'element' | 'floors' | null>(null)
 const selection = ref<Selection | null>(null)
 const elements = computed(() => visible.value.flatMap(floor =>
   [...floor.items, ...floor.doorways, ...floor.windows].map(item => ({ item, floor }))))
@@ -122,6 +125,8 @@ function onEscape(event: KeyboardEvent) {
 onMounted(() => {
   freshnessClock = window.setInterval(() => { now.value = Date.now() }, 30_000)
   window.addEventListener('keydown', onEscape)
+  robots.subscribe()
+  void robots.load()
   if (layout.home) void layout.syncHome()
 })
 onUnmounted(() => {
@@ -131,7 +136,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <section class="panorama" :class="{ 'panorama--quiet': quiet, 'panorama--environment': panel === 'environment' }" aria-label="全景首页">
+  <section class="panorama" :class="{ 'panorama--quiet': quiet, 'panorama--environment': panel === 'environment' || panel === 'robot' }" aria-label="全景首页">
     <template v-if="floors.length">
       <div class="panorama__view" :class="{ 'panorama__view--tools': viewTools }">
         <Plan3D v-if="!noScene" :key="String(preview)" :floors="visible" :has-floors="floors.length > 1" panorama :preview="preview" :quiet="quiet"
@@ -146,6 +151,12 @@ onUnmounted(() => {
             <AppIcon name="temperature" :size="19" />
             <span>环境</span>
             <b v-if="summary && !isStale(summary, now) && summary.indoorTemperature != null">{{ summary.indoorTemperature }}°</b>
+          </AppButton>
+          <AppButton v-if="robots.list.length" class="panorama__weather" aria-label="清扫机器人"
+            :title="robots.list[0].name + ' · 清扫机器人'" @click="panel = 'robot'">
+            <AppIcon name="robot" :size="19" />
+            <span>清扫</span>
+            <b>{{ Math.round(robots.list[0].batteryPercent) }}%</b>
           </AppButton>
           <AppButton aria-label="中文指令" title="中文指令" @click="panel = 'command'">
             <AppIcon name="command" :size="18" /><span>中文指令</span>
@@ -204,6 +215,10 @@ onUnmounted(() => {
       size="compact" :busy="envBusy" @close="close">
       <RoomEnvironment :initial-room="roomChoice" :floor-id="current?.id"
         @room="roomChoice = $event" @busy="envBusy = $event" />
+    </AppDialog>
+    <AppDialog v-if="panel === 'robot'" class="panorama__environment" title="清扫机器人"
+      size="compact" :busy="!!robots.busy" @close="close">
+      <RobotCleaning :floor-id="current?.id" />
     </AppDialog>
     <AppDialog v-if="panel === 'floors'" size="compact" title="选择楼层" @close="close">
       <AppButton class="panorama__row" :variant="current ? 'ghost' : 'soft'" @click="changeFloor('')">
