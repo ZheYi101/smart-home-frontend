@@ -1,6 +1,6 @@
 import type { Doorway, FloorContents, ItemType, Wall, WallPosition } from '@/types/layout'
 import { itemFootprint, pointOnWall, wallLength } from './geometry'
-import { footprintsOverlap } from './overlap'
+import { footprintsOverlap, overlappingItem } from './overlap'
 
 export interface PlacementHint {
   id: string
@@ -36,6 +36,11 @@ export function placementHints(contents: FloorContents, types: ItemType[] = []):
   for (const item of contents.items) {
     const id = item.id
     const targetName = item.name
+    const collision = overlappingItem(item, contents.items, contents.rooms, contents.walls)
+    if (collision) {
+      hints.push({ id, targetName, relatedId: collision.id,
+        message: '与「' + collision.name + '」在三维空间重叠，请调整位置或高度。' })
+    }
     if (item.anchorType === 'floor' && paths.length) {
       const footprint = itemFootprint(item)
       for (const { door, polygon } of paths) {

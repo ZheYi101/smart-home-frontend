@@ -1,10 +1,8 @@
 .plan2d {
   position: relative;
   container-type: inline-size;
-  // 缩放和绘制按钮单占一行。起笔前后 SVG 尺寸不变，画布四角均可落笔。
-  display: grid;
-  grid-template-rows: minmax(0, 1fr) 46px;
-  grid-template-columns: minmax(0, 1fr);
+  // 提示与缩放悬浮在画布底部，画布铺满整个编辑区。
+  display: block;
   flex: 1;
   min-width: 0;
   min-height: 0;
@@ -64,12 +62,20 @@
     &--selected { stroke: var(--accent); }
   }
 
+  &__canvas--split &__wall, &__canvas--opening &__wall { cursor: crosshair; }
+  &__canvas--delete &__wall, &__canvas--delete &__opening { cursor: not-allowed; }
+
   &__opening {
     cursor: pointer;
 
     &--doorway { fill: #ffffff; stroke: #9c8b77; stroke-width: 1; }
     &--window { fill: #dfeaf2; stroke: #7d97a8; stroke-width: 1; }
     &--selected { stroke: var(--accent); stroke-width: 1.8; }
+  }
+
+  &__canvas--delete &__wall:hover, &__canvas--delete &__opening:hover {
+    stroke: #c0392b;
+    stroke-width: 2;
   }
 
   &__opening-label {
@@ -88,11 +94,8 @@
     fill: #e8dccb;
     stroke: #a8977f;
     stroke-width: 1;
-    cursor: grab;
 
-    &:hover { fill: #e2d2bd; }
     &--hint { stroke: var(--warning); fill: var(--warning-wash); stroke-width: 2; stroke-dasharray: 5 3; }
-    &--selected { fill: var(--accent-wash); stroke: var(--accent); stroke-width: 1.8; }
   }
 
   &__item-name {
@@ -107,15 +110,6 @@
     user-select: none;
   }
 
-  &__device-dot {
-    fill: var(--good-dot);
-    stroke: #fff;
-    stroke-width: 1;
-    pointer-events: none;
-
-    &--offline { fill: var(--danger); }
-  }
-
   &__handle {
     fill: #fff;
     stroke: var(--accent);
@@ -124,6 +118,17 @@
     vector-effect: non-scaling-stroke;
 
     &--vertex { fill: var(--paper); stroke: var(--accent-hover); }
+    &--node { fill: var(--accent-wash); stroke: var(--accent); }
+    &--opening { fill: var(--accent); stroke: #fff; stroke-width: 2; cursor: ew-resize; }
+  }
+
+  &__opening-draft {
+    fill: rgb(46 139 87 / 26%);
+    stroke: #2e8b57;
+    stroke-width: 2;
+    vector-effect: non-scaling-stroke;
+    stroke-dasharray: 6 3;
+    &--bad { fill: rgb(192 57 43 / 26%); stroke: #c0392b; }
   }
 
   &__draft {
@@ -147,31 +152,22 @@
   }
   &__controls {
     display: flex;
+    position: absolute;
+    z-index: 2;
+    left: 10px;
+    right: 10px;
+    bottom: 10px;
     gap: 6px;
     align-items: center;
     justify-content: space-between;
-    padding: 0 10px;
-    border-top: 1px solid var(--line);
-    background: var(--paper);
     font-size: 12px;
     color: var(--muted);
     white-space: nowrap;
-    overflow-x: auto;
-  }
-  &__placement {
-    display: flex;
-    align-items: center;
-    min-width: 0;
-    gap: 8px;
-    strong { color: var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    :deep(button) { flex: none; min-height: 38px; }
-  }
-  @container (max-width: 510px) {
-    &__placement > span { display: none; }
-  }
-  @container (max-width: 305px) {
-    &__placement { flex: 1; justify-content: space-between; }
-    &__placement + &__zoom { display: none; }
+    pointer-events: none;
+    > * { pointer-events: auto; }
+    .plan2d__legend, .plan2d__touch-instruction, .plan2d__draft-actions > span {
+      text-shadow: 0 1px 2px #fffefa, 0 0 6px #fffefa;
+    }
   }
   &__draft-actions {
     display: flex;
@@ -184,49 +180,36 @@
     position: absolute;
     align-items: center;
     gap: 7px;
-    border: 1px solid var(--line);
-    border-radius: 11px;
-    background: rgb(255 255 255 / 96%);
-    box-shadow: 0 3px 14px #47322412;
-    font-size: 12px;
+    border-radius: 999px;
+    background: rgb(46 139 87 / 92%);
+    color: #fff;
+    font-size: 11px;
     font-variant-numeric: tabular-nums;
-    left: 50%;
-    top: 9px;
-    transform: translateX(-50%);
-    padding: 6px 11px;
+    left: 12px;
+    bottom: 52px;
+    padding: 5px 12px;
     width: max-content;
-    max-width: calc(100% - 20px);
+    max-width: calc(100% - 24px);
     pointer-events: none;
-    color: var(--accent);
-    &--lower { top: auto; bottom: 53px; }
-    span + span, strong + span { padding-left: 9px; border-left: 1px solid var(--line); }
-    &--invalid { color: var(--danger); border-color: #efd2d2; }
-  }
-
-  &__preview {
-    fill: rgb(167 68 36 / 16%);
-    stroke: var(--accent);
-    stroke-width: 1.4;
-    stroke-dasharray: 5 4;
-    pointer-events: none;
-    vector-effect: non-scaling-stroke;
-
-    &--invalid { fill: rgb(163 57 67 / 16%); stroke: var(--danger); }
+    span + span, strong + span { padding-left: 9px; border-left: 1px solid rgb(255 255 255 / 38%); }
+    &--invalid { background: rgb(192 57 43 / 92%); }
   }
 
   &__zoom {
     display: flex;
     align-items: center;
     gap: 2px;
-    border-radius: 9px;
-    background: var(--canvas);
-    padding: 2px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: rgb(251 249 245 / 94%);
+    box-shadow: 0 2px 10px #47322418;
+    padding: 3px;
 
     button {
       min-width: 30px;
       height: 31px;
       border: 0;
-      border-radius: 6px;
+      border-radius: 999px;
       background: transparent;
       color: var(--ink);
       font-size: 14px;
@@ -239,38 +222,23 @@
   &__fit { padding-inline: 8px; font-size: 12px !important; }
 
   @container (max-width: 430px) {
-    &__controls { padding: 0 5px; gap: 3px; }
+    &__controls { left: 5px; right: 5px; bottom: 5px; gap: 3px; }
     &__draft-actions { gap: 2px; }
     &__draft-actions :deep(.app-button) { padding-inline: 5px; font-size: 12px; }
     &__zoom { gap: 0; }
     &__fit { padding-inline: 5px; }
   }
 
-  &__hint {
-    position: absolute;
-    left: 50%;
-    bottom: 54px;
-    padding: 5px 11px;
-    border-radius: 999px;
-    background: rgb(255 255 255 / 92%);
-    color: var(--muted);
-    font-size: 12px;
-    transform: translateX(-50%);
-    box-shadow: var(--shadow-card);
-    pointer-events: none;
-
-    &--invalid { color: var(--danger); }
-  }
 }
 
 .plan2d__touch-instruction { display: none; }
 @media (max-width: 1020px), (pointer: coarse) {
   .plan2d {
-    grid-template-rows: minmax(0, 1fr) 50px;
     &__canvas { user-select: none; -webkit-touch-callout: none; }
     &__zoom button { min-width: 40px; height: 40px; font-size: 19px; }
     &__fit { min-width: 48px; font-size: 13px !important; }
-    &__controls { background: #fffefa; gap: 6px; }
+    &__controls { gap: 6px; }
+    &__meter { bottom: 62px; }
     &__legend { display: none; }
     &__touch-instruction { display: inline; }
     &__draft-actions { white-space: normal; line-height: 1.35; min-width: 0; }
@@ -291,45 +259,4 @@
   cursor: grab;
 }
 
-.plan2d__robots {
-  .plan2d__robot-path {
-    fill: none;
-    stroke: #a74424;
-    stroke-width: 1.4;
-    stroke-dasharray: 5 4;
-    stroke-linecap: round;
-    opacity: .55;
-    vector-effect: non-scaling-stroke;
-  }
-  .plan2d__robot-trail {
-    fill: none;
-    stroke: #3f8f5b;
-    stroke-width: 2.2;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    opacity: .85;
-    vector-effect: non-scaling-stroke;
-  }
-  .plan2d__robot-body {
-    fill: #3f8f5b;
-    stroke: #fffefa;
-    stroke-width: 2.5;
-    vector-effect: non-scaling-stroke;
-  }
-  .plan2d__robot-heading {
-    fill: none;
-    stroke: #fffefa;
-    stroke-width: 2.2;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    vector-effect: non-scaling-stroke;
-  }
-  .plan2d__robot-label {
-    fill: #236b3c;
-    font-weight: 700;
-    paint-order: stroke;
-    stroke: #fffefa;
-    stroke-width: 3px;
-    vector-effect: non-scaling-stroke;
-  }
-}
+

@@ -4,7 +4,7 @@ import {
   clampValue, itemFootprint, polygonCoversPolygon, projectOnWall, wallItemRooms, wallLength,
 } from '@/utils/geometry'
 import { distance } from '@/utils/drawing'
-import { footprintsOverlap } from '@/utils/overlap'
+import { itemVolumesOverlap } from '@/utils/overlap'
 import { createId, defaultProperties } from '@/utils/layoutDefaults'
 import { bounds } from './matching'
 
@@ -22,10 +22,10 @@ export function placeFurniture(seen: ReviewItem, type: ItemType, room: Room, flo
     itemTypeId: type.id, roomId: room.id, dimensions: { widthCm, depthCm, heightCm }, anchorType,
     properties: defaultProperties(type), deviceId: null,
   }
-  const footprints = floor.items.filter(i => i.roomId === room.id && i.anchorType === anchorType)
-    .map(i => itemFootprint(i, floor.walls.find(w => w.id === i.wallId), room))
-  function clear(footprint: Point[]) {
-    return polygonCoversPolygon(room.vertices, footprint) && !footprints.some(f => footprintsOverlap(f, footprint))
+  // 三维空间判重：平面投影相交但高度区间不重叠（如壁挂电视与下方电视柜）可共存。
+  function clear(candidate: Item) {
+    return polygonCoversPolygon(room.vertices, itemFootprint(candidate, floor.walls.find(w => w.id === candidate.wallId), room))
+      && !floor.items.some(existing => itemVolumesOverlap(candidate, existing, floor.rooms, floor.walls))
   }
 
   if (anchorType === 'wall') {
@@ -40,9 +40,9 @@ export function placeFurniture(seen: ReviewItem, type: ItemType, room: Room, flo
       if (!wallItemRooms([room], wall, offsetCm, widthCm, depthCm).length) continue
       if (floor.doorways.some(door => door.wallId === wall.id &&
         Math.abs(door.offsetCm - offsetCm) < (widthCm + door.widthCm) / 2)) continue
-      const candidate = { ...base, wallId: wall.id, rotationDeg: 0,
+      const candidate: Item = { ...base, wallId: wall.id, rotationDeg: 0,
         position: { offsetCm, zCm: Math.max(heightCm / 2, top - 12 - heightCm / 2) } }
-      if (clear(itemFootprint(candidate, wall, room))) return candidate
+      if (clear(candidate)) return candidate
     }
     return null
   }
@@ -63,8 +63,8 @@ export function placeFurniture(seen: ReviewItem, type: ItemType, room: Room, flo
   }
   points.sort((a, b) => distance(a, raw) - distance(b, raw))
   for (const point of points) {
-    const candidate = { ...base, position: { ...point, ...vertical }, rotationDeg: seen.rotation }
-    if (clear(itemFootprint(candidate))) return candidate
+    const candidate: Item = { ...base, position: { ...point, ...vertical }, rotationDeg: seen.rotation }
+    if (clear(candidate)) return candidate
   }
   return null
 }

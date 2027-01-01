@@ -71,6 +71,19 @@
     pointer-events: none;
   }
 
+  &__placement {
+    position: absolute;
+    left: 12px;
+    bottom: 12px;
+    padding: 5px 12px;
+    border-radius: 999px;
+    background: rgb(46 139 87 / 92%);
+    color: #fff;
+    font-size: 11px;
+    pointer-events: none;
+    &--invalid { background: rgb(192 57 43 / 92%); }
+  }
+
   &__fallback {
     display: grid;
     position: absolute;

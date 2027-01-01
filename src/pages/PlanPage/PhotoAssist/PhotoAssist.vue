@@ -18,6 +18,7 @@ import RecognitionPreview from './RecognitionPreview.vue'
 import PaperCorners from './PaperCorners.vue'
 import RoomReview from './RoomReview.vue'
 
+const props = defineProps<{ roomsOnly?: boolean }>()
 const emit = defineEmits<{ close: []; applied: [message: string, trace?: Trace] }>()
 const store = useLayoutStore()
 const catalog = useCatalogStore()
@@ -75,7 +76,7 @@ const content = ref<HTMLElement>()
 watch(isReview, () => content.value?.scrollIntoView({ block: 'start' }), { flush: 'post' })
 const showFrame = computed(() => isReview.value ? review.value.some(r => r.enabled && !r.targetId) : !!image.value && !photo.value)
 const proposal = computed(() => buildProposal(source, floor.boundary, floor.heightCm, review.value,
-  frame.value, types.value, snap.value))
+  frame.value, types.value, snap.value, props.roomsOnly))
 const changeCount = computed(() => proposal.value.newItems + proposal.value.newRooms + proposal.value.updatedRooms)
 
 async function loadOptions() {
@@ -210,7 +211,7 @@ function apply() {
     return
   }
   const trace = keepTrace.value && !photo.value && validFrame(frame.value) ? makeTrace() : undefined
-  emit('applied', '已加入草稿。可整批撤销，确认后请保存。', trace)
+  emit('applied', props.roomsOnly ? '已加入房间与墙体草稿。可整批撤销，确认后请保存。' : '已加入草稿。可整批撤销，确认后请保存。', trace)
 }
 function traceOnly() {
   if (!image.value || stale.value || !validFrame(frame.value)) return
@@ -293,7 +294,7 @@ onBeforeUnmount(() => {
           <AppButton :aria-pressed="!photo" :variant="photo ? 'ghost' : 'secondary'" :disabled="!!busy" @click="changeMode('floorplan')">户型图</AppButton>
           <AppButton :aria-pressed="photo" :variant="photo ? 'secondary' : 'ghost'" :disabled="!!busy" @click="changeMode('photo')">室内照片</AppButton>
         </div>
-        <p class="hint">{{ photo ? '拍清家具和墙角。AI 将判断房间用途和家具位置，实际长宽请自行核对。' : '拍摄单层平面图。纸张倾斜时，先用“校正纸张”框选四角，再核对尺寸。' }}</p>
+        <p class="hint">{{ photo ? '拍清墙角与空间，AI 将给出房间用途参考；家具请在家具阶段摆放。' : '拍摄单层平面图。纸张倾斜时，先用“校正纸张”框选四角，再核对尺寸。' }}</p>
         <div v-if="!photo" class="assist__method">
           <h3><AppIcon name="scan" :size="17" />本地识别</h3>
           <p class="hint">从清晰的横竖墙线生成房间，图片留在本机。</p>
@@ -342,13 +343,13 @@ onBeforeUnmount(() => {
       <div v-else class="assist__options">
         <header class="assist__summary">
           <strong>{{ floor.name }} · {{ review.length }} 个候选房间</strong>
-          <p class="hint">{{ photo ? '照片提供布局参考，请核对实际尺寸。新房间会尝试避开已有房间，加入草稿后可拖动家具。' : '核对尺寸、用途和家具。勾选的内容将加入本层草稿，可一次撤销。' }}</p>
+          <p class="hint">{{ photo ? '照片提供布局参考，请核对实际尺寸；仅加入房间与墙段，不放置家具。' : '核对尺寸与用途。勾选的房间将加入本层草稿，可一次撤销；家具请在家具阶段摆放。' }}</p>
           <p v-if="skipped" class="notice notice--warn">另有 {{ skipped }} 项结果缺少有效轮廓或属性，已跳过。</p>
           <p v-if="catalog.error" class="notice notice--warn">模板暂时无法读取，稍后重试可匹配家具。</p>
           <label v-if="!photo && showFrame"><input v-model="snap" type="checkbox" />对齐相距 6 cm 内的墙角</label>
           <label v-if="!photo && showFrame"><input v-model="keepTrace" type="checkbox" />在画布保留底图作参考</label>
         </header>
-        <RoomReview v-model="review" :plan="proposal" :source="source" :types="types" :local="local" />
+        <RoomReview v-model="review" :plan="proposal" :source="source" :types="types" :local="local" :furniture="!props.roomsOnly" />
       </div>
     </div>
     <template #footer>
@@ -359,7 +360,7 @@ onBeforeUnmount(() => {
       </template>
       <template v-else-if="isReview">
         <span class="hint assist__counts" role="status">
-          {{ changeCount ? '新增 ' + proposal.newRooms + ' 间房 · ' + proposal.newItems + ' 件物品' + (proposal.updatedRooms ? ' · 更新 ' + proposal.updatedRooms + ' 间房' : '') : '请勾选需要加入的房间或物品' }}
+          {{ changeCount ? '新增 ' + proposal.newRooms + ' 间房' + (props.roomsOnly ? '' : ' · ' + proposal.newItems + ' 件物品') + (proposal.updatedRooms ? ' · 更新 ' + proposal.updatedRooms + ' 间房' : '') : '请勾选需要加入的房间' + (props.roomsOnly ? '' : '或物品') }}
         </span>
         <AppButton @click="restart">返回选图</AppButton>
         <AppButton variant="primary" :disabled="!proposal.valid || stale || store.saving" @click="apply">加入草稿</AppButton>

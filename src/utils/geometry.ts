@@ -102,6 +102,32 @@ export function wallItemRooms(rooms: readonly Room[], wall: Wall, offset: number
   })
 }
 
+/** 点位于墙体哪一侧：+1 为 offsetPoint 的正向侧，-1 为反向侧。 */
+export function wallSideOfPoint(wall: Wall, point: Point): number {
+  const dx = wall.end.xCm - wall.start.xCm
+  const dy = wall.end.yCm - wall.start.yCm
+  return dx * (point.yCm - wall.start.yCm) - dy * (point.xCm - wall.start.xCm) >= 0 ? 1 : -1
+}
+
+/** 按指定墙面方向选择可挂置家具的房间，两侧均可挂置时不再固定取数组第一项。 */
+export function wallRoomForSide(
+  rooms: readonly Room[],
+  wall: Wall,
+  offset: number,
+  width: number,
+  depth: number,
+  sign: number,
+  fallbackRoomId?: string,
+): Room | undefined {
+  const available = wallItemRooms(rooms, wall, offset, width, depth)
+  if (!available.length) return undefined
+  const { positive, negative } = adjacentRoomIds(rooms, wall, offset, width)
+  const preferred = sign > 0 ? positive : negative
+  return available.find(room => room.id === preferred)
+    ?? available.find(room => room.id === fallbackRoomId)
+    ?? available[0]
+}
+
 /** 共用同一墙段的顶点按原有距离比例跟随。门窗和挂件保留沿墙的局部坐标。 */
 export function reshapeWall(contents: FloorContents, wallId: string, changes: Partial<Wall>) {
   const wall = contents.walls.find(entry => entry.id === wallId)

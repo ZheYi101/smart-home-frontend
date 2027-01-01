@@ -151,9 +151,10 @@ export function roomsOverlap(a: readonly Point[], b: readonly Point[]): boolean 
 
 /** 平移墙体或拖动公共顶点时，在副本上验证受影响的轮廓。 */
 export function geometryIssue(before: FloorContents, after: FloorContents, boundary: Point[]) {
-  for (const [index, wall] of after.walls.entries()) {
-    const original = before.walls[index]
-    if (samePoint(original.start, wall.start) && samePoint(original.end, wall.end)) continue
+  const wallBefore = new Map(before.walls.map(wall => [wall.id, wall]))
+  for (const wall of after.walls) {
+    const original = wallBefore.get(wall.id)
+    if (original && samePoint(original.start, wall.start) && samePoint(original.end, wall.end)) continue
     if (wallLength(wall) < MIN_WALL_CM || !coversSegment(boundary, wall.start, wall.end)) {
       return '墙体不能超出本层，长度至少为 10 cm。'
     }
@@ -162,13 +163,44 @@ export function geometryIssue(before: FloorContents, after: FloorContents, bound
       opening.offsetCm + opening.widthCm / 2 > length + EPS)
     if (short) return '缩短后放不下“' + short.name + '”。'
   }
-  for (const [index, room] of after.rooms.entries()) {
-    const original = before.rooms[index]
-    if (original.vertices.every((vertex, i) => samePoint(vertex, room.vertices[i]))) continue
+  const roomBefore = new Map(before.rooms.map(room => [room.id, room]))
+  for (const room of after.rooms) {
+    const original = roomBefore.get(room.id)
+    if (original && original.vertices.length === room.vertices.length
+      && original.vertices.every((vertex, i) => samePoint(vertex, room.vertices[i]))) continue
     const issue = roomIssue(room.vertices, boundary, after.rooms.filter(other => other.id !== room.id))
     if (issue) return issue
   }
   return ''
+}
+
+const NODE_CONNECTION_TOLERANCE_CM = 1
+
+/** 拒绝把节点移动到与它不相连的墙体上；房屋边界不是墙体，允许移动到边界上（越界仍由几何校验拦截）。 */
+export function nodeMoveIssue(
+  contents: FloorContents,
+  previous: Point,
+  proposed: Point,
+): string {
+  if (samePoint(previous, proposed)) return ''
+  const connected = contents.walls.filter(wall =>
+    projectOnWall(wall, previous).distanceCm <= NODE_CONNECTION_TOLERANCE_CM)
+  if (connected.some(wall => projectOnWall(wall, proposed).distanceCm <= NODE_CONNECTION_TOLERANCE_CM)) return ''
+  const unconnected = contents.walls.filter(wall => !connected.includes(wall))
+  if (unconnected.some(wall => projectOnWall(wall, proposed).distanceCm <= NODE_CONNECTION_TOLERANCE_CM)) {
+    return '不能把节点移动到与它不相连的墙体上；请在目标墙体上使用“分割”工具。'
+  }
+  return ''
+}
+
+/** 直接移动墙体节点及其共点端点/房间顶点，不做墙面投影吸附。 */
+export function moveNode(contents: FloorContents, previous: Point, proposed: Point) {
+  const move = (p: Point) => samePoint(p, previous) ? { ...proposed } : p
+  for (const wall of contents.walls) {
+    wall.start = move(wall.start)
+    wall.end = move(wall.end)
+  }
+  for (const room of contents.rooms) room.vertices = room.vertices.map(move)
 }
 
 export function moveCorner(contents: FloorContents, previous: Point, proposed: Point) {
@@ -180,12 +212,7 @@ export function moveCorner(contents: FloorContents, previous: Point, proposed: P
     next = pointOnWall(wall, projectOnWall(wall, proposed).offsetCm)
     break
   }
-  const move = (p: Point) => samePoint(p, previous) ? { ...next } : p
-  for (const wall of contents.walls) {
-    wall.start = move(wall.start)
-    wall.end = move(wall.end)
-  }
-  for (const room of contents.rooms) room.vertices = room.vertices.map(move)
+  moveNode(contents, previous, next)
 }
 
 export function pointIssue(path: readonly Point[], next: Point, boundary: readonly Point[]) {

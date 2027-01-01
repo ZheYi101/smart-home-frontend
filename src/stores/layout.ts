@@ -46,10 +46,23 @@ import {
 } from '@/utils/geometry'
 import { useCatalogStore } from './catalog'
 import { placementHints } from '@/utils/layoutHints'
+import { overlappingItem } from '@/utils/overlap'
 import { recognizeRooms, type Detection } from '@/utils/roomDetection'
 import { copyDraft, houseInput, settingsFor } from '@/utils/house'
 import { createId, defaultProperties } from '@/utils/layoutDefaults'
-import { edges, geometryIssue, missingWallParts, moveCorner, roomIssue, wallIssue } from '@/utils/drawing'
+import {
+  edges,
+  geometryIssue,
+  missingWallParts,
+  moveCorner,
+  moveNode as moveNodeGeometry,
+  nodeMoveIssue,
+  roomIssue,
+  wallIssue,
+} from '@/utils/drawing'
+import { fitRoomsToWalls, preserveItems, splitWallAtPoint, syncRoomsToWallNodes } from '@/utils/roomGeometry'
+import { mergeWalls, remapWallReferences } from '@/utils/wallMerge'
+import { MIN_OPENING_WIDTH_CM } from '@/utils/openings'
 
 type Status = 'idle' | 'empty' | 'loading' | 'ready' | 'saving' | 'error'
 
@@ -130,6 +143,29 @@ export const useLayoutStore = defineStore('layout', () => {
 
   const hints = computed(() => draft.value ? placementHints(draft.value, useCatalogStore().itemTypes) : [])
   const hintedIds = computed(() => new Set(hints.value.map(hint => hint.id)))
+
+  function isCurtainItem(item: Item): boolean {
+    if (item.itemTypeId === 'builtin.curtain') return true
+    const type = useCatalogStore().itemTypesById.get(item.itemTypeId)
+    return type?.category === 'curtain' || type?.deviceTypeId === 'builtin.curtain'
+  }
+
+  function wallOpeningIssue(item: Item, wall: Wall, offsetCm: number, zCm: number): string {
+    if (isCurtainItem(item)) return ''
+    const candidate: Item = { ...item, wallId: wall.id, position: { offsetCm, zCm } }
+    const room = findItemRoom(rooms.value, candidate, wall)
+    const floorOffset = room?.floorOffsetCm ?? 0
+    const bottom = floorOffset + zCm - item.dimensions.heightCm / 2
+    const top = floorOffset + zCm + item.dimensions.heightCm / 2
+    const hit = [...doorways.value, ...windows.value].find(opening => {
+      if (opening.wallId !== wall.id) return false
+      const horizontal = Math.min(offsetCm + item.dimensions.widthCm / 2, opening.offsetCm + opening.widthCm / 2)
+        - Math.max(offsetCm - item.dimensions.widthCm / 2, opening.offsetCm - opening.widthCm / 2)
+      const vertical = Math.min(top, opening.bottomCm + opening.heightCm) - Math.max(bottom, opening.bottomCm)
+      return horizontal > 0.01 && vertical > 0.01
+    })
+    return hit ? `与“${hit.name}”重合，请调整位置或高度。` : ''
+  }
   const canUndo = computed(() => past.value.length > 0)
   const canRedo = computed(() => future.value.length > 0)
   const loading = computed(() => status.value === 'loading')
@@ -410,15 +446,17 @@ export const useLayoutStore = defineStore('layout', () => {
     saving.value = true
     status.value = 'saving'
     error.value = ''
+    const normalized = mergeWalls(sent)
     try {
       const saved = await saveFloorLayout(base.id, {
         revision: base.revision,
         homeRevision: base.homeRevision,
-        ...sent,
+        ...normalized.contents,
       })
-      const pending = draft.value !== sent && !sameFloorContents(toRaw(draft.value), saved)
+      const editedDuringSave = draft.value !== sent
       rememberFloor(saved)
-      if (pending) {
+      if (editedDuringSave) {
+        remapWallReferences(draft.value, sent.walls, saved.walls, normalized.wallMap)
         draft.value = bindDevices(draft.value, saved)
         past.value = [cloneContents(contentsOf(saved))]
         future.value = future.value.map(entry => bindDevices(entry, saved))
@@ -427,7 +465,7 @@ export const useLayoutStore = defineStore('layout', () => {
         past.value = []
         future.value = []
       }
-      dirty.value = pending
+      dirty.value = !sameFloorContents(toRaw(draft.value), saved)
       conflict.value = null
       ensureSelectionExists()
       await useDeviceStore().load()
@@ -521,6 +559,18 @@ export const useLayoutStore = defineStore('layout', () => {
     await reload()
   }
 
+  function discardChanges(): boolean {
+    if (!floor.value || saving.value || loading.value) return false
+    draft.value = contentsOf(floor.value)
+    past.value = []
+    future.value = []
+    conflict.value = null
+    selection.value = null
+    dirty.value = false
+    error.value = ''
+    return true
+  }
+
   function undo(): void {
     const previous = past.value[past.value.length - 1]
     if (!previous || !draft.value || loading.value || conflict.value) return
@@ -549,8 +599,8 @@ export const useLayoutStore = defineStore('layout', () => {
   function addWall(start: Point, end: Point): Wall | null {
     if (!draft.value || loading.value || conflict.value || wallIssue(start, end, boundary.value, walls.value)) return null
     const parts = missingWallParts(start, end, walls.value).map(part => newWall(part.start, part.end))
-    apply(contents => { contents.walls.push(...parts) })
-    return parts[parts.length - 1]
+    editGeometry(contents => { contents.walls.push(...parts) }, true, true)
+    return error.value ? null : parts[parts.length - 1]
   }
 
   function wallsFor(vertices: Point[]) {
@@ -560,18 +610,42 @@ export const useLayoutStore = defineStore('layout', () => {
 
   function addOuterWalls() {
     const added = wallsFor(boundary.value)
-    if (added.length) apply(contents => { contents.walls.push(...added) })
-    return added.length
+    if (added.length) editGeometry(contents => { contents.walls.push(...added) }, true, true)
+    return error.value ? 0 : added.length
   }
 
-  function editGeometry(mutate: (contents: FloorContents) => void, history: boolean) {
+  // 新增墙段只补入墙端节点，由“识别房间”决定是否切分；拖动墙段/节点时房间按周围墙体节点重算轮廓。
+  function editGeometry(mutate: (contents: FloorContents) => void, history = true, fit = false) {
     if (!draft.value || loading.value || conflict.value) return
     const next = cloneContents(draft.value)
     mutate(next)
-    const issue = geometryIssue(draft.value, next, boundary.value)
+    if (fit) fitRoomsToWalls(next, boundary.value)
+    else if (next.walls.length === draft.value.walls.length
+      && JSON.stringify(next.walls) !== JSON.stringify(draft.value.walls)) {
+      syncRoomsToWallNodes(next, boundary.value)
+    }
+    const itemIssue = preserveItems(next, draft.value)
+    const issue = itemIssue || geometryIssue(draft.value, next, boundary.value)
     if (issue) { error.value = issue; return }
     if (sameFloorContents(toRaw(draft.value), next)) { error.value = ''; return }
     apply(contents => Object.assign(contents, next), history)
+  }
+
+  function splitWall(wallId: string, point: Point): boolean {
+    if (!draft.value || loading.value || conflict.value || !useSessionStore().admin) return false
+    const next = cloneContents(draft.value)
+    try {
+      const result = splitWallAtPoint(next, wallId, point, boundary.value)
+      if (result.error || !result.wallId) { error.value = result.error ?? '无法添加墙体节点。'; return false }
+      const issue = geometryIssue(draft.value, next, boundary.value) || preserveItems(next, draft.value)
+      if (issue) { error.value = issue; return false }
+      apply(contents => Object.assign(contents, next))
+      select('wall', result.wallId)
+      return true
+    } catch (cause) {
+      error.value = cause instanceof Error ? cause.message : '无法添加墙体节点。'
+      return false
+    }
   }
 
   function updateWall(wallId: string, changes: Partial<Wall>, history = true): void {
@@ -579,10 +653,32 @@ export const useLayoutStore = defineStore('layout', () => {
   }
 
   function moveVertex(previous: Point, next: Point) {
+    if (!draft.value) return
+    const issue = nodeMoveIssue(draft.value, previous, next)
+    if (issue) { error.value = issue; return }
     editGeometry(contents => moveCorner(contents, previous, next), false)
   }
 
+  function moveNode(previous: Point, next: Point): boolean {
+    if (!draft.value) return false
+    const issue = nodeMoveIssue(draft.value, previous, next)
+    if (issue) { error.value = issue; return false }
+    const before = draft.value
+    editGeometry(contents => moveNodeGeometry(contents, previous, next), false)
+    return draft.value !== before
+  }
+
+  function isSmartOpening(opening: Doorway | WindowElement): boolean {
+    return opening.itemTypeId === 'builtin.smart-door' || opening.itemTypeId === 'builtin.motorized-window'
+  }
+
   function removeWall(wallId: string): void {
+    const smart = [...doorways.value, ...windows.value]
+      .filter(opening => opening.wallId === wallId && isSmartOpening(opening))
+    if (smart.length) {
+      error.value = '该墙体上有智能门窗，智能门窗不可删除；请先在第一阶段调整其位置。'
+      return
+    }
     apply(contents => {
       contents.walls = contents.walls.filter(wall => wall.id !== wallId)
       contents.doorways = contents.doorways.filter(doorway => doorway.wallId !== wallId)
@@ -590,6 +686,68 @@ export const useLayoutStore = defineStore('layout', () => {
       contents.items = contents.items.filter(item => item.wallId !== wallId)
     })
     ensureSelectionExists()
+  }
+
+  function removeOpening(kind: 'doorway' | 'window', openingId: string): void {
+    const opening = kind === 'doorway'
+      ? doorways.value.find(item => item.id === openingId)
+      : windows.value.find(item => item.id === openingId)
+    if (opening && isSmartOpening(opening)) {
+      error.value = '智能门窗不可删除，可在第一阶段调整位置与大小。'
+      return
+    }
+    apply(contents => {
+      if (kind === 'doorway') {
+        contents.doorways = contents.doorways.filter(item => item.id !== openingId)
+      } else {
+        contents.windows = contents.windows.filter(item => item.id !== openingId)
+      }
+    })
+    ensureSelectionExists()
+  }
+
+  function upgradeOpening(type: ItemType, openingId?: string): PlaceResult<Doorway | WindowElement> & { needsSelection?: boolean } {
+    const targetKind = type.elementKind === 'doorway' || type.id === 'builtin.smart-door'
+      ? 'doorway' : 'window'
+    const expectedId = targetKind === 'doorway' ? 'builtin.doorway' : 'builtin.window'
+    const label = targetKind === 'doorway' ? '普通门洞' : '普通窗户'
+    const candidates = (targetKind === 'doorway' ? doorways.value : windows.value)
+      .filter(opening => opening.itemTypeId === expectedId)
+    if (!candidates.length) {
+      error.value = `没有可替换的${label}，请先在第一阶段添加。`
+      return { error: error.value }
+    }
+    const chosen = openingId
+      ? candidates.find(opening => opening.id === openingId)
+      : candidates.length === 1 ? candidates[0] : undefined
+    if (!chosen) {
+      error.value = `请选择一处${label}进行替换。`
+      return { error: error.value, needsSelection: true }
+    }
+    const properties = defaultProperties(type)
+    const wall = wallById(chosen.wallId)
+    if (!wall) { error.value = '请先选择墙体'; return { error: error.value } }
+    const issue = openingIssue(targetKind, wall.id, chosen.offsetCm, chosen.widthCm,
+      chosen.bottomCm, chosen.heightCm, chosen.id)
+    if (issue) { error.value = issue; return { error: issue } }
+    const upgraded: Doorway | WindowElement = {
+      ...chosen,
+      ...(targetKind === 'doorway'
+        ? { elementKind: 'doorway' as const, roomIds: doorwayRoomPair(rooms.value, wall, chosen.offsetCm, chosen.widthCm)! }
+        : { elementKind: 'window' as const, roomId: openingRoomId(rooms.value, wall, chosen.offsetCm, chosen.widthCm) }),
+      itemTypeId: type.id,
+      name: type.name,
+      properties,
+    }
+    apply(contents => {
+      if (targetKind === 'doorway') {
+        contents.doorways = contents.doorways.map(item => item.id === chosen.id ? upgraded as Doorway : item)
+      } else {
+        contents.windows = contents.windows.map(item => item.id === chosen.id ? upgraded as WindowElement : item)
+      }
+    })
+    select(upgraded.elementKind, upgraded.id)
+    return { value: upgraded }
   }
 
   function newRoom(vertices: Point[], existing: Room[]): Room {
@@ -608,6 +766,7 @@ export const useLayoutStore = defineStore('layout', () => {
     apply(contents => {
       contents.rooms.push(room)
       contents.walls.push(...added)
+      if (withWalls) fitRoomsToWalls(contents, boundary.value)
     })
     return room
   }
@@ -620,12 +779,20 @@ export const useLayoutStore = defineStore('layout', () => {
   }
 
   function removeRoom(roomId: string): void {
+    const attached = [
+      ...items.value.filter(item => item.roomId === roomId),
+      ...doorways.value.filter(doorway => doorway.roomIds.includes(roomId)),
+      ...windows.value.filter(window => window.roomId === roomId),
+    ]
+    const devices = attached.filter(entry => entry.deviceId)
+    if (attached.length || devices.length) {
+      error.value = devices.length
+        ? '该房间内还有关联设备，请先移除对应物品或门窗后再删除房间。'
+        : '该房间内还有物品或门窗，请先移除后再删除房间。'
+      return
+    }
     apply(contents => {
       contents.rooms = contents.rooms.filter(room => room.id !== roomId)
-      contents.items = contents.items.filter(item => item.roomId !== roomId)
-      contents.doorways = contents.doorways.filter(doorway => !doorway.roomIds.includes(roomId))
-      contents.windows = contents.windows.map(window =>
-        window.roomId === roomId ? { ...window, roomId: null } : window)
     })
     ensureSelectionExists()
   }
@@ -653,7 +820,7 @@ export const useLayoutStore = defineStore('layout', () => {
     return findItemRoom(rooms.value, candidate, wall)
   }
 
-  function addItem(type: ItemType, target: { point?: Point; wall?: Wall; offsetCm?: number }): PlaceResult<Item> {
+  function addItem(type: ItemType, target: { point?: Point; wall?: Wall; offsetCm?: number; roomId?: string }): PlaceResult<Item> {
     if (!draft.value) return { error: '布局尚未加载' }
     const anchorType: AnchorType = type.defaultAnchorType
     const base = {
@@ -681,7 +848,9 @@ export const useLayoutStore = defineStore('layout', () => {
         || target.offsetCm + type.widthCm / 2 > wallLength(wall)) {
         return { error: '物品超出墙段长度' }
       }
-      const room = wallItemRooms(rooms.value, wall, target.offsetCm, type.widthCm, type.depthCm)[0]
+      const options = wallItemRooms(rooms.value, wall, target.offsetCm, type.widthCm, type.depthCm)
+      const room = (target.roomId ? options.find(candidate => candidate.id === target.roomId) : undefined)
+        ?? options[0]
       if (!room) return { error: '挂件需要完整落在墙边的房间内' }
       const roomId = room.id
       const top = room.floorOffsetCm + type.heightCm
@@ -711,6 +880,13 @@ export const useLayoutStore = defineStore('layout', () => {
       candidate = { ...item, roomId: room.id }
       if (type.heightCm > room.ceilingHeightCm) return { error: '物品高出房间净高' }
     }
+    if (anchorType === 'wall') {
+      const openingIssue = wallOpeningIssue(candidate, target.wall!, target.offsetCm!,
+        (candidate.position as WallPosition).zCm)
+      if (openingIssue) return { error: openingIssue }
+    }
+    const conflict = overlappingItem(candidate, items.value, rooms.value, walls.value)
+    if (conflict) return { error: '与“' + conflict.name + '”在三维空间重叠，请调整位置或高度。' }
     apply(contents => { contents.items.push(candidate) })
     return { value: candidate }
   }
@@ -722,31 +898,77 @@ export const useLayoutStore = defineStore('layout', () => {
     }, history)
   }
 
-  /** 拖动时使用：只有完整落在某个房间内才接受新位置。 */
-  function moveItem(itemId: string, position: ItemPosition, wallId?: string | null, history = false): boolean {
+  /** 校验家具候选位置：房间/墙/净高/墙顶与三维空间重叠都通过才允许摆放。 */
+  function itemPlacementIssue(
+    itemId: string,
+    position: ItemPosition,
+    wallId?: string | null,
+    roomId?: string | null,
+  ): string {
     const item = items.value.find(candidate => candidate.id === itemId)
-    if (!item || !draft.value) return false
+    if (!item) return '物品不存在'
+    const next: Item = { ...item, position, wallId: wallId === undefined ? item.wallId : wallId,
+      roomId: roomId || item.roomId }
+    if (item.anchorType !== 'wall') {
+      const footprint = itemFootprint(next)
+      const room = rooms.value.find(candidateRoom => polygonCoversPolygon(candidateRoom.vertices, footprint))
+      if (!room) return '物品需要完整落在同一房间内'
+      next.roomId = room.id
+      const half = item.dimensions.heightCm / 2
+      if (item.anchorType === 'floor') {
+        const center = (position as FloorPosition).zCm
+        if (center - half < -0.01 || center + half > room.ceilingHeightCm + 0.01) return '物品超出房间净高'
+      } else {
+        const offset = (position as CeilingPosition).offsetFromCeilingCm
+        if (offset < half - 0.01 || offset + half > room.ceilingHeightCm + 0.01) return '物品超出房间净高'
+      }
+    } else {
+      const wall = wallById(next.wallId)
+      if (!wall) return '挂件需要选择墙体'
+      const offset = (position as WallPosition).offsetCm
+      if (offset - item.dimensions.widthCm / 2 < -0.01
+        || offset + item.dimensions.widthCm / 2 > wallLength(wall) + 0.01) return '物品超出墙段长度'
+      const options = wallItemRooms(rooms.value, wall, offset,
+        item.dimensions.widthCm, item.dimensions.depthCm)
+      const room = (roomId ? options.find(candidate => candidate.id === roomId) : undefined)
+        ?? options.find(candidate => candidate.id === item.roomId)
+        ?? options[0]
+      if (!room) return '挂件需要完整落在墙边的房间内'
+      next.roomId = room.id
+      const zCm = (position as WallPosition).zCm
+      const top = zCm + item.dimensions.heightCm / 2
+      if (top > room.ceilingHeightCm + 0.01 || room.floorOffsetCm + top > wall.heightCm + 0.01) return '物品高出墙顶'
+      const openingIssue = wallOpeningIssue(next, wall, offset, zCm)
+      if (openingIssue) return openingIssue
+    }
+    const conflict = overlappingItem(next, items.value, rooms.value, walls.value)
+    return conflict ? '与“' + conflict.name + '”在三维空间重叠，请调整位置或高度。' : ''
+  }
+
+  /** 拖动与 3D 吸附统一使用此校验。 */
+  function moveItem(
+    itemId: string,
+    position: ItemPosition,
+    wallId?: string | null,
+    history = false,
+    roomId?: string | null,
+  ): boolean {
+    if (!draft.value) return false
+    const issue = itemPlacementIssue(itemId, position, wallId, roomId)
+    if (issue) { error.value = issue; return false }
+    const item = items.value.find(candidate => candidate.id === itemId)!
     const next: Item = {
       ...item,
       position,
       wallId: wallId === undefined ? item.wallId : wallId,
+      roomId: roomId || item.roomId,
     }
     if (item.anchorType !== 'wall') {
-      const room = rooms.value.find(candidateRoom =>
-        polygonCoversPolygon(candidateRoom.vertices, itemFootprint(next)))
-      if (!room) return false
-      next.roomId = room.id
+      const footprint = itemFootprint(next)
+      next.roomId = rooms.value.find(candidateRoom => polygonCoversPolygon(candidateRoom.vertices, footprint))!.id
     } else {
-      const wall = wallById(next.wallId)
-      if (!wall) return false
-      const offset = (position as WallPosition).offsetCm
-      if (offset - item.dimensions.widthCm / 2 < 0
-        || offset + item.dimensions.widthCm / 2 > wallLength(wall)) return false
-      const room = findItemRoom(rooms.value, next, wall)
-      if (!room) return false
-      const top = (position as WallPosition).zCm + item.dimensions.heightCm / 2
-      if (top > room.ceilingHeightCm || room.floorOffsetCm + top > wall.heightCm) return false
-      next.roomId = room.id
+      const wall = wallById(next.wallId)!
+      next.roomId = findItemRoom(rooms.value, next, wall)!.id
     }
     apply(contents => {
       contents.items = contents.items.map(candidate =>
@@ -770,30 +992,85 @@ export const useLayoutStore = defineStore('layout', () => {
   ): boolean {
     const openings = [...doorways.value, ...windows.value]
       .filter(opening => opening.wallId === wallId && opening.id !== excludeId)
-    return openings.some(opening => {
+    if (openings.some(opening => {
       const horizontal = Math.min(offsetCm + widthCm / 2, opening.offsetCm + opening.widthCm / 2)
         - Math.max(offsetCm - widthCm / 2, opening.offsetCm - opening.widthCm / 2)
       const vertical = Math.min(bottomCm + heightCm, opening.bottomCm + opening.heightCm)
         - Math.max(bottomCm, opening.bottomCm)
       return horizontal > 0.01 && vertical > 0.01
+    })) return true
+    const wall = wallById(wallId)
+    if (!wall) return false
+    return items.value.some(item => {
+      if (item.anchorType !== 'wall' || item.wallId !== wallId || item.id === excludeId || isCurtainItem(item)) return false
+      const position = item.position as WallPosition
+      const room = findItemRoom(rooms.value, item, wall)
+      const floorOffset = room?.floorOffsetCm ?? 0
+      const itemBottom = floorOffset + position.zCm - item.dimensions.heightCm / 2
+      const itemTop = floorOffset + position.zCm + item.dimensions.heightCm / 2
+      const horizontal = Math.min(offsetCm + widthCm / 2, position.offsetCm + item.dimensions.widthCm / 2)
+        - Math.max(offsetCm - widthCm / 2, position.offsetCm - item.dimensions.widthCm / 2)
+      const vertical = Math.min(bottomCm + heightCm, itemTop) - Math.max(bottomCm, itemBottom)
+      return horizontal > 0.01 && vertical > 0.01
     })
+  }
+
+  /** 门窗几何、高度、重叠与两侧房间统一校验，供画布预览与保存共用。 */
+  function openingIssue(
+    kind: 'doorway' | 'window',
+    wallId: string,
+    offsetCm: number,
+    widthCm: number,
+    bottomCm: number,
+    heightCm: number,
+    excludeId?: string,
+  ): string {
+    const wall = wallById(wallId)
+    if (!wall) return '请先选择墙体'
+    if (widthCm < MIN_OPENING_WIDTH_CM) return `门窗宽度至少 ${MIN_OPENING_WIDTH_CM} cm`
+    if (offsetCm - widthCm / 2 < -0.01 || offsetCm + widthCm / 2 > wallLength(wall) + 0.01) {
+      return '门窗超出墙段长度'
+    }
+    if (bottomCm < -0.01 || heightCm <= 0 || bottomCm + heightCm > wall.heightCm + 0.01) {
+      return '门窗高度超出墙体'
+    }
+    if (openingConflict(wallId, offsetCm, widthCm, bottomCm, heightCm, excludeId)) {
+      return '同一墙体上的开口会重叠，请先调整已有门窗。'
+    }
+    if (kind === 'doorway' && !doorwayRoomPair(rooms.value, wall, offsetCm, widthCm)) {
+      return '门洞全宽需要相邻两个不同房间'
+    }
+    return ''
+  }
+
+  function openingTemplate(kind: 'doorway' | 'window'): ItemType {
+    const id = kind === 'doorway' ? 'builtin.doorway' : 'builtin.window'
+    return useCatalogStore().itemTypesById.get(id) ?? {
+      id,
+      elementKind: kind,
+      name: kind === 'doorway' ? '门洞' : '窗户',
+      category: 'opening',
+      widthCm: kind === 'doorway' ? 90 : 180,
+      depthCm: 14,
+      heightCm: kind === 'doorway' ? 210 : 120,
+      iconRef: kind,
+      imageRef: '',
+      defaultAnchorType: 'wall',
+      configSchema: { properties: [] },
+      renderKey: kind,
+    }
   }
 
   function addDoorway(
     type: ItemType,
     wall: Wall,
     offsetCm: number,
+    widthCm = type.widthCm,
   ): PlaceResult<Doorway> {
-    const widthCm = type.widthCm
-    if (offsetCm - widthCm / 2 < 0 || offsetCm + widthCm / 2 > wallLength(wall)) {
-      return { error: '门洞超出墙段长度' }
-    }
     const heightCm = Math.min(type.heightCm, wall.heightCm)
-    if (openingConflict(wall.id, offsetCm, widthCm, 0, heightCm)) {
-      return { error: '同一墙体上的开口会重叠，请先调整已有门窗。' }
-    }
-    const pair = doorwayRoomPair(rooms.value, wall, offsetCm, widthCm)
-    if (!pair) return { error: '门洞全宽需要相邻两个不同房间' }
+    const issue = openingIssue('doorway', wall.id, offsetCm, widthCm, 0, heightCm)
+    if (issue) { error.value = issue; return { error: issue } }
+    const pair = doorwayRoomPair(rooms.value, wall, offsetCm, widthCm)!
     const doorway: Doorway = {
       id: createId('doorway'),
       elementKind: 'doorway',
@@ -816,15 +1093,12 @@ export const useLayoutStore = defineStore('layout', () => {
     type: ItemType,
     wall: Wall,
     offsetCm: number,
+    widthCm = type.widthCm,
   ): PlaceResult<WindowElement> {
-    const widthCm = type.widthCm
-    if (offsetCm - widthCm / 2 < 0 || offsetCm + widthCm / 2 > wallLength(wall)) {
-      return { error: '窗户超出墙段长度' }
-    }
     const bottomCm = type.heightCm + WINDOW_SILL_CM <= wall.heightCm ? WINDOW_SILL_CM : 0
-    if (openingConflict(wall.id, offsetCm, widthCm, bottomCm, type.heightCm)) {
-      return { error: '同一墙体上的开口会重叠，请先调整已有门窗。' }
-    }
+    const heightCm = Math.min(type.heightCm, wall.heightCm - bottomCm)
+    const issue = openingIssue('window', wall.id, offsetCm, widthCm, bottomCm, heightCm)
+    if (issue) { error.value = issue; return { error: issue } }
     const window: WindowElement = {
       id: createId('window'),
       elementKind: 'window',
@@ -836,25 +1110,77 @@ export const useLayoutStore = defineStore('layout', () => {
       offsetCm,
       widthCm,
       bottomCm,
-      heightCm: type.heightCm,
+      heightCm,
       deviceId: null,
     }
     apply(contents => { contents.windows.push(window) })
     return { value: window }
   }
 
+  function createOpening(
+    kind: 'doorway' | 'window',
+    wall: Wall,
+    offsetCm: number,
+    widthCm?: number,
+  ): PlaceResult<Doorway | WindowElement> {
+    const type = openingTemplate(kind)
+    return kind === 'doorway'
+      ? addDoorway(type, wall, offsetCm, widthCm)
+      : addWindow(type, wall, offsetCm, widthCm)
+  }
+
+  function applyOpeningChanges(kind: 'doorway', openingId: string, changes: Partial<Doorway>, history?: boolean): boolean
+  function applyOpeningChanges(kind: 'window', openingId: string, changes: Partial<WindowElement>, history?: boolean): boolean
+  function applyOpeningChanges(
+    kind: 'doorway' | 'window',
+    openingId: string,
+    changes: Partial<Doorway> | Partial<WindowElement>,
+    history = true,
+  ): boolean {
+    const current = kind === 'doorway'
+      ? doorways.value.find(item => item.id === openingId)
+      : windows.value.find(item => item.id === openingId)
+    if (!current) return false
+    const next = { ...current, ...changes } as Doorway | WindowElement
+    const wall = wallById(next.wallId)
+    if (!wall) { error.value = '请先选择墙体'; return false }
+    const issue = openingIssue(kind, wall.id, next.offsetCm, next.widthCm,
+      next.bottomCm, next.heightCm, openingId)
+    if (issue) { error.value = issue; return false }
+    if (kind === 'doorway') {
+      const doorway = next as Doorway
+      const requestedRoomIds = (changes as Partial<Doorway>).roomIds
+      const pair = doorwayRoomPair(rooms.value, wall, doorway.offsetCm, doorway.widthCm)!
+      if (requestedRoomIds && !requestedRoomIds.every(id => pair.includes(id))) {
+        error.value = '门洞全宽需要与指定的两个不同房间相邻'
+        return false
+      }
+      doorway.roomIds = pair
+      apply(contents => {
+        contents.doorways = contents.doorways.map(item => item.id === openingId ? doorway : item)
+      }, history)
+    } else {
+      const window = next as WindowElement
+      const requestedRoomId = (changes as Partial<WindowElement>).roomId
+      const adjacent = openingRoomId(rooms.value, wall, window.offsetCm, window.widthCm)
+      if (requestedRoomId && adjacent && requestedRoomId !== adjacent) {
+        error.value = '窗户全宽需要与所属房间相邻'
+        return false
+      }
+      window.roomId = requestedRoomId === undefined ? adjacent : requestedRoomId ?? null
+      apply(contents => {
+        contents.windows = contents.windows.map(item => item.id === openingId ? window : item)
+      }, history)
+    }
+    return true
+  }
+
   function updateDoorway(doorwayId: string, changes: Partial<Doorway>, history = true): void {
-    apply(contents => {
-      contents.doorways = contents.doorways.map(doorway =>
-        doorway.id === doorwayId ? { ...doorway, ...changes } : doorway)
-    }, history)
+    applyOpeningChanges('doorway', doorwayId, changes, history)
   }
 
   function updateWindow(windowId: string, changes: Partial<WindowElement>, history = true): void {
-    apply(contents => {
-      contents.windows = contents.windows.map(window =>
-        window.id === windowId ? { ...window, ...changes } : window)
-    }, history)
+    applyOpeningChanges('window', windowId, changes, history)
   }
 
   function moveOpening(
@@ -864,40 +1190,20 @@ export const useLayoutStore = defineStore('layout', () => {
     offsetCm: number,
     history = false,
   ): boolean {
-    const opening = kind === 'doorway'
-      ? doorways.value.find(item => item.id === openingId)
-      : windows.value.find(item => item.id === openingId)
-    if (!opening) return false
-    const half = opening.widthCm / 2
-    if (offsetCm - half < 0 || offsetCm + half > wallLength(wall)) return false
-    if (openingConflict(wall.id, offsetCm, opening.widthCm,
-      opening.bottomCm, opening.heightCm, opening.id)) return false
-    if (kind === 'doorway') {
-      const pair = doorwayRoomPair(rooms.value, wall, offsetCm, opening.widthCm)
-      if (!pair) return false
-      apply(contents => {
-        contents.doorways = contents.doorways.map(item =>
-          item.id === openingId ? { ...item, wallId: wall.id, offsetCm, roomIds: pair } : item)
-      }, history)
-      return true
-    }
-    const roomId = openingRoomId(rooms.value, wall, offsetCm, opening.widthCm)
-    apply(contents => {
-      contents.windows = contents.windows.map(item =>
-        item.id === openingId ? { ...item, wallId: wall.id, offsetCm, roomId } : item)
-    }, history)
-    return true
+    return kind === 'doorway'
+      ? applyOpeningChanges('doorway', openingId, { wallId: wall.id, offsetCm }, history)
+      : applyOpeningChanges('window', openingId, { wallId: wall.id, offsetCm }, history)
   }
 
-  function removeOpening(kind: 'doorway' | 'window', openingId: string): void {
-    apply(contents => {
-      if (kind === 'doorway') {
-        contents.doorways = contents.doorways.filter(item => item.id !== openingId)
-      } else {
-        contents.windows = contents.windows.filter(item => item.id !== openingId)
-      }
-    })
-    ensureSelectionExists()
+  function resizeOpening(
+    kind: 'doorway' | 'window',
+    openingId: string,
+    offsetCm: number,
+    widthCm: number,
+  ): boolean {
+    return kind === 'doorway'
+      ? applyOpeningChanges('doorway', openingId, { offsetCm, widthCm }, true)
+      : applyOpeningChanges('window', openingId, { offsetCm, widthCm }, true)
   }
 
   function roomStats() {
@@ -943,7 +1249,9 @@ export const useLayoutStore = defineStore('layout', () => {
     reload,
     setFloor,
     save,
+    discardChanges,
     acceptServerVersion,
+    itemPlacementIssue,
     appendItems,
     updateHouse,
     combineChanges,
@@ -961,11 +1269,13 @@ export const useLayoutStore = defineStore('layout', () => {
     addOuterWalls,
     updateWall,
     moveVertex,
+    moveNode,
     removeWall,
     addRoom,
     updateRoom,
     removeRoom,
     detectRooms,
+    splitWall,
     acceptRecognition,
     addItem,
     updateItem,
@@ -973,9 +1283,14 @@ export const useLayoutStore = defineStore('layout', () => {
     removeItem,
     addDoorway,
     addWindow,
+    createOpening,
+    upgradeOpening,
+    isSmartOpening,
+    openingIssue,
     updateDoorway,
     updateWindow,
     moveOpening,
+    resizeOpening,
     removeOpening,
     openingConflict,
     wallById,

@@ -27,6 +27,7 @@ import { useDeviceStore } from '@/stores/devices'
 import AppIcon from '@/components/ui/AppIcon/AppIcon.vue'
 import { elementLocation, insideNormal, levelsOf, sceneFrame, selectionFor } from '@/utils/panorama'
 import { floorFinish, floorTexture, softPatch } from './materials'
+import { useLayoutStore } from '@/stores/layout'
 // 先注册 WebGL 着色器，避免首帧并发创建材质时误向 SPA 地址请求 .fx 文件。
 import '@babylonjs/core/Shaders/default.vertex'
 import '@babylonjs/core/Shaders/default.fragment'
@@ -34,8 +35,8 @@ import '@babylonjs/core/Shaders/outline.vertex'
 import '@babylonjs/core/Shaders/outline.fragment'
 import '@babylonjs/core/Rendering/outlineRenderer'
 import { doorPose, surface, wallPanels } from '@/utils/sceneGeometry'
-import type { Item, Room, Selection, LayoutElement, Point, FloorView } from '@/types/layout'
-import { pointOnWall, wallAngleDeg, itemCenter, polygonCoversPoint } from '@/utils/geometry'
+import type { CeilingPosition, FloorPosition, Item, ItemPosition, ItemType, Room, Selection, LayoutElement, Point, FloorView, WallPosition } from '@/types/layout'
+import { adjacentRoomIds, findItemRoom, pointOnWall, polygonCenter, projectOnWall, wallAngleDeg, wallLength, wallItemRooms, wallSideOfPoint, itemCenter, polygonCoversPoint } from '@/utils/geometry'
 
 const colors = {
   canvas: '#F4F1EBFF',
@@ -52,8 +53,16 @@ const props = defineProps<{
   panorama?: boolean
   quiet?: boolean
   preview?: boolean
+  editor?: boolean
+  armedType?: ItemType | null
 }>()
-const emit = defineEmits<{ pick: [target: Selection | null]; floor: [id: string]; unavailable: [] }>()
+const emit = defineEmits<{
+  pick: [target: Selection | null]
+  floor: [id: string]
+  unavailable: []
+  placing: [active: boolean, id?: string]
+  'cancel-placement': []
+}>()
 const apart = ref(true)
 const levels = computed(() => levelsOf(props.floors, apart.value))
 const elements = computed(() => levels.value.flatMap(entry => entry.elements))
@@ -66,6 +75,7 @@ const cadence = renderCadence()
 const touchScreen = useMediaQuery('(pointer: coarse)')
 function wake() { cadence.wake(performance.now()) }
 const deviceStore = useDeviceStore()
+const layoutStore = useLayoutStore()
 const catalog = useCatalogStore()
 const { devices } = storeToRefs(deviceStore)
 
@@ -82,7 +92,7 @@ const annotations = computed({
 const showLevels = computed(() => stacked.value && !props.quiet && !props.preview)
 const floorTags = ref<{ id: string; name: string; x: number; y: number }[]>([])
 const textures = new Map<boolean, ReturnType<typeof floorTexture>>()
-const showTags = computed(() => annotations.value && !props.quiet && !props.preview)
+const showTags = computed(() => !props.editor && annotations.value && !props.quiet && !props.preview)
 const overhead = ref(false)
 type DeviceTag = { element: LayoutElement; x: number; y: number; label: string }
 const tags = ref<Array<DeviceTag & { anchorX: number; anchorY: number }>>([])
@@ -158,6 +168,31 @@ const parts = new Map<string, Mesh[]>()
 const meshLift = new WeakMap<Mesh, number>()
 const anchor = ref<SceneAnchor | null>(null)
 const editorPick = ref<Selection | null>(null)
+// 三维视图下的家具/设备吸附摆放状态（仅 editor 模式，不涉及墙体与房间）。
+type PlacementTarget = { item: Item; floor: FloorView; lift: number; room?: Room }
+type PlacementCandidate = { position: ItemPosition; wallId: string | null; roomId?: string; issue: string;
+  center: Vector3; rotationY: number }
+const placementItemId = ref<string | null>(null)
+const placementIssue = ref('')
+let placementZCm: number | null = null
+let verticalStart: { y: number; zCm: number; wallId: string; offsetCm: number; roomId?: string } | null = null
+let previewWall: { wallId: string; offsetCm: number; roomId?: string } | null = null
+let ghostMesh: Mesh | undefined
+let ghostMaterial: StandardMaterial | undefined
+const placementTarget = computed<PlacementTarget | null>(() => {
+  if (!props.editor || !placementItemId.value) return null
+  for (const { floor, lift, elements: group } of levels.value) {
+    const item = group.find(entry => entry.elementKind === 'item' && entry.id === placementItemId.value) as Item | undefined
+    if (item) return { item, floor, lift, room: floor.rooms.find(room => room.id === item.roomId) }
+  }
+  // 新增家具写入草稿后，父级 props.floors 要到下一次渲染才会同步；
+  // 先用草稿补齐目标，避免刚创建的物品无法进入摆放状态。
+  const pending = layoutStore.items.find(entry => entry.id === placementItemId.value)
+  const first = levels.value[0]
+  if (pending && first) return { item: pending, floor: first.floor, lift: first.lift,
+    room: first.floor.rooms.find(room => room.id === pending.roomId) }
+  return null
+})
 const active = computed(() => {
   const target = selection.value
   if (props.preview || props.quiet || !target) return
@@ -216,18 +251,258 @@ function closeControl() {
 }
 
 function dismiss(event: KeyboardEvent) {
-  if (event.key === 'Escape' && active.value && !document.querySelector('dialog[open]')) closeControl()
+  if (event.key !== 'Escape' || document.querySelector('dialog[open]')) return
+  if (placementItemId.value) cancelPlacement()
+  else if (active.value) closeControl()
 }
 
 function pickElement(target?: Selection | null) {
   if (props.preview || props.quiet) return
   if (!props.panorama) {
+    if (props.editor) {
+      if (props.armedType && !placementItemId.value) { syncArmedType(); return }
+      if (props.armedType) return
+      if (target?.kind === 'doorway' || target?.kind === 'window') { emit('pick', target); return }
+      if (target?.kind === 'item') beginPlacement(target.id)
+      else { endPlacement(false); emit('pick', null) }
+      return
+    }
     editorPick.value = target ?? null
     emit('pick', target ?? null)
     return
   }
   const item = elements.value.find(entry => entry.id === target?.id && entry.elementKind === target.kind)
   emit('pick', item && item !== active.value?.item ? selectionFor(item) : null)
+}
+
+function hideGhost() {
+  ghostMesh?.setEnabled(false)
+  placementIssue.value = ''
+  wake()
+}
+
+function showGhost(candidate: PlacementCandidate) {
+  const target = placementTarget.value
+  if (!scene || !target) return
+  if (!ghostMesh) {
+    ghostMesh = new Mesh('placement-ghost', scene)
+    ghostMaterial = new StandardMaterial('placement-ghost-material', scene)
+    ghostMaterial.alpha = 0.46
+    ghostMaterial.disableLighting = true
+    ghostMaterial.backFaceCulling = false
+    ghostMesh.isPickable = false
+    ghostMesh.material = ghostMaterial
+  }
+  const key = renderKey(target.item)
+  let data = models.get(key)
+  if (!data) {
+    data = modelData(key)
+    models.set(key, data)
+  }
+  data.applyToMesh(ghostMesh)
+  ghostMesh.scaling.set(target.item.dimensions.widthCm / 100,
+    target.item.dimensions.heightCm / 100, target.item.dimensions.depthCm / 100)
+  ghostMesh.position.copyFrom(candidate.center)
+  ghostMesh.rotation.y = candidate.rotationY
+  const hex = candidate.issue ? '#C0392B' : '#2E8B57'
+  ghostMaterial!.diffuseColor = Color3.FromHexString(hex)
+  ghostMaterial!.emissiveColor = Color3.FromHexString(hex)
+  ghostMesh.setEnabled(true)
+  placementIssue.value = candidate.issue
+  wake()
+}
+
+function wallRoomForPointer(
+  floor: FloorView,
+  wall: FloorView['walls'][number],
+  offsetCm: number,
+  width: number,
+  depth: number,
+  rayOrigin: Vector3,
+  groundHit: Vector3,
+  fallbackRoomId?: string,
+): Room | undefined {
+  const available = wallItemRooms(floor.rooms, wall, offsetCm, width, depth)
+  if (!available.length) return undefined
+  const { positive, negative } = adjacentRoomIds(floor.rooms, wall, offsetCm, width)
+  const pick = (sign: number) => sign > 0 ? positive : negative
+  if (!overhead.value) {
+    const cameraRoomId = pick(wallSideOfPoint(wall, { xCm: rayOrigin.x * 100, yCm: rayOrigin.z * 100 }))
+    const cameraRoom = available.find(room => room.id === cameraRoomId)
+    if (cameraRoom) return cameraRoom
+  }
+  const groundRoomId = pick(wallSideOfPoint(wall, { xCm: groundHit.x * 100, yCm: groundHit.z * 100 }))
+  return available.find(room => room.id === groundRoomId)
+    ?? available.find(room => room.id === fallbackRoomId)
+    ?? available[0]
+}
+
+function placementCandidate(event: PointerEvent): PlacementCandidate | null {
+  const target = placementTarget.value
+  if (!scene || !camera || !target) return null
+  const ray = scene.createPickingRay(scene.pointerX, scene.pointerY, Matrix.Identity(), camera)
+  if (Math.abs(ray.direction.y) < 1e-6) return null
+  const floorDistance = (target.lift / 100 - ray.origin.y) / ray.direction.y
+  if (floorDistance <= 0) return null
+  const groundHit = ray.origin.add(ray.direction.scale(floorDistance))
+  const snap = (value: number) => Math.round(value / 5) * 5
+  const ground = { xCm: snap(groundHit.x * 100), yCm: snap(groundHit.z * 100) }
+  const { item, floor, lift, room } = target
+
+  if (item.anchorType === 'wall') {
+    const base = item.position as WallPosition
+    const build = (wall: FloorView['walls'][number], offsetCm: number, zCm: number, distance: number,
+      lockedRoomId?: string) => {
+      const position: WallPosition = { offsetCm, zCm }
+      const width = item.dimensions.widthCm
+      const depth = item.dimensions.depthCm
+      const candidateRoom = lockedRoomId
+        ? wallItemRooms(floor.rooms, wall, offsetCm, width, depth).find(entry => entry.id === lockedRoomId)
+        : wallRoomForPointer(floor, wall, offsetCm, width, depth, ray.origin, groundHit, item.roomId)
+      const candidate: Item = { ...item, wallId: wall.id, roomId: candidateRoom?.id ?? item.roomId, position }
+      const issue = layoutStore.itemPlacementIssue(item.id, position, wall.id, candidate.roomId)
+      const center2D = itemCenter(candidate, wall, candidateRoom)
+      return { position, wallId: wall.id, roomId: candidate.roomId, issue,
+        center: new Vector3(center2D.xCm / 100,
+          (lift + elevationOf(candidate, candidateRoom)) / 100, center2D.yCm / 100),
+        rotationY: -wallAngleDeg(wall) * Math.PI / 180, distance }
+    }
+    if (event.ctrlKey) {
+      if (!verticalStart) {
+        const locked = previewWall ?? { wallId: item.wallId ?? '', offsetCm: base.offsetCm, roomId: item.roomId }
+        verticalStart = { y: event.clientY, zCm: placementZCm ?? base.zCm, ...locked }
+      }
+      const wall = floor.walls.find(entry => entry.id === verticalStart!.wallId)
+      if (!wall) return null
+      const zCm = Math.round((verticalStart.zCm + (verticalStart.y - event.clientY) * 1.2) / 5) * 5
+      placementZCm = zCm
+      return build(wall, verticalStart.offsetCm, zCm, 0, verticalStart.roomId)
+    }
+    verticalStart = null
+    const candidates = floor.walls.map(wall => {
+      const halfWidth = item.dimensions.widthCm / 2
+      const rawOffset = Math.max(halfWidth, Math.min(projectOnWall(wall, ground).offsetCm, wallLength(wall) - halfWidth))
+      const offsetCm = Math.max(halfWidth, Math.min(snap(rawOffset), wallLength(wall) - halfWidth))
+      const probeRoom = wallRoomForPointer(floor, wall, offsetCm, item.dimensions.widthCm,
+        item.dimensions.depthCm, ray.origin, groundHit, item.roomId)
+      const ceiling = probeRoom?.ceilingHeightCm ?? 280
+      const maxZ = Math.min(ceiling - item.dimensions.heightCm / 2,
+        (probeRoom?.floorOffsetCm ?? 0) + wall.heightCm - item.dimensions.heightCm / 2)
+      const zCm = Math.max(item.dimensions.heightCm / 2,
+        Math.min(placementZCm ?? base.zCm, maxZ))
+      return build(wall, offsetCm, zCm, projectOnWall(wall, ground).distanceCm)
+    })
+    const valid = candidates.filter(candidate => !candidate.issue)
+      .sort((a, b) => a.distance - b.distance)
+    const chosen = (valid.length ? valid : [...candidates].sort((a, b) => a.distance - b.distance))[0]
+    if (chosen) previewWall = { wallId: chosen.wallId, offsetCm: chosen.position.offsetCm, roomId: chosen.roomId }
+    return chosen ?? null
+  }
+
+  const base = item.position as FloorPosition | CeilingPosition
+  const position: ItemPosition = { ...base, xCm: ground.xCm, yCm: ground.yCm }
+  const issue = layoutStore.itemPlacementIssue(item.id, position, null)
+  const center = new Vector3(ground.xCm / 100,
+    (lift + elevationOf({ ...item, position }, room)) / 100, ground.yCm / 100)
+  return { position, wallId: null, issue, center, rotationY: -item.rotationDeg * Math.PI / 180 }
+}
+
+type AddTarget = { point?: Point; wall?: FloorView['walls'][number]; offsetCm?: number; roomId?: string }
+function armedCandidates(type: ItemType, floor: FloorView): AddTarget[] {
+  if (type.defaultAnchorType === 'wall') {
+    const targets: AddTarget[] = []
+    for (const wall of floor.walls) {
+      const length = wallLength(wall)
+      if (length < type.widthCm) continue
+      const half = type.widthCm / 2
+      const rooms = wallItemRooms(floor.rooms, wall, length / 2, type.widthCm, type.depthCm)
+      for (const fraction of [.5, .25, .75, .1, .9]) {
+        const offsetCm = Math.max(half, Math.min(fraction * length, length - half))
+        const sideRooms = wallItemRooms(floor.rooms, wall, offsetCm, type.widthCm, type.depthCm)
+        for (const room of sideRooms.length ? sideRooms : rooms) {
+          targets.push({ wall, offsetCm, roomId: room.id })
+        }
+      }
+    }
+    return targets
+  }
+  const room = floor.rooms[0]
+  if (!room) return []
+  const xs = room.vertices.map(p => p.xCm)
+  const ys = room.vertices.map(p => p.yCm)
+  const minX = Math.min(...xs) + type.widthCm / 2
+  const maxX = Math.max(...xs) - type.widthCm / 2
+  const minY = Math.min(...ys) + type.depthCm / 2
+  const maxY = Math.max(...ys) - type.depthCm / 2
+  const center = polygonCenter(room.vertices)
+  const points: Point[] = [{ xCm: center.xCm, yCm: center.yCm }]
+  if (minX <= maxX && minY <= maxY) {
+    for (let ix = 0; ix <= 4; ix++) for (let iy = 0; iy <= 4; iy++) {
+      points.push({ xCm: minX + (maxX - minX) * ix / 4, yCm: minY + (maxY - minY) * iy / 4 })
+    }
+  }
+  return points.map(point => ({ point }))
+}
+
+function beginPlacement(id: string, known?: Item) {
+  if (!props.editor) return
+  if (placementItemId.value === id) return
+  const item = known
+    ?? (elements.value.find(entry => entry.elementKind === 'item' && entry.id === id) as Item | undefined)
+    ?? layoutStore.items.find(entry => entry.id === id)
+  if (!item) return
+  endPlacement(false, false)
+  placementZCm = item.anchorType === 'wall' ? (item.position as WallPosition).zCm : null
+  verticalStart = null
+  previewWall = item.anchorType === 'wall'
+    ? { wallId: item.wallId ?? '', offsetCm: (item.position as WallPosition).offsetCm, roomId: item.roomId } : null
+  placementItemId.value = id
+  emit('pick', { kind: 'item', id })
+  emit('placing', true, id)
+  if (camera) camera.detachControl()
+  canvas.value?.focus({ preventScroll: true })
+  wake()
+}
+
+function endPlacement(cancel = true, notify = true) {
+  if (camera && canvas.value) camera.attachControl(canvas.value, true)
+  const activeId = placementItemId.value
+  placementItemId.value = null
+  placementZCm = null
+  verticalStart = null
+  previewWall = null
+  hideGhost()
+  if (notify) emit('placing', false)
+  if (cancel && activeId && notify) emit('cancel-placement')
+}
+
+function cancelPlacement() {
+  const target = placementTarget.value
+  if (target && props.armedType) layoutStore.removeItem(target.item.id)
+  endPlacement(true)
+}
+
+function confirmPlacement(candidate: PlacementCandidate | null) {
+  const target = placementTarget.value
+  if (!target) return
+  if (!candidate || candidate.issue) {
+    placementIssue.value = candidate?.issue || '无法吸附到有效位置'
+    return
+  }
+  if (!layoutStore.moveItem(target.item.id, candidate.position, candidate.wallId, true, candidate.roomId)) {
+    placementIssue.value = layoutStore.error || '无法吸附到有效位置'
+    return
+  }
+  endPlacement(false)
+}
+
+function applyPlacement(event: PointerEvent, commit = false) {
+  const target = placementTarget.value
+  if (!target) return
+  const candidate = placementCandidate(event)
+  if (candidate) showGhost(candidate)
+  else hideGhost()
+  if (commit) confirmPlacement(candidate)
 }
 
 let reveal = false
@@ -406,7 +681,9 @@ function syncLevel(all: Set<string>, floor: FloorView, lift: number) {
     const holes = openings.filter(entry => entry.wallId === wall.id)
     const angle = -wallAngleDeg(wall) * Math.PI / 180
     const blocks = wallPanels(wall, holes)
-    const normal = props.panorama && cutaway.value && !stacked.value ? insideNormal(floor, wall) : null
+    const fullWalls = props.editor && placementItemId.value && placementTarget.value?.item.anchorType === 'wall'
+    const normal = !fullWalls && (!props.editor || placementItemId.value) && cutaway.value && !stacked.value
+      ? insideNormal(floor, wall) : null
     const highItem = cutaway.value && floor.items.some(item =>
       item.wallId === wall.id && elevationOf(item) + item.dimensions.heightCm / 2 > 92)
     const adjust: Array<(raised: boolean) => void> = []
@@ -463,7 +740,8 @@ function syncLevel(all: Set<string>, floor: FloorView, lift: number) {
     }
     let previous: boolean | undefined
     wallViews.push((x, z) => {
-      const raised = !cutaway.value || (!!normal && !overhead.value && normal.x * x + normal.z * z > .08)
+      const raised = (props.editor && !placementItemId.value) || fullWalls || !cutaway.value
+        || (!!normal && !overhead.value && normal.x * x + normal.z * z > .08)
       if (raised === previous) return
       previous = raised
       for (const update of adjust) update(raised)
@@ -626,8 +904,30 @@ function scheduleRebuild(): void {
 watch(levels, scheduleRebuild, { deep: true })
 watch(selection, value => {
   if (editorPick.value?.id !== value?.id || editorPick.value?.kind !== value?.kind) editorPick.value = null
+  if (props.editor && placementItemId.value && value?.kind !== 'item') endPlacement(false)
   applySelection()
 })
+function syncArmedType() {
+  if (!props.editor) return
+  const type = props.armedType
+  if (type && levels.value[0]) {
+    if (placementItemId.value && placementTarget.value?.item.itemTypeId === type.id) return
+    endPlacement(false, false)
+    let lastError = ''
+    for (const target of armedCandidates(type, levels.value[0].floor)) {
+      const { value: created, error } = layoutStore.addItem(type, target)
+      if (created) { beginPlacement(created.id, created); return }
+      lastError = error || lastError
+    }
+    layoutStore.error = lastError || '当前没有可放置该模板的位置'
+    endPlacement(false)
+  } else if (!type && placementItemId.value) {
+    cancelPlacement()
+  }
+}
+watch([() => props.armedType, () => levels.value[0]?.floor.id], syncArmedType, { immediate: true })
+watch(() => props.editor, value => { if (!value) endPlacement(false, false) })
+watch(placementItemId, () => { if (scene) syncScene(); updateCutaway(); wake() })
 watch(cutaway, () => { syncScene(); setView(overhead.value) })
 watch(() => catalog.itemTypes, scheduleRebuild)
 watch(() => props.quiet, () => hover())
@@ -672,6 +972,7 @@ onMounted(() => {
     daylight.groundColor = new Color3(.38, .35, .33)
 
     syncScene()
+    syncArmedType()
 
     // 引擎会把短时间内的两次点选归为双击。独立跟踪每次按下与抬起，旋转和捏合不改变选中项。
     let start: { id: number; x: number; y: number } | null = null
@@ -680,6 +981,29 @@ onMounted(() => {
       if (pointerInfo.type === PointerEventTypes.POINTERWHEEL) wake()
       if (!(event instanceof PointerEvent)) return
       if (event.buttons || pointerInfo.type === PointerEventTypes.POINTERDOWN) wake()
+      if (props.editor && placementItemId.value) {
+        if (pointerInfo.type === PointerEventTypes.POINTERDOWN) {
+          if (event.button === 2) { cancelPlacement(); return }
+          if (event.button === 0) {
+            start = event.isPrimary ? { id: event.pointerId, x: event.clientX, y: event.clientY } : null
+            applyPlacement(event)
+          } else start = null
+          return
+        }
+        if (pointerInfo.type === PointerEventTypes.POINTERMOVE) {
+          applyPlacement(event)
+          return
+        }
+        if (pointerInfo.type === PointerEventTypes.POINTERUP) {
+          if (!start || start.id !== event.pointerId) return
+          const dragged = Math.hypot(event.clientX - start.x, event.clientY - start.y) > 5
+          start = null
+          if (dragged || event.type === 'pointercancel') return
+          applyPlacement(event, true)
+          return
+        }
+        return
+      }
       if (pointerInfo.type === PointerEventTypes.POINTERMOVE && !event.buttons && event.pointerType === 'mouse') {
         if (!props.quiet && !props.preview) {
           const target = pointerInfo.pickInfo?.pickedMesh?.metadata as Selection | undefined
@@ -689,6 +1013,7 @@ onMounted(() => {
       }
       if (pointerInfo.type === PointerEventTypes.POINTERDOWN) {
         hover()
+        if (props.editor && event.button === 2) { emit('cancel-placement'); return }
         // 第二指接管时废弃第一指的点选，即使第一指已开始旋转。
         start = event.isPrimary && event.button === 0
           ? { id: event.pointerId, x: event.clientX, y: event.clientY } : null
@@ -737,6 +1062,9 @@ onMounted(() => {
 onUnmounted(() => {
   window.removeEventListener('keydown', dismiss)
   document.removeEventListener('visibilitychange', wake)
+  endPlacement(false)
+  ghostMesh?.dispose()
+  ghostMaterial?.dispose()
   parts.clear()
   resizeObserver?.disconnect()
   if (rebuildTimer) window.clearTimeout(rebuildTimer)
@@ -755,7 +1083,7 @@ onUnmounted(() => {
 
 <template>
   <div :class="['plan-3d', { 'plan-3d--panorama': panorama, 'plan-3d--active': !!active }]">
-    <canvas ref="canvas" @keydown="wake" @pointerleave="hover()" tabindex="0" aria-label="户型三维视图"></canvas>
+    <canvas ref="canvas" @keydown="wake" @pointerleave="hover()" @contextmenu.prevent="props.editor && cancelPlacement()" tabindex="0" aria-label="户型三维视图"></canvas>
     <div v-if="unavailable" class="plan-3d__fallback">
       <slot name="fallback"><p>三维视图暂时不可用，仍可切回二维视图。</p></slot>
     </div>
@@ -772,7 +1100,7 @@ onUnmounted(() => {
         </AppButton>
         <AppButton size="icon" variant="ghost" :title="cutaway ? '完整墙体' : '低墙预览'" :aria-pressed="!cutaway"
           :aria-label="cutaway ? '完整墙体' : '低墙预览'" @click="cutaway = !cutaway"><AppIcon name="wall" /></AppButton>
-        <AppButton v-if="!preview" size="icon" variant="ghost" :title="annotations ? '隐藏标注' : '显示标注'"
+        <AppButton v-if="!preview && !editor" size="icon" variant="ghost" :title="annotations ? '隐藏标注' : '显示标注'"
           :aria-label="annotations ? '隐藏标注' : '显示标注'" :aria-pressed="annotations" @click="annotations = !annotations">
           <AppIcon name="pin" />
         </AppButton>
@@ -782,10 +1110,10 @@ onUnmounted(() => {
       </div>
       <div v-else-if="!panorama" class="plan-3d__tools">
         <AppButton size="sm" @click="setView(!overhead)">{{ overhead ? '立体视角' : '俯视' }}</AppButton>
-        <AppButton size="sm" :aria-pressed="!cutaway" @click="cutaway = !cutaway">
+        <AppButton v-if="!editor" size="sm" :aria-pressed="!cutaway" @click="cutaway = !cutaway">
           {{ cutaway ? '完整墙体' : '低墙预览' }}
         </AppButton>
-        <AppButton size="sm" :aria-pressed="annotations" @click="annotations = !annotations">
+        <AppButton v-if="!editor" size="sm" :aria-pressed="annotations" @click="annotations = !annotations">
           {{ annotations ? '隐藏标注' : '设备标注' }}
         </AppButton>
       </div>
@@ -805,10 +1133,15 @@ onUnmounted(() => {
           <span>{{ tag.label }}</span>
         </button>
       </template>
-      <SceneControls v-if="active && anchor" :key="active.item.id" :anchor="anchor" :element="active.item"
+      <SceneControls v-if="!editor && active && anchor" :key="active.item.id" :anchor="anchor" :element="active.item"
         :icon="iconFor(active.item)" :location="active.location" :panorama="!!panorama" :has-floors="!!hasFloors"
         :focused="!!framing.previous.value" @focus="focusDevice" @close="closeControl" @details="onDetails?.(active.item.id)" />
-      <p v-if="!panorama && !active" class="plan-3d__label">{{ overhead ? '俯视' : '拖动旋转视角' }} · 滚轮缩放 · 点选物品与门窗</p>
+      <p v-if="editor && placementItemId" class="plan-3d__placement" :class="{ 'plan-3d__placement--invalid': !!placementIssue }">
+        {{ placementIssue || (placementTarget?.item.anchorType === 'wall'
+          ? '移动鼠标沿墙左右移动 · 按住 Ctrl 仅上下移动 · 左键放置 · 右键取消'
+          : '移动鼠标预吸附 · 左键放置 · 右键取消') }}
+      </p>
+      <p v-else-if="!panorama && !active" class="plan-3d__label">{{ overhead ? '俯视' : '拖动旋转视角' }} · 滚轮缩放 · 点选物品与门窗</p>
     </template>
   </div>
 </template>
