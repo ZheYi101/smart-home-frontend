@@ -1,107 +1,101 @@
 .plan {
   display: flex;
+  flex-direction: row;
   position: relative;
   height: calc(100dvh - var(--workspace-header, 68px));
-  &__toast {
-    position: absolute;
-    bottom: 78px;
-    left: 50%;
-    z-index: 3;
-    pointer-events: none;
-    background: #382f27f2;
-    color: white;
-    border-radius: 12px;
-    padding: 9px 14px;
-    font-size: 13px;
-    width: max-content;
-    max-width: 90%;
-    transform: translateX(-50%);
-  }
-  flex-direction: column;
   min-height: 0;
   overflow: hidden;
 
+  --sidebar: 56px;
   --library: clamp(216px, 19vw, 250px);
   --inspector: clamp(238px, 21vw, 288px);
-  &__body :deep(.library) { width: var(--library); }
-  &__body :deep(.inspector) { width: var(--inspector); }
-  &__toolbar {
-    display: grid;
-    grid-template-columns: var(--library) minmax(0, 1fr) var(--inspector);
-    background: var(--paper);
-    :deep(.app-button) { min-height: 32px; border-radius: 8px; padding: 5px 8px; gap: 5px; }
-  }
-  &__house, &__actions, &__history, &__controls, &__group, &__floor, &__snap {
+
+  &__sidebar {
     display: flex;
+    flex: none;
+    flex-direction: column;
     align-items: center;
-    min-width: 0;
-  }
-  &__house, &__actions {
-    padding: 7px 10px;
-    border-bottom: 1px solid var(--line);
-  }
-  &__house { border-right: 1px solid var(--line); }
-  &__actions { border-left: 1px solid var(--line); justify-content: space-between; gap: 6px; }
-  &__controls {
-    justify-content: space-between;
-    padding: 8px clamp(8px, 1vw, 18px) 4px;
     gap: 8px;
-    background: var(--canvas);
-  }
-  &__group {
-    gap: 1px;
-    padding: 3px;
-    border-radius: 12px;
+    width: var(--sidebar);
+    padding: 10px 6px;
     background: var(--paper);
-    border: 1px solid var(--line);
-    box-shadow: var(--shadow-card);
-  }
-  &__compact-mode { display: none; }
-  &__separator { width: 1px; height: 17px; background: var(--line); margin-inline: 2px; }
-  &__floor {
-    flex: 1;
-    padding-left: 4px;
-    gap: 4px;
-    color: var(--muted);
-    svg { flex: none; }
-    select {
-      min-width: 0;
-      max-width: 100%;
-      min-height: 32px;
-      padding: 3px 4px;
-      border: 0;
-      border-radius: 7px;
-      background: var(--paper);
-      color: var(--ink);
-      font-size: 13px;
-      font-weight: 650;
-      text-overflow: ellipsis;
-      cursor: pointer;
-      &:hover { background: var(--surface); }
+    border-right: 1px solid var(--line);
+    overflow-y: auto;
+    overflow-x: hidden;
+
+    :deep(.app-button) {
+      width: 44px;
+      min-height: 40px;
+      justify-content: center;
+      padding-inline: 0;
     }
   }
-  &__snap {
-    gap: 5px;
+  &__section {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    width: 100%;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--line);
+    &--actions { margin-top: auto; border-bottom: 0; padding-bottom: 0; }
+  }
+  &__floor {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 40px;
+    border-radius: 9px;
     color: var(--muted);
-    font-size: 12px;
-    white-space: nowrap;
     cursor: pointer;
-    flex-shrink: 0;
-    input { margin: 0; }
+    &:hover { background: var(--surface); color: var(--ink); }
+    svg { flex: none; pointer-events: none; }
+    &--icon select {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      opacity: 0;
+      cursor: pointer;
+    }
+    &-level {
+      position: absolute;
+      right: 2px;
+      bottom: 2px;
+      padding: 0 3px;
+      border-radius: 4px;
+      background: var(--accent-wash);
+      color: var(--accent-hover);
+      font-size: 10px;
+      font-weight: 700;
+      line-height: 14px;
+      pointer-events: none;
+    }
   }
-  &__save { flex: 0 0 66px; }
-  &__save-state {
-    margin-left: auto;
-    margin-right: 5px;
-    color: var(--muted);
-    font-size: 12px;
-    white-space: nowrap;
-    &--dirty { color: var(--warning); font-weight: 600; }
-  }
-
   .plan__photo { color: var(--accent); }
+
+  &__main {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+  }
+  &__body {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+  }
+  &__body :deep(.library) { width: var(--library); height: 100%; min-height: 0; flex: none; }
+  &__body :deep(.inspector) { width: var(--inspector); height: 100%; min-height: 0; flex: none; }
+  &__body > .plan2d, &__body > .plan__views { flex: 1; height: 100%; min-width: 0; min-height: 0; }
+  &__views { display: flex; flex: 1; height: 100%; min-width: 0; min-height: 0; > * { flex: 1; min-width: 0; height: 100%; } }
   &__trace {
     display: flex;
+    flex: none;
     align-items: center;
     justify-content: center;
     background: var(--surface);
@@ -111,7 +105,6 @@
     label { display: flex; align-items: center; gap: 6px; }
     input { width: clamp(72px, 13vw, 155px); accent-color: var(--accent); }
   }
-
   &__armed {
     display: flex;
     flex: none;
@@ -123,13 +116,11 @@
     color: var(--accent-hover);
     font-size: 12px;
   }
-
   &__archived { flex-wrap: wrap; justify-content: center; }
   &__archived ~ &__error { position: static; transform: none; margin: auto; }
-
   &__error {
     position: absolute;
-    top: 60px;
+    top: 10px;
     left: 50%;
     z-index: 3;
     transform: translateX(-50%);
@@ -143,132 +134,42 @@
     color: var(--danger);
     font-size: 12px;
   }
-
   &__loading {
     display: grid;
     flex: 1;
     place-items: center;
     color: var(--muted);
     font-size: 13px;
-
     &--error { align-content: center; gap: 10px; color: var(--danger); }
   }
-
-  &__body {
-    display: flex;
-    flex: 1;
-    min-height: 0;
-  }
-
-  &__views {
-    display: flex;
-    flex: 1;
-    min-width: 0;
-    min-height: 0;
-
-    > * { flex: 1; min-width: 0; }
-
-    &--split > * + * { border-left: 1px solid var(--line); }
-  }
-
-  &__statusbar {
-    display: flex;
-    flex: none;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 6px 12px;
-    border-top: 1px solid var(--line);
-    background: var(--paper);
-  }
-
-  &__status-text {
-    margin-right: auto;
-    min-width: 0;
-    overflow: hidden;
-    color: var(--muted);
-    font-size: 12px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  &__toast {
+    position: absolute;
+    bottom: 20px;
+    left: 50%;
+    z-index: 3;
+    pointer-events: none;
+    background: #382f27f2;
+    color: white;
+    border-radius: 12px;
+    padding: 9px 14px;
+    font-size: 13px;
+    width: max-content;
+    max-width: 90%;
+    transform: translateX(-50%);
   }
 }
 
-@media (min-width: 1021px) and (max-width: 1100px) {
-  .plan__toolbar :deep(.app-button) { padding-inline: 6px; }
-}
 @media (max-width: 1020px) {
   .plan {
+    --inspector: clamp(210px, 34vw, 250px);
     padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
-    &__toolbar { grid-template-columns: minmax(0, 1fr) auto; }
-    &__toolbar :deep(.app-button), &__floor select { min-height: 42px; }
-    &__house, &__actions { padding: 3px 7px; border-inline: none; }
-    &__house button, &__history button { min-width: 42px; }
-    &__house { padding-right: 0; }
-    &__actions { gap: 6px; padding-left: 0; }
-    &__floor {
-      flex: 0 1 auto;
-      select { font-size: 16px; padding: 0; }
-    }
-    &__compact-mode {
-      display: block;
-      min-height: 40px;
-      font-size: 16px;
-      background: var(--surface);
-      padding: 0 3px;
-      color: var(--ink);
-      border: 1px solid var(--line);
-      border-radius: 10px;
-      font-weight: 550;
-    }
-    &__views--split { flex-direction: column; }
-    &__views--split > * + * { border-left: 0; border-top: 1px solid var(--line); }
-    &__mobile {
-      display: grid;
-      grid-template-columns: repeat(6, minmax(0, 1fr));
-      padding: 5px 5px calc(5px + env(safe-area-inset-bottom));
-      background: #fffefa;
-      border-top: 1px solid var(--line);
-      .app-button {
-        flex-direction: column;
-        position: relative;
-        padding: 7px 0;
-        gap: 4px;
-        min-width: 0;
-        min-height: 56px;
-        border-radius: 12px;
-        font-size: 12px;
-      }
-    }
-    &__has-selection::after {
-      content: '';
-      position: absolute;
-      height: 7px; width: 7px;
-      left: calc(50% + 8px); top: 5px;
-      background: var(--accent);
-      border-radius: 50%;
-    }
-    &__toast { bottom: calc(118px + env(safe-area-inset-bottom)); }
     &__trace .hint { display: none; }
     &__armed { padding: 3px 10px; gap: 6px; }
     &__armed strong { flex: 1; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
-    &__assist {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 10px;
-      .app-button { min-height: 56px; padding-inline: 5px; }
-      label, p { grid-column: 1 / -1; }
-      label { justify-content: space-between; min-height: 44px; border-bottom: 1px solid var(--line); font-size: 14px; }
-    }
-    .plan__library, .plan__properties { border: none; padding: 0; width: 100%; overflow: visible; }
+    .plan__library, .plan__properties { border: none; padding: 0; width: 100%; max-height: 100%; overflow: auto; }
     &__library :deep(.library__head), &__library :deep(.library__note), &__properties :deep(h2) { display: none; }
     &__library :deep(.library__group) { font-size: 13px; min-height: 40px; }
-    &__library :deep(.library__filters) {
-      position: sticky; z-index: 1; top: -14px;
-      padding-block: 14px 8px; margin-block: -14px -8px;
-      background: var(--paper);
-    }
-    @media (max-height: 460px) { &__library :deep(.library__filters) { position: static; } }
-    &__library :deep(.library__list) { overflow: visible; flex: auto; }
+    &__library :deep(.library__list) { flex: none; overflow: visible; }
     &__library :deep(.library__entry) { min-height: 60px; }
     &__properties :deep(.inspector__head) { padding: 0; border: 0; }
     &__properties :deep(.inspector__clear) { min-height: 40px; padding: 0; font-size: 13px; color: var(--accent); }
@@ -278,54 +179,7 @@
 }
 @media (max-width: 640px) {
   .plan {
-    &__house .app-button span, &__save-state { display: none; }
-    &__floor { padding-left: 0; gap: 3px; }
-    &__actions { gap: 4px; }
-    &__save { flex: 0 0 60px; font-size: 13px; }
-    &__toolbar :deep(.app-button) { padding-inline: 6px; }
-  }
-}
-@media (max-width: 374px) {
-  .plan__floor svg { display: none; }
-  .plan__house button, .plan__history button { min-width: 38px; }
-  .plan__toolbar :deep(.app-button) { padding-inline: 4px; }
-}
-@media (max-width: 1020px) and (max-height: 560px) and (orientation: landscape) {
-  .plan {
-    padding-right: calc(60px + env(safe-area-inset-right));
-    padding-bottom: env(safe-area-inset-bottom);
-    &__mobile {
-      grid-template-columns: 1fr;
-      grid-template-rows: repeat(6, minmax(0, 1fr));
-      position: absolute;
-      inset: 0 env(safe-area-inset-right) 0 auto;
-      border-left: 1px solid var(--line);
-      width: 60px;
-      padding: 2px;
-      .app-button { padding: 0; min-height: 0; font-size: 11px; gap: 1px; }
-    }
-    &__toolbar :deep(.app-button), &__floor select, &__compact-mode { min-height: 36px; }
-    &__views--split { flex-direction: row; }
-    &__views--split > * + * { border: 0; border-left: 1px solid var(--line); }
-    &__toast { bottom: 50px; }
-  }
-}
-
-// 竖向分屏在调节设备时扩大三维区域，收起后恢复两幅等高视图。
-@media (max-width: 1020px) and (orientation: portrait) {
-  .plan__views--split {
-    > .plan-3d--active { flex: 0 0 min(100%, max(386px, 73%, calc(100% - 180px))); }
-    > .plan2d:has(+ .plan-3d--active) { grid-template-rows: 1fr 0; }
-    > .plan2d:has(+ .plan-3d--active) :deep(.plan2d__controls) { display: none; }
-  }
-}
-
-@media (max-width: 1020px) and (orientation: landscape) {
-  .plan__views--split {
-    > .plan-3d--active { flex: 0 0 min(100%, max(490px, 72%)); }
-    @media (max-width: 680px) {
-      > .plan-3d--active { flex-basis: 100%; border: none; }
-    }
-    > .plan2d:has(+ .plan-3d--active) :deep(.plan2d__controls) { display: none; }
+    --sidebar: 48px;
+    &__sidebar :deep(.app-button), &__floor { width: 38px; min-height: 38px; height: 38px; }
   }
 }

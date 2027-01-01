@@ -11,11 +11,11 @@ import InspectorPanel from '@/components/layout/InspectorPanel/InspectorPanel.vu
 import LibraryPanel from '@/components/layout/LibraryPanel/LibraryPanel.vue'
 import { useSessionStore } from '@/stores/session'
 import { useLayoutStore } from '@/stores/layout'
-import type { CeilingPosition, FloorPosition, ItemType, WallPosition } from '@/types/layout'
+import type { CeilingPosition, FloorPosition, ItemType, Selection, WallPosition } from '@/types/layout'
 import HomeSettings from './HomeSettings/HomeSettings.vue'
 import Plan2D from './Plan2D/Plan2D.vue'
 import type { Trace } from '@/types/vision'
-import type { EditorTool, ViewMode } from './types'
+import type { EditStage, EditorTool } from './types'
 
 const PhotoAssist = defineAsyncComponent(() => import('./PhotoAssist/PhotoAssist.vue'))
 const assistOpen = ref(false)
@@ -27,29 +27,36 @@ const Plan3D = defineAsyncComponent({
   loadingComponent: () => h('p', { class: 'plan__loading', role: 'status' }, '正在加载三维视图…'),
 })
 
-const modes: { value: ViewMode; label: string }[] = [
-  { value: '2d', label: '二维' },
-  { value: 'split', label: '分屏' },
-  { value: '3d', label: '三维' },
+const stages: { value: EditStage; icon: 'plan' | 'box'; label: string; hint: string }[] = [
+  { value: 'structure', icon: 'plan', label: '墙体房间', hint: '编辑墙体、房间与门窗位置，不放置家具。' },
+  { value: 'furniture', icon: 'box', label: '家具摆放', hint: '在三维视图中摆放家具，不调整墙体与房间。' },
 ]
-const tools: { value: EditorTool; icon: 'cursor' | 'wall' | 'plan'; label: string; hint: string }[] = [
-  { value: 'select', icon: 'cursor', label: '选择', hint: '选择房间、墙体、门窗或物品，拖动可移动。' },
+const tools: { value: EditorTool; icon: 'cursor' | 'split' | 'wall' | 'plan' | 'doorway' | 'window' | 'trash'; label: string; hint: string }[] = [
+  { value: 'select', icon: 'cursor', label: '选择', hint: '选择房间、墙体、节点或门窗，拖动可调整。' },
+  { value: 'split', icon: 'split', label: '分割', hint: '点击墙体分割出可拖动节点，切换“选择”后可拖动节点调整墙体与房间。' },
   { value: 'wall', icon: 'wall', label: '画墙', hint: '拖动画单墙，连续点选画相连墙段。Shift 锁方向，Esc 结束。' },
   { value: 'room', icon: 'plan', label: '画房间', hint: '拖出矩形或逐点画房间，Enter 闭合，退格撤回一点，Esc 取消。' },
+  { value: 'door', icon: 'doorway', label: '门洞', hint: '在墙体上按下并沿墙拖动拉伸门洞宽度，松开完成。' },
+  { value: 'window', icon: 'window', label: '窗户', hint: '在墙体上按下并沿墙拖动拉伸窗户宽度，松开完成。' },
+  { value: 'delete', icon: 'trash', label: '删除', hint: '点击普通门、普通窗或一段墙体直接删除；智能门窗不可删除。' },
 ]
 
 const session = useSessionStore()
 const store = useLayoutStore()
 const { floor, floors, status, error, dirty, canUndo, canRedo, selection, saving } = storeToRefs(store)
 const previewFloors = computed(() => floor.value && store.draft ? [{ ...floor.value, ...store.draft }] : [])
-const mode = ref<ViewMode>('2d')
-const compactMode = computed({ get: () => mode.value, set: setMode })
+const stage = ref<EditStage>('structure')
 const tool = ref<EditorTool>('select')
 const canvas = ref<InstanceType<typeof Plan2D> | null>(null)
 const withWalls = ref(true)
 const autoRooms = ref(true)
-const unfinished = computed(() => !!canvas.value?.unfinished)
-const addLevel = ref(false)
+const unfinished = computed(() => !!canvas.value?.unfinished || !!canvas.value?.hasOpeningDraft)
+const openingPanelVisible = computed(() => session.admin && (tool.value === 'door' || tool.value === 'window'
+  || selection.value?.kind === 'doorway' || selection.value?.kind === 'window'))
+const placing3D = ref(false)
+const pendingUpgrade = ref<ItemType | null>(null)
+const forming = computed(() => !!armedType.value || !!armedPlacementId.value || placing3D.value
+  || !!pendingUpgrade.value || unfinished.value)
 const route = useRoute()
 const router = useRouter()
 const catalog = useCatalogStore()
@@ -73,18 +80,19 @@ function warnDrawing(event: BeforeUnloadEvent) {
 }
 function drawingHeld() {
   if (!unfinished.value) return false
-  showStatus('请先完成房间，或取消当前轮廓。')
+  showStatus('请先完成当前绘制，或取消当前操作。')
   return true
 }
 const snapEnabled = ref(true)
 const armedType = ref<ItemType | null>(null)
+const armedPlacementId = ref<string | null>(null)
 const notice = ref('')
 const settingsOpen = ref(false)
 const recoverOpen = ref(false)
 const pendingFloor = ref<string | null>(null)
 let noticeTimer: number | undefined
 const compact = useMediaQuery('(max-width: 1020px)')
-const sheet = ref<'library' | 'properties' | 'assist' | null>(null)
+const sheet = ref<'library' | 'properties' | null>(null)
 watch(compact, () => { sheet.value = null })
 
 function openLibrary() {
@@ -92,12 +100,45 @@ function openLibrary() {
   sheet.value = 'library'
 }
 
-function chooseTemplate(type: ItemType) {
-  sheet.value = null
+function upgradeSmartOpening(type: ItemType, openingId?: string): boolean {
+  const result = store.upgradeOpening(type, openingId)
+  if (result.needsSelection) {
+    pendingUpgrade.value = type
+    const label = type.id === 'builtin.smart-door' ? '普通门洞' : '普通窗户'
+    showStatus(`请在三维视图中点击一处${label}替换为${type.name}，Esc 或右键取消。`)
+    return true
+  }
+  pendingUpgrade.value = null
+  if (result.error) {
+    showStatus(result.error)
+    return false
+  }
+  showStatus(`已替换为${type.name}，位置与尺寸继承普通门窗；保存后绑定设备。`)
+  return true
+}
+
+function on3DPick(target: Selection | null) {
+  if (pendingUpgrade.value && target && (target.kind === 'doorway' || target.kind === 'window')) {
+    upgradeSmartOpening(pendingUpgrade.value, target.id)
+    return
+  }
+  if (target?.kind === 'item') store.select(target.kind, target.id)
+  else store.clearSelection()
+}
+
+function pickFurnitureTemplate(type: ItemType) {
+  if (type.id === 'builtin.smart-door' || type.id === 'builtin.motorized-window') {
+    upgradeSmartOpening(type)
+    return
+  }
   armType(type)
 }
 
-const toolHint = computed(() => tools.find(choice => choice.value === tool.value)?.hint ?? '')
+function chooseTemplate(type: ItemType) {
+  sheet.value = null
+  pickFurnitureTemplate(type)
+}
+
 const canSave = computed(() => session.admin && dirty.value && !store.archived && !saving.value && !store.loading && !unfinished.value)
 const saveState = computed(() => {
   if (store.archived) return '本层已归档'
@@ -113,34 +154,46 @@ function showStatus(message: string): void {
   noticeTimer = window.setTimeout(() => { notice.value = '' }, 3600)
 }
 
+function switchStage(value: EditStage) {
+  if (value === stage.value) return
+  if (dirty.value) { showStatus('请先保存或放弃当前修改，再切换编辑阶段。'); return }
+  if (forming.value) { showStatus('请先完成或取消当前摆放，再切换编辑阶段。'); return }
+  store.clearSelection()
+  disarm()
+  pendingUpgrade.value = null
+  trace.value = undefined
+  assistOpen.value = false
+  sheet.value = null
+  tool.value = 'select'
+  stage.value = value
+}
+
 function armType(type: ItemType): void {
-  if (drawingHeld()) return
-  selectTool('select')
+  if (stage.value !== 'furniture') return
+  if (forming.value) { showStatus('请先完成或取消当前摆放。'); return }
   armedType.value = type
-  if (mode.value === '3d') mode.value = '2d'
-  showStatus(`已选中“${type.name}”，点击画布放置，按住 Shift 连续放置。`)
-  if (compact.value) notice.value = '轻点画布放置' + type.name
+  showStatus(`已选中“${type.name}”，在三维视图中移动鼠标预吸附，左键放置，右键取消。`)
 }
 
 function disarm(): void {
   armedType.value = null
+  armedPlacementId.value = null
+  placing3D.value = false
+  pendingUpgrade.value = null
 }
 
 function selectTool(value: EditorTool): void {
-  if (tool.value !== value && drawingHeld()) return
-  if (value !== 'select' && mode.value === '3d') mode.value = '2d'
+  if (stage.value !== 'structure') return
+  if (forming.value && value !== tool.value) { showStatus('请先完成或取消当前摆放。'); return }
   if (value !== 'select') store.clearSelection()
   tool.value = value
-  armedType.value = null
   showStatus('')
 }
 
-function setMode(value: ViewMode) {
-  if (value === '3d') {
-    if (drawingHeld()) return
-    selectTool('select')
-  }
-  mode.value = value
+function on3DPlacing(value: boolean, id?: string) {
+  placing3D.value = value
+  armedPlacementId.value = value ? id ?? null : null
+  if (!value && armedType.value) disarm()
 }
 
 function openPhoto() {
@@ -153,9 +206,8 @@ function applied(message: string, layer?: Trace) {
   assistOpen.value = false
   if (layer) {
     trace.value = layer
-    mode.value = '2d'
-    selectTool('wall')
-  } else if (mode.value === '3d') mode.value = 'split'
+    tool.value = 'wall'
+  }
   showStatus(message)
 }
 
@@ -194,6 +246,14 @@ async function save(): Promise<void> {
   if (ok) showStatus(dirty.value ? '上一版已保存，后续改动仍在草稿中。' : '布局已保存。')
 }
 
+function discard(): void {
+  if (saving.value || store.loading) return
+  canvas.value?.resetDrawing()
+  armedType.value = null
+  trace.value = undefined
+  if (store.discardChanges()) showStatus('已放弃未保存修改。')
+}
+
 function removeSelected(): void {
   const current = selection.value
   if (!current) return
@@ -202,6 +262,7 @@ function removeSelected(): void {
   else if (current.kind === 'item') store.removeItem(current.id)
   else if (current.kind === 'doorway') store.removeOpening('doorway', current.id)
   else store.removeOpening('window', current.id)
+  showStatus(store.error || (current.kind === 'room' ? '已删除房间。' : ''))
 }
 
 function rotateSelected(delta: number): void {
@@ -251,13 +312,21 @@ function onKeyDown(event: KeyboardEvent): void {
     return
   }
   if (event.key === 'Escape') {
+    if (canvas.value?.hasOpeningDraft) {
+      canvas.value.cancelDraft()
+      return
+    }
+    if (pendingUpgrade.value) showStatus('已取消替换。')
     if (armedType.value) showStatus('')
     armedType.value = null
+    pendingUpgrade.value = null
     return
   }
-  if (armedType.value) return
+  if (armedType.value || pendingUpgrade.value) return
   if (event.key === 'Delete' || event.key === 'Backspace') {
     if (!selection.value) return
+    if (stage.value === 'structure' && selection.value.kind === 'item') return
+    if (stage.value === 'furniture' && selection.value.kind !== 'item') return
     event.preventDefault()
     removeSelected()
     return
@@ -306,19 +375,19 @@ async function confirmFloorSwitch(saveFirst = false): Promise<void> {
   armedType.value = null
 }
 
-function openSettings(add: boolean) {
+function openSettings() {
   if (drawingHeld()) return
   if (dirty.value) {
     showStatus('请先保存当前楼层，再修改房屋或添加楼层。')
     return
   }
-  addLevel.value = add
   settingsOpen.value = true
 }
 
 watch(() => store.floor?.id, (id, previous) => {
   if (previous && id !== previous) {
-    selectTool('select')
+    tool.value = 'select'
+    disarm()
     canvas.value?.resetDrawing()
     trace.value = undefined
     assistOpen.value = false
@@ -331,8 +400,11 @@ watch(() => store.floor?.id, (id, previous) => {
 watch([() => route.query.place, () => catalog.itemTypes, () => store.floor?.id], ([typeId]) => {
   if (!session.admin || !store.floor || typeof typeId !== 'string' || !catalog.itemTypes.length) return
   const type = catalog.itemTypesById.get(typeId)
-  if (type) armType(type)
-  else showStatus('该模板已不可用，请重新选择。')
+  if (type) {
+    switchStage('furniture')
+    if (type.id === 'builtin.smart-door' || type.id === 'builtin.motorized-window') upgradeSmartOpening(type)
+    else armType(type)
+  } else showStatus('该模板已不可用，请重新选择。')
   void router.replace({ name: 'plan', query: { floor: store.floor.id } })
 }, { immediate: true })
 
@@ -358,143 +430,124 @@ onUnmounted(() => {
 
 <template>
   <section class="plan">
-    <div class="plan__toolbar">
-      <div class="plan__house">
-        <label class="plan__floor">
-          <AppIcon name="layers" :size="17" />
-          <select aria-label="编辑楼层" :title="floor?.name" :disabled="saving || store.loading || !floor" :value="floor?.id" @change="changeFloor">
+    <aside class="plan__sidebar" aria-label="户型编辑侧栏">
+      <div class="plan__section">
+        <label class="plan__floor plan__floor--icon" :title="`当前楼层：${floor?.name ?? '未选择'}（点击切换）`">
+          <AppIcon name="layers" :size="18" />
+          <span v-if="floor" class="plan__floor-level">{{ floor.level + 1 }}F</span>
+          <select aria-label="编辑楼层" :disabled="saving || store.loading || !floor" :value="floor?.id" @change="changeFloor">
             <option v-if="store.archived && floor" :value="floor.id" disabled>{{ floor.name }} · 已归档</option>
             <option v-for="entry in floors" :key="entry.id" :value="entry.id">{{ entry.name }}</option>
           </select>
         </label>
-        <AppButton v-if="!compact" size="sm" variant="ghost" title="新增楼层" aria-label="新增楼层" :disabled="!store.home || saving || store.loading || floors.length >= 100"
-          @click="openSettings(true)"><AppIcon name="plus" :size="18" /></AppButton>
         <AppButton size="sm" variant="ghost" :disabled="!store.home || saving || store.loading" title="房屋与楼层设置" aria-label="楼层设置"
-          @click="openSettings(false)"><AppIcon name="manage" :size="16" /><span>楼层设置</span></AppButton>
+          @click="openSettings"><AppIcon name="manage" :size="16" /></AppButton>
       </div>
-      <div v-if="!compact" class="plan__controls">
-        <div class="plan__group" role="group" aria-label="编辑工具">
-          <AppButton v-for="choice in tools" :key="choice.value" size="sm"
-            :variant="tool === choice.value ? 'soft' : 'ghost'" :aria-pressed="tool === choice.value"
-            :title="choice.hint" @click="selectTool(choice.value)">
-            <AppIcon :name="choice.icon" :size="16" />{{ choice.label }}
-          </AppButton>
-          <span class="plan__separator"></span>
-          <AppButton size="sm" variant="ghost" title="根据已闭合的墙体生成房间" :disabled="!store.walls.length" @click="detectRooms">识别房间</AppButton>
-          <AppButton size="sm" class="plan__photo" variant="ghost" :disabled="saving || store.loading || !store.draft || !!store.conflict"
-            @click="openPhoto"><AppIcon name="camera" :size="16" />拍照画房</AppButton>
-        </div>
-        <div class="plan__group plan__modes" role="group" aria-label="视图模式">
-          <AppButton v-for="choice in modes" :key="choice.value" size="sm"
-            :variant="mode === choice.value ? 'soft' : 'ghost'" :aria-pressed="mode === choice.value"
-            @click="setMode(choice.value)">{{ choice.label }}</AppButton>
-        </div>
+
+      <div class="plan__section" role="group" aria-label="编辑阶段">
+        <AppButton v-for="item in stages" :key="item.value" size="sm"
+          :variant="stage === item.value ? 'soft' : 'ghost'" :aria-pressed="stage === item.value"
+          :title="`${item.label} · ${item.hint}`" :aria-label="item.label" @click="switchStage(item.value)">
+          <AppIcon :name="item.icon" :size="17" />
+        </AppButton>
       </div>
-      <div class="plan__actions">
-        <div class="plan__history" role="group" aria-label="历史操作">
-          <AppButton size="sm" aria-label="撤销" title="撤销 (Ctrl+Z)" variant="ghost" :disabled="!canUndo && !canvas?.hasPath" @click="undo">
-            <AppIcon name="undo" :size="18" />
-          </AppButton>
-          <AppButton size="sm" aria-label="重做" title="重做 (Ctrl+Y)" variant="ghost" :disabled="!canRedo && !canvas?.hasRedo" @click="redo">
-            <AppIcon name="redo" :size="18" />
-          </AppButton>
-        </div>
-        <select v-if="compact" v-model="compactMode" class="plan__compact-mode" aria-label="视图模式">
-          <option v-for="choice in modes" :key="choice.value" :value="choice.value"
-            :disabled="unfinished && choice.value === '3d'">{{ choice.label }}</option>
-        </select>
-        <span :class="['plan__save-state', { 'plan__save-state--dirty': dirty || unfinished }]" role="status">{{ saveState }}</span>
-        <AppButton class="plan__save" size="sm" variant="primary" :disabled="!canSave" :loading="saving" @click="save">{{ compact && !dirty && !unfinished && !saving ? '已保存' : '保存' }}</AppButton>
+
+      <div v-if="stage === 'structure'" class="plan__section" role="group" aria-label="墙体与房间工具">
+        <AppButton v-for="choice in tools" :key="choice.value" size="sm"
+          :variant="tool === choice.value ? 'soft' : 'ghost'" :aria-pressed="tool === choice.value"
+          :title="`${choice.label} · ${choice.hint}`" :aria-label="choice.label" @click="selectTool(choice.value)">
+          <AppIcon :name="choice.icon" :size="16" />
+        </AppButton>
+        <AppButton size="sm" variant="ghost" title="识别房间 · 根据已闭合的墙体生成房间" aria-label="识别房间" :disabled="!store.walls.length" @click="detectRooms">
+          <AppIcon name="scan" :size="16" />
+        </AppButton>
+        <AppButton size="sm" class="plan__photo" variant="ghost" title="拍照画房 · 导入房间与墙体" aria-label="拍照画房"
+          :disabled="saving || store.loading || !store.draft || !!store.conflict" @click="openPhoto">
+          <AppIcon name="camera" :size="16" />
+        </AppButton>
       </div>
-    </div>
 
-    <div v-if="store.archived" class="plan__armed plan__archived" role="alert">
-      <span>另一窗口已归档本层，未保存的草稿还在。</span>
-      <AppButton size="sm" :disabled="store.loading || unfinished" @click="recoverOpen = true">另存为新楼层</AppButton>
-      <AppButton size="sm" variant="ghost" @click="pendingFloor = floors[0].id">切换楼层</AppButton>
-    </div>
-
-    <div v-if="trace && mode !== '3d'" class="plan__trace">
-      <label>底图透明度<input v-model.number="trace.opacity" type="range" min="0" max="1" step=".05" /></label>
-      <span class="hint">仅本页可见</span>
-      <AppButton size="sm" variant="ghost" @click="trace = undefined">移除底图</AppButton>
-    </div>
-    <p v-if="error" class="plan__error" role="alert">{{ error }}</p>
-
-    <div v-if="!floor && status !== 'error'" class="plan__loading" role="status">正在加载户型…</div>
-    <div v-else-if="status === 'error' && !floor" class="plan__loading plan__loading--error">
-      <p>{{ error }}</p>
-      <AppButton size="sm" variant="secondary" @click="store.initialize(true)">重试</AppButton>
-    </div>
-
-    <div v-else class="plan__body">
-      <LibraryPanel v-if="session.admin && !compact" @pick="armType" />
-      <div :class="['plan__views', { 'plan__views--split': mode === 'split' }]">
-        <Plan2D
-          ref="canvas"
-          :trace="trace"
-          :with-walls="withWalls"
-          :auto-rooms="autoRooms"
-          @finish="selectTool('select')"
-          @outer-walls="outerWalls"
-          @placing="disarm(); tool = 'select'"
-          @cancel-placement="disarm(); showStatus('')"
-          v-show="mode !== '3d'"
-          :tool="tool"
-          :armed-type="armedType"
-          :snap-enabled="snapEnabled"
-          @status="showStatus"
-        />
-        <Plan3D v-if="mode !== '2d'" :floors="previewFloors" :selection="selection"
-          @pick="target => target ? store.select(target.kind, target.id) : store.clearSelection()" />
+      <div v-else-if="compact" class="plan__section" role="group" aria-label="家具面板">
+        <AppButton size="sm" :variant="sheet === 'library' ? 'soft' : 'ghost'" title="家具资源库" aria-label="家具资源库" @click="openLibrary">
+          <AppIcon name="box" :size="16" />
+        </AppButton>
+        <AppButton size="sm" :variant="sheet === 'properties' ? 'soft' : 'ghost'" title="家具信息" aria-label="家具信息" @click="sheet = 'properties'">
+          <AppIcon name="manage" :size="16" />
+        </AppButton>
       </div>
-      <InspectorPanel v-if="!compact" :save-state="saveState" />
+
+      <div class="plan__section plan__section--actions">
+        <AppButton size="sm" aria-label="撤销" title="撤销 (Ctrl+Z)" variant="ghost" :disabled="!canUndo && !canvas?.hasPath" @click="undo">
+          <AppIcon name="undo" :size="18" />
+        </AppButton>
+        <AppButton size="sm" aria-label="重做" title="重做 (Ctrl+Y)" variant="ghost" :disabled="!canRedo && !canvas?.hasRedo" @click="redo">
+          <AppIcon name="redo" :size="18" />
+        </AppButton>
+        <AppButton class="plan__discard" size="sm" variant="ghost" title="放弃修改" aria-label="放弃修改"
+          :disabled="saving || store.loading || (!dirty && !unfinished && !store.conflict)" @click="discard">
+          <AppIcon name="reset" :size="16" />
+        </AppButton>
+        <AppButton class="plan__save" size="sm" variant="primary" :title="saving ? '保存中' : saveState" aria-label="保存布局" :disabled="!canSave" :loading="saving" @click="save">
+          <AppIcon name="scene" :size="16" />
+        </AppButton>
+      </div>
+    </aside>
+
+    <div class="plan__main">
+      <div v-if="store.archived" class="plan__armed plan__archived" role="alert">
+        <span>另一窗口已归档本层，未保存的草稿还在。</span>
+        <AppButton size="sm" :disabled="store.loading || unfinished" @click="recoverOpen = true">另存为新楼层</AppButton>
+        <AppButton size="sm" variant="ghost" @click="pendingFloor = floors[0].id">切换楼层</AppButton>
+      </div>
+
+      <div v-if="trace && stage === 'structure'" class="plan__trace">
+        <label>底图透明度<input v-model.number="trace.opacity" type="range" min="0" max="1" step=".05" /></label>
+        <span class="hint">仅本页可见</span>
+        <AppButton size="sm" variant="ghost" @click="trace = undefined">移除底图</AppButton>
+      </div>
+      <p v-if="error" class="plan__error" role="alert">{{ error }}</p>
+
+      <div v-if="!floor && status !== 'error'" class="plan__loading" role="status">正在加载户型…</div>
+      <div v-else-if="status === 'error' && !floor" class="plan__loading plan__loading--error">
+        <p>{{ error }}</p>
+        <AppButton size="sm" variant="secondary" @click="store.initialize(true)">重试</AppButton>
+      </div>
+
+      <div v-else class="plan__body">
+        <template v-if="stage === 'structure'">
+          <Plan2D
+            ref="canvas"
+            :trace="trace"
+            :with-walls="withWalls"
+            :auto-rooms="autoRooms"
+            @finish="selectTool('select')"
+            @outer-walls="outerWalls"
+            :tool="tool"
+            :snap-enabled="snapEnabled"
+            @status="showStatus"
+          />
+          <InspectorPanel v-if="openingPanelVisible" class="plan__inspector" openings-only :save-state="saveState" />
+        </template>
+        <template v-else>
+          <LibraryPanel v-if="session.admin && !compact" items-only with-smart-openings @pick="pickFurnitureTemplate" />
+          <div class="plan__views">
+            <Plan3D :floors="previewFloors" :selection="selection" :armed-type="armedType" editor
+              @pick="on3DPick"
+              @placing="on3DPlacing"
+              @cancel-placement="disarm(); showStatus('')" />
+          </div>
+          <InspectorPanel v-if="!compact" items-only :save-state="saveState" />
+        </template>
+      </div>
     </div>
 
     <div v-if="notice" class="plan__toast" role="status">{{ notice }}</div>
-    <footer v-if="!compact" class="plan__statusbar">
-      <span class="plan__status-text" role="status">{{ toolHint }}</span>
-      <label v-if="mode !== '3d'" class="plan__snap"><input v-model="snapEnabled" type="checkbox" />吸附网格</label>
-      <label v-if="tool === 'wall'" class="plan__snap"><input v-model="autoRooms" type="checkbox" />自动识别房间</label>
-      <label v-if="tool === 'room'" class="plan__snap"><input v-model="withWalls" type="checkbox" />同步建墙</label>
-      <span class="hint">滚轮缩放 · 中键平移 · Ctrl+S 保存</span>
-    </footer>
 
-    <nav v-if="compact && floor" class="plan__mobile" aria-label="户型工具">
-      <AppButton v-for="item in tools" :key="item.value" size="sm"
-        :variant="tool === item.value && !armedType ? 'soft' : 'ghost'" :aria-pressed="tool === item.value && !armedType"
-        @click="selectTool(item.value)">
-        <AppIcon :name="item.icon" />{{ item.label }}
-      </AppButton>
-      <AppButton size="sm" :variant="armedType ? 'soft' : 'ghost'" aria-label="添加物品" @click="openLibrary">
-        <AppIcon name="box" />物品
-      </AppButton>
-      <AppButton size="sm" variant="ghost" :class="{ 'plan__has-selection': selection }" @click="sheet = 'properties'">
-        <AppIcon name="manage" />属性{{ !selection && store.hints.length ? ' · ' + store.hints.length : '' }}
-      </AppButton>
-      <AppButton size="sm" variant="ghost" aria-label="绘图辅助" @click="sheet = 'assist'">
-        <AppIcon name="camera" />辅助
-      </AppButton>
-    </nav>
-
-    <AppDialog v-if="sheet === 'library'" title="添加物品" @close="sheet = null">
-      <LibraryPanel class="plan__library" @pick="chooseTemplate" />
+    <AppDialog v-if="sheet === 'library'" title="家具资源库" @close="sheet = null">
+      <LibraryPanel class="plan__library" items-only with-smart-openings @pick="chooseTemplate" />
     </AppDialog>
-    <AppDialog v-else-if="sheet === 'properties'" title="属性" @close="sheet = null">
-      <InspectorPanel class="plan__properties" :save-state="saveState" />
-    </AppDialog>
-    <AppDialog v-else-if="sheet === 'assist'" title="绘图辅助" @close="sheet = null">
-      <div class="plan__assist">
-        <AppButton variant="soft" :disabled="saving || store.loading || !store.draft || !!store.conflict"
-          @click="sheet = null; openPhoto()"><AppIcon name="camera" />拍照画房</AppButton>
-        <AppButton :disabled="!store.walls.length" @click="sheet = null; detectRooms()">
-          <AppIcon name="plan" />识别房间
-        </AppButton>
-        <label class="plan__snap">吸附网格<input v-model="snapEnabled" type="checkbox" /></label>
-        <label class="plan__snap">画墙时自动识别房间 <input v-model="autoRooms" type="checkbox" /></label>
-        <label class="plan__snap">画房间时同步建墙<input v-model="withWalls" type="checkbox" /></label>
-        <p class="hint">单指拖动画墙或画房间，双指缩放和平移。{{ autoRooms ? '墙体围合后自动生成房间，可一步撤销。' : '墙体围合后可点「识别房间」。' }}</p>
-      </div>
+    <AppDialog v-else-if="sheet === 'properties'" title="家具信息" @close="sheet = null">
+      <InspectorPanel class="plan__properties" items-only :save-state="saveState" />
     </AppDialog>
 
     <AppDialog v-if="leaving" title="房间轮廓还未闭合" size="compact" @close="resolveLeave(false)">
@@ -513,9 +566,9 @@ onUnmounted(() => {
       </template>
     </AppDialog>
 
-    <PhotoAssist v-if="assistOpen && floor && store.draft" @close="assistOpen = false" @applied="applied" />
+    <PhotoAssist v-if="assistOpen && floor && store.draft" rooms-only @close="assistOpen = false" @applied="applied" />
 
-    <HomeSettings v-if="settingsOpen && store.home" :home="store.home" :add-level="addLevel" @close="settingsOpen = false"
+    <HomeSettings v-if="settingsOpen && store.home" :home="store.home" @close="settingsOpen = false"
       @saved="settingsOpen = false; showStatus('房屋与楼层已保存。')" />
 
     <AppDialog

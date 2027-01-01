@@ -144,7 +144,7 @@ function buildGraph(walls: readonly Wall[]): { nodes: GraphNode[]; edges: GraphE
   return { nodes, edges }
 }
 
-export function detectClosedRooms(walls: readonly Wall[]): Point[][] {
+export function facesFromWalls(walls: readonly Wall[], minArea = MIN_ROOM_AREA_CM2): Point[][] {
   if (walls.length < 3) return []
   const { nodes, edges } = buildGraph(walls)
   if (nodes.length < 3 || edges.length < 3) return []
@@ -202,7 +202,7 @@ export function detectClosedRooms(walls: readonly Wall[]): Point[][] {
       if (simplified.length < 3) continue
 
       const boundary = simplified.map(id => ({ xCm: nodes[id].xCm, yCm: nodes[id].yCm }))
-      if (signedArea(boundary) < MIN_ROOM_AREA_CM2 || !isSimplePolygon(boundary)) continue
+      if (signedArea(boundary) < minArea || !isSimplePolygon(boundary)) continue
       const key = boundary
         .map(point => `${Math.round(point.xCm)},${Math.round(point.yCm)}`)
         .sort()
@@ -214,6 +214,10 @@ export function detectClosedRooms(walls: readonly Wall[]): Point[][] {
   }
 
   return faces.sort((left, right) => signedArea(right) - signedArea(left))
+}
+
+export function detectClosedRooms(walls: readonly Wall[]): Point[][] {
+  return facesFromWalls(walls)
 }
 
 export function filterNewRooms(candidates: readonly Point[][], existing: readonly Room[]): Point[][] {

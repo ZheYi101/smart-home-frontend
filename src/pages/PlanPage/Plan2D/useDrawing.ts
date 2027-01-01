@@ -31,7 +31,7 @@ export function useDrawing(
   let previousClick = -Infinity
   let justClosed: { at: number; end: Point } | null = null
   const room = computed(() => props.tool === 'room')
-  const active = computed(() => props.tool !== 'select')
+  const active = computed(() => props.tool === 'wall' || props.tool === 'room')
   const unfinished = computed(() => room.value && path.value.length > 0)
   const draggingWall = computed(() => !room.value && !!press.value?.dragging)
   const start = computed(() => draggingWall.value ? press.value!.start :

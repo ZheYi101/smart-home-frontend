@@ -2,31 +2,16 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { touchViewport, type ViewBox } from './touchViewport'
 import { storeToRefs } from 'pinia'
-import { useCatalogStore } from '@/stores/catalog'
-import { useDeviceStore } from '@/stores/devices'
-import { useRobotStore } from '@/stores/robots'
 import { useSessionStore } from '@/stores/session'
-import { deviceSummary } from '@/utils/deviceDisplay'
 import { useLayoutStore } from '@/stores/layout'
-import type {
-  CeilingPosition,
-  FloorPosition,
-  Item,
-  ItemPosition,
-  ItemType,
-  Point,
-  Wall,
-  WallPosition,
-} from '@/types/layout'
+import type { Doorway, Point, Wall, WindowElement } from '@/types/layout'
 import {
   boxFootprint,
-  doorwayRoomPair,
   itemCenter,
   itemFootprint,
   nearestWall,
-  wallItemRooms,
-  wallItemCenter,
   pointOnWall,
+  projectOnWall,
   polygonCenter,
   polygonCoversPolygon,
   wallAngleDeg,
@@ -37,35 +22,37 @@ import type { EditorTool } from '../types'
 import AppButton from '@/components/ui/AppButton/AppButton.vue'
 import { useDrawing } from './useDrawing'
 import { GRID_CM } from '@/utils/drawing'
+import { MIN_OPENING_WIDTH_CM, openingFromDrag, openingFromResize } from '@/utils/openings'
 
 const props = defineProps<{
   tool: EditorTool
-  armedType: ItemType | null
   snapEnabled: boolean
   withWalls: boolean
   autoRooms: boolean
   trace?: Trace
 }>()
 
-const emit = defineEmits<{ status: [message: string]; finish: []; outerWalls: []; placing: []; cancelPlacement: [] }>()
+const emit = defineEmits<{ status: [message: string]; finish: []; outerWalls: [] }>()
 
 const SNAP_PX = 10
 const WALL_SNAP_PX = 26
+const OPENING_SNAP_CM = 5
 
+type OpeningKind = 'doorway' | 'window'
 type DragState =
   | { kind: 'pan'; clientX: number; clientY: number; box: ViewBox }
-  | { kind: 'item'; id: string; world: Point; position: ItemPosition }
   | { kind: 'wall'; wall: Wall; world: Point }
-  | { kind: 'wall-endpoint'; wallId: string; endpoint: 'start' | 'end' }
+  | { kind: 'wall-node'; previous: Point }
   | { kind: 'room-vertex'; roomId: string; index: number }
-  | { kind: 'opening'; elementKind: 'doorway' | 'window'; id: string }
+  | { kind: 'opening'; elementKind: OpeningKind; id: string }
+  | { kind: 'opening-draw'; elementKind: OpeningKind; wall: Wall; startOffsetCm: number;
+      offsetCm: number; widthCm: number }
+  | { kind: 'opening-resize'; elementKind: OpeningKind; id: string; wall: Wall;
+      side: 'start' | 'end'; anchorOffsetCm: number; offsetCm: number; widthCm: number }
 
 const session = useSessionStore()
 const store = useLayoutStore()
-const catalogStore = useCatalogStore()
-const deviceStore = useDeviceStore()
-const robotStore = useRobotStore()
-const { boundary, rooms, walls, doorways, windows, items, selection, floor } = storeToRefs(store)
+const { boundary, rooms, walls, doorways, windows, items, selection } = storeToRefs(store)
 
 const svg = ref<SVGSVGElement | null>(null)
 const viewBox = ref<ViewBox>({ x: -100, y: -100, width: 1000, height: 800 })
@@ -98,6 +85,87 @@ const textSize = computed(() => Math.min(26, Math.max(6, 11.5 * Math.max(
 function wallToleranceCm(): number {
   return WALL_SNAP_PX * cmPerPixel()
 }
+
+function openingKindFromTool(): OpeningKind | null {
+  return props.tool === 'door' ? 'doorway' : props.tool === 'window' ? 'window' : null
+}
+
+function snapOffset(raw: number, wall: Wall): number {
+  const step = props.snapEnabled ? OPENING_SNAP_CM : 1
+  return Math.max(0, Math.min(Math.round(raw / step) * step, wallLength(wall)))
+}
+
+function openingHeights(kind: OpeningKind, wall: Wall): { bottomCm: number; heightCm: number } {
+  if (kind === 'doorway') return { bottomCm: 0, heightCm: Math.min(210, wall.heightCm) }
+  const bottomCm = 120 + 90 <= wall.heightCm ? 90 : 0
+  return { bottomCm, heightCm: Math.min(120, wall.heightCm - bottomCm) }
+}
+
+function beginOpeningDraw(kind: OpeningKind, wall: Wall, rawOffsetCm: number): void {
+  const startOffsetCm = snapOffset(rawOffsetCm, wall)
+  const initial = openingFromDrag(startOffsetCm, startOffsetCm, wallLength(wall), MIN_OPENING_WIDTH_CM)
+  drag.value = {
+    kind: 'opening-draw', elementKind: kind, wall, startOffsetCm,
+    offsetCm: initial.offsetCm, widthCm: initial.widthCm,
+  }
+  emit('status', '')
+}
+
+function startOpeningResize(
+  event: PointerEvent,
+  kind: OpeningKind,
+  id: string,
+  side: 'start' | 'end',
+): void {
+  if (event.button !== 0 || !session.admin || props.tool !== 'select') return
+  event.stopPropagation()
+  const opening = (kind === 'doorway' ? doorways.value : windows.value).find(entry => entry.id === id)
+  if (!opening) return
+  const wall = store.wallById(opening.wallId)
+  if (!wall) return
+  const half = opening.widthCm / 2
+  const anchorOffsetCm = side === 'start'
+    ? Math.min(wallLength(wall), opening.offsetCm + half)
+    : Math.max(0, opening.offsetCm - half)
+  store.beginGesture()
+  drag.value = {
+    kind: 'opening-resize', elementKind: kind, id, wall, side, anchorOffsetCm,
+    offsetCm: opening.offsetCm, widthCm: opening.widthCm,
+  }
+  svg.value?.setPointerCapture(event.pointerId)
+}
+
+const openingPreview = computed(() => {
+  const current = drag.value
+  if (!current || (current.kind !== 'opening-draw' && current.kind !== 'opening-resize')) return null
+  const { wall, offsetCm, widthCm } = current
+  const heights = openingHeights(current.elementKind, wall)
+  const center = pointOnWall(wall, offsetCm)
+  return {
+    points: polygonPoints(boxFootprint(center, widthCm, wall.thicknessCm, wallAngleDeg(wall))),
+    issue: store.openingIssue(current.elementKind, wall.id, offsetCm, widthCm,
+      heights.bottomCm, heights.heightCm, current.kind === 'opening-resize' ? current.id : undefined),
+    widthCm,
+  }
+})
+
+const selectedOpening = computed<Doorway | WindowElement | null>(() => {
+  const current = selection.value
+  if (current?.kind === 'doorway') return doorways.value.find(item => item.id === current.id) ?? null
+  if (current?.kind === 'window') return windows.value.find(item => item.id === current.id) ?? null
+  return null
+})
+
+const openingHandles = computed(() => {
+  if (!selectedOpening.value || props.tool !== 'select' || !session.admin) return []
+  const wall = store.wallById(selectedOpening.value.wallId)
+  if (!wall) return []
+  const half = selectedOpening.value.widthCm / 2
+  return ([
+    { side: 'start' as const, point: pointOnWall(wall, Math.max(0, selectedOpening.value.offsetCm - half)) },
+    { side: 'end' as const, point: pointOnWall(wall, Math.min(wallLength(wall), selectedOpening.value.offsetCm + half)) },
+  ])
+})
 
 function toWorld(event: { clientX: number; clientY: number }): Point {
   const element = svg.value
@@ -207,10 +275,15 @@ function onCanvasPointerDown(event: PointerEvent): void {
   }
   if (event.button !== 0) return
   const world = toWorld(event)
-  if (props.armedType) {
-    // 触屏在抬手时才落位，保留双指调整视距的机会。
-    if (event.pointerType === 'touch') { cursor.value = world; return }
-    if (session.admin && placeType(props.armedType, world) && !event.shiftKey) emit('placing')
+  const openingKind = openingKindFromTool()
+  if (openingKind && session.admin) {
+    const hit = nearestWall(walls.value, world, wallToleranceCm() * 1.6)
+    if (!hit) {
+      emit('status', '请在墙体上按下并沿墙拖动，以拉伸门窗宽度。')
+      return
+    }
+    beginOpeningDraw(openingKind, hit.wall, hit.offsetCm)
+    svg.value?.setPointerCapture(event.pointerId)
     return
   }
   if (active.value && session.admin) {
@@ -221,9 +294,41 @@ function onCanvasPointerDown(event: PointerEvent): void {
   store.clearSelection()
 }
 
-function selectElement(event: PointerEvent, kind: 'room' | 'wall' | 'item' | 'doorway' | 'window', id: string): void {
-  if (event.button !== 0 || props.armedType || props.tool !== 'select') return
+function selectElement(event: PointerEvent, kind: 'room' | 'wall' | 'doorway' | 'window', id: string): void {
+  if (event.button !== 0) return
+  if (props.tool === 'delete') {
+    event.stopPropagation()
+    if (!session.admin) return
+    if (kind === 'wall') {
+      store.removeWall(id)
+      emit('status', store.error || '已删除墙体，关联房间轮廓不变。')
+    } else if (kind === 'room') {
+      store.removeRoom(id)
+      emit('status', store.error || '已删除房间。')
+    } else if (kind === 'doorway' || kind === 'window') {
+      store.removeOpening(kind, id)
+      emit('status', store.error || `已删除${kind === 'doorway' ? '门洞' : '窗户'}。`)
+    }
+    return
+  }
+  const openingKind = openingKindFromTool()
+  if (openingKind) {
+    event.stopPropagation()
+    if (kind === 'wall' && session.admin) {
+      const wall = store.wallById(id)
+      if (wall) {
+        beginOpeningDraw(openingKind, wall, projectOnWall(wall, toWorld(event)).offsetCm)
+        svg.value?.setPointerCapture(event.pointerId)
+      }
+    }
+    return
+  }
+  if (props.tool !== 'select' && props.tool !== 'split') return
   event.stopPropagation()
+  if (props.tool === 'split') {
+    if (kind === 'wall' && session.admin) performWallSplit(id, toWorld(event))
+    return
+  }
   store.select(kind, id)
   if (event.button !== 0 || !session.admin) return
   if (kind === 'wall') {
@@ -232,31 +337,11 @@ function selectElement(event: PointerEvent, kind: 'room' | 'wall' | 'item' | 'do
     store.beginGesture()
     drag.value = { kind: 'wall', wall, world: toWorld(event) }
     svg.value?.setPointerCapture(event.pointerId)
-  } else if (kind === 'item') {
-    const item = items.value.find(candidate => candidate.id === id)
-    if (!item) return
-    store.beginGesture()
-    drag.value = {
-      kind: 'item',
-      id,
-      world: toWorld(event),
-      position: JSON.parse(JSON.stringify(item.position)) as ItemPosition,
-    }
-    svg.value?.setPointerCapture(event.pointerId)
   } else if (kind === 'doorway' || kind === 'window') {
     store.beginGesture()
     drag.value = { kind: 'opening', elementKind: kind, id }
     svg.value?.setPointerCapture(event.pointerId)
   }
-}
-
-function startWallEndpointDrag(event: PointerEvent, wall: Wall, endpoint: 'start' | 'end'): void {
-  event.stopPropagation()
-  if (event.button !== 0) return
-  store.select('wall', wall.id)
-  store.beginGesture()
-  drag.value = { kind: 'wall-endpoint', wallId: wall.id, endpoint }
-  svg.value?.setPointerCapture(event.pointerId)
 }
 
 function startRoomVertexDrag(event: PointerEvent, roomId: string, index: number): void {
@@ -267,12 +352,40 @@ function startRoomVertexDrag(event: PointerEvent, roomId: string, index: number)
   svg.value?.setPointerCapture(event.pointerId)
 }
 
+function startWallNodeDrag(event: PointerEvent, point: Point): void {
+  event.stopPropagation()
+  if (event.button !== 0 || !session.admin) return
+  store.beginGesture()
+  drag.value = { kind: 'wall-node', previous: { ...point } }
+  svg.value?.setPointerCapture(event.pointerId)
+}
+
+function performWallSplit(wallId: string, point: Point): void {
+  if (!session.admin) return
+  if (store.splitWall(wallId, point)) emit('status', '已分割墙体，可切换“选择”工具拖动节点。')
+  else emit('status', store.error || '无法在此处分割墙体。')
+}
+
+function cancelOpeningDraft(): void {
+  if (drag.value?.kind === 'opening-draw' || drag.value?.kind === 'opening-resize') {
+    store.endGesture(true)
+    drag.value = null
+    emit('status', '')
+  }
+}
+
+function onContextMenu(event: MouseEvent): void {
+  event.preventDefault()
+  cancelOpeningDraft()
+  if (active.value && session.admin && (event as PointerEvent).pointerType !== 'touch') drawing.cancel()
+}
+
 function onPointerMove(event: PointerEvent): void {
   if (touch.move(event)) return
   cursor.value = toWorld(event)
   const current = drag.value
   if (!current) {
-    if (active.value && !props.armedType) drawing.move(event, cursor.value)
+    if (active.value) drawing.move(event, cursor.value)
     return
   }
   if (current.kind === 'pan') {
@@ -298,21 +411,35 @@ function onPointerMove(event: PointerEvent): void {
     }, false)
     return
   }
-  if (current.kind === 'item') {
-    dragItem(current, cursor.value)
-    return
-  }
-  if (current.kind === 'wall-endpoint') {
+  if (current.kind === 'wall-node') {
     const point = snapPoint(cursor.value)
-    const old = store.wallById(current.wallId)?.[current.endpoint]
-    if (old) store.moveVertex(old, point)
+    if (point.xCm !== current.previous.xCm || point.yCm !== current.previous.yCm) {
+      if (store.moveNode(current.previous, point)) current.previous = point
+      else emit('status', store.error)
+    }
     return
   }
   if (current.kind === 'room-vertex') {
     const room = rooms.value.find(candidate => candidate.id === current.roomId)
     if (!room) return
     const point = snapPoint(cursor.value)
-    store.moveVertex(room.vertices[current.index], point)
+    store.moveNode(room.vertices[current.index], point)
+    return
+  }
+  if (current.kind === 'opening-draw') {
+    const pointerOffset = snapOffset(projectOnWall(current.wall, cursor.value).offsetCm, current.wall)
+    const next = openingFromDrag(current.startOffsetCm, pointerOffset,
+      wallLength(current.wall), MIN_OPENING_WIDTH_CM)
+    current.offsetCm = next.offsetCm
+    current.widthCm = next.widthCm
+    return
+  }
+  if (current.kind === 'opening-resize') {
+    const pointerOffset = snapOffset(projectOnWall(current.wall, cursor.value).offsetCm, current.wall)
+    const next = openingFromResize(current.anchorOffsetCm, pointerOffset, current.side,
+      wallLength(current.wall), MIN_OPENING_WIDTH_CM)
+    current.offsetCm = next.offsetCm
+    current.widthCm = next.widthCm
     return
   }
   if (current.kind === 'opening') {
@@ -330,42 +457,38 @@ function onPointerMove(event: PointerEvent): void {
   }
 }
 
-function dragItem(current: Extract<DragState, { kind: 'item' }>, world: Point): void {
-  const item = items.value.find(candidate => candidate.id === current.id)
-  if (!item) return
-  const dx = world.xCm - current.world.xCm
-  const dy = world.yCm - current.world.yCm
-  if (item.anchorType === 'wall') {
-    const target = nearestWall(walls.value, world, wallToleranceCm() * 1.6)
-    if (!target) return
-    const half = item.dimensions.widthCm / 2
-    const length = wallLength(target.wall)
-    if (length < item.dimensions.widthCm) return
-    const offsetCm = Math.min(Math.max(target.offsetCm, half), length - half)
-    store.moveItem(item.id, {
-      offsetCm,
-      zCm: (current.position as WallPosition).zCm,
-    }, target.wall.id)
-    return
-  }
-  const start = current.position as FloorPosition & CeilingPosition
-  let x = start.xCm + dx
-  let y = start.yCm + dy
-  if (props.snapEnabled) {
-    x = Math.round(x / GRID_CM) * GRID_CM
-    y = Math.round(y / GRID_CM) * GRID_CM
-  }
-  const position = item.anchorType === 'ceiling'
-    ? { xCm: x, yCm: y, offsetFromCeilingCm: start.offsetFromCeilingCm }
-    : { xCm: x, yCm: y, zCm: start.zCm }
-  store.moveItem(item.id, position)
-}
-
 function endDrag(event: PointerEvent): void {
   if (touch.up(event)) return
-  if (event.pointerType === 'touch' && props.armedType && session.admin) {
-    if (placeType(props.armedType, toWorld(event))) emit('placing')
-    cursor.value = null
+  const current = drag.value
+  if (current?.kind === 'opening-draw' || current?.kind === 'opening-resize') {
+    try {
+      svg.value?.releasePointerCapture(event.pointerId)
+    } catch {
+      // Capture may already be released.
+    }
+    drag.value = null
+    if (event.type === 'pointercancel') {
+      if (current.kind === 'opening-resize') store.endGesture(true)
+      return
+    }
+    if (current.kind === 'opening-draw') {
+      const created = store.createOpening(current.elementKind, current.wall,
+        current.offsetCm, current.widthCm)
+      if (created.value) {
+        store.select(created.value.elementKind, created.value.id)
+        emit('status', `已添加${current.elementKind === 'doorway' ? '门洞' : '窗户'}，可在右侧调整参数。`)
+        emit('finish')
+      } else {
+        emit('status', created.error || '无法放置门窗。')
+      }
+      return
+    }
+    if (!store.resizeOpening(current.elementKind, current.id, current.offsetCm, current.widthCm)) {
+      emit('status', store.error || '无法拉伸门窗。')
+    } else {
+      emit('status', '')
+    }
+    store.endGesture()
     return
   }
   if (!drag.value && active.value && session.admin) drawing.release(event, toWorld(event))
@@ -380,133 +503,6 @@ function endDrag(event: PointerEvent): void {
   }
 }
 
-function previewFor(type: ItemType): {
-  polygons: Point[][]
-  valid: boolean
-  message: string
-} | null {
-  if (!cursor.value) return null
-  const point = snapPoint(cursor.value)
-  if (type.elementKind !== 'item') {
-    const target = nearestWall(walls.value, cursor.value, wallToleranceCm())
-    if (!target) return { polygons: [], valid: false, message: '把门窗移到墙体上再放置。' }
-    const half = type.widthCm / 2
-    const length = wallLength(target.wall)
-    if (length < type.widthCm) return { polygons: [], valid: false, message: '墙段太短，放不下该开口。' }
-    const offsetCm = Math.min(Math.max(target.offsetCm, half), length - half)
-    const center = pointOnWall(target.wall, offsetCm)
-    const polygons = [boxFootprint(center, type.widthCm, target.wall.thicknessCm, wallAngleDeg(target.wall))]
-    if (type.elementKind === 'doorway') {
-      const pair = doorwayRoomPair(rooms.value, target.wall, offsetCm, type.widthCm)
-      const heightCm = Math.min(type.heightCm, target.wall.heightCm)
-      if (store.openingConflict(target.wall.id, offsetCm, type.widthCm, 0, heightCm)) {
-        return { polygons, valid: false, message: '与已有门窗重叠，请换个位置。' }
-      }
-      return {
-        polygons,
-        valid: Boolean(pair),
-        message: pair ? '点击放置门洞。' : '门洞全宽需要相邻两个不同房间。',
-      }
-    }
-    const bottomCm = type.heightCm + 90 <= target.wall.heightCm ? 90 : 0
-    if (store.openingConflict(target.wall.id, offsetCm, type.widthCm, bottomCm, type.heightCm)) {
-      return { polygons, valid: false, message: '与已有门窗重叠，请换个位置。' }
-    }
-    return { polygons, valid: true, message: '点击放置窗户。' }
-  }
-  if (type.defaultAnchorType === 'wall') {
-    const target = nearestWall(walls.value, cursor.value, wallToleranceCm())
-    if (!target) return { polygons: [], valid: false, message: '把墙挂物品移到墙边再放置。' }
-    const half = type.widthCm / 2
-    const length = wallLength(target.wall)
-    if (length < type.widthCm) return { polygons: [], valid: false, message: '墙段太短，放不下该物品。' }
-    const offsetCm = Math.min(Math.max(target.offsetCm, half), length - half)
-    const room = wallItemRooms(rooms.value, target.wall, offsetCm, type.widthCm, type.depthCm)[0]
-    const roomId = room?.id
-    const polygons = [boxFootprint(
-      wallItemCenter(target.wall, offsetCm, type.depthCm, room), type.widthCm, type.depthCm, wallAngleDeg(target.wall))]
-    return {
-      polygons,
-      valid: Boolean(roomId),
-      message: roomId ? '点击放置，高度可在检查器调整。' : '墙面未与房间相邻。',
-    }
-  }
-  const footprint = boxFootprint(point, type.widthCm, type.depthCm, 0)
-  const room = rooms.value.find(candidate => polygonCoversPolygon(candidate.vertices, footprint))
-  return {
-    polygons: [footprint],
-    valid: Boolean(room),
-    message: room ? `点击放入 ${room.name}。` : '物品需要完整落在同一房间内。',
-  }
-}
-
-const preview = computed(() => (props.armedType ? previewFor(props.armedType) : null))
-
-function placeType(type: ItemType, world: Point): boolean | undefined {
-  const point = snapPoint(world)
-  if (type.elementKind !== 'item') {
-    const target = nearestWall(walls.value, world, wallToleranceCm())
-    if (!target) {
-      emit('status', '请把门窗放到墙体上。')
-      return
-    }
-    const half = type.widthCm / 2
-    const length = wallLength(target.wall)
-    if (length < type.widthCm) {
-      emit('status', '墙段太短，放不下该开口。')
-      return
-    }
-    const offsetCm = Math.min(Math.max(target.offsetCm, half), length - half)
-    const result = type.elementKind === 'doorway'
-      ? store.addDoorway(type, target.wall, offsetCm)
-      : store.addWindow(type, target.wall, offsetCm)
-    if (result.error || !result.value) {
-      emit('status', result.error ?? '放置失败。')
-      return
-    }
-    store.select(type.elementKind, result.value.id)
-    emit('status', `${type.name}已放置。`)
-    return true
-  }
-  if (type.defaultAnchorType === 'wall') {
-    const target = nearestWall(walls.value, world, wallToleranceCm())
-    if (!target) {
-      emit('status', '请把墙挂物品放到墙边。')
-      return
-    }
-    const half = type.widthCm / 2
-    const length = wallLength(target.wall)
-    const offsetCm = Math.min(Math.max(target.offsetCm, half), Math.max(length - half, half))
-    const result = store.addItem(type, { wall: target.wall, offsetCm })
-    if (result.error || !result.value) {
-      emit('status', result.error ?? '放置失败。')
-      return
-    }
-    store.select('item', result.value.id)
-    emit('status', `${type.name}已放置。`)
-    return true
-  }
-  const result = store.addItem(type, { point })
-  if (result.error || !result.value) {
-    emit('status', result.error ?? '放置失败。')
-    return
-  }
-  store.select('item', result.value.id)
-  emit('status', `${type.name}已放置。`)
-  return true
-}
-
-function onDrop(event: DragEvent): void {
-  if (!session.admin || unfinished.value) return
-  const typeId = event.dataTransfer?.getData('application/x-item-type')
-  if (!typeId) return
-  const type = catalogStore.itemTypes.find(candidate => candidate.id === typeId)
-  if (!type) return
-  drawing.reset()
-  emit('placing')
-  placeType(type, toWorld(event))
-}
-
 const openingShapes = computed(() => {
   const shapes: { id: string; kind: 'doorway' | 'window'; points: string; label: string; center: Point; angle: number }[] = []
   for (const doorway of doorways.value) {
@@ -517,7 +513,7 @@ const openingShapes = computed(() => {
       id: doorway.id,
       kind: 'doorway',
       points: polygonPoints(boxFootprint(center, doorway.widthCm, wall.thicknessCm, wallAngleDeg(wall))),
-      label: doorway.deviceId ? '门 · ' + deviceSummary(deviceStore.devices[doorway.deviceId]) : '门',
+      label: '门',
       center, angle: wallAngleDeg(wall),
     })
   }
@@ -529,7 +525,7 @@ const openingShapes = computed(() => {
       id: window.id,
       kind: 'window',
       points: polygonPoints(boxFootprint(center, window.widthCm, wall.thicknessCm, wallAngleDeg(wall))),
-      label: window.deviceId ? '窗 · ' + deviceSummary(deviceStore.devices[window.deviceId]) : '窗',
+      label: '窗',
       center, angle: wallAngleDeg(wall),
     })
   }
@@ -588,7 +584,7 @@ const itemLabels = computed(() => itemShapes.value.flatMap(({ item, center }) =>
     other.item.anchorType === 'ceiling' && other.center &&
     Math.abs(other.center.xCm - center.xCm) < textSize.value * 3 &&
     Math.abs(other.center.yCm - center.yCm) < textSize.value * 2)
-  const offset = item.anchorType === 'ceiling' ? -2.2 : (item.deviceId || stacked ? 1 : 0)
+  const offset = item.anchorType === 'ceiling' ? -2.2 : (stacked ? 1 : 0)
   return [{ item, x: center.xCm, y: center.yCm + offset * textSize.value }]
 }))
 
@@ -601,36 +597,31 @@ const selectedRoom = computed(() =>
     ? rooms.value.find(room => room.id === selection.value?.id) ?? null
     : null)
 
-function deviceOnline(item: Item): boolean | null {
-  if (!item.deviceId) return null
-  const snapshot = deviceStore.devices[item.deviceId]
-  return snapshot ? snapshot.online : null
-}
+// 墙体上的节点（含双击新增的节点）在编辑态可直接拖动。
+const wallNodes = computed(() => {
+  const nodes: Point[] = []
+  for (const wall of walls.value) for (const point of [wall.start, wall.end]) {
+    if (!nodes.some(existing => Math.hypot(existing.xCm - point.xCm, existing.yCm - point.yCm) < 1)) {
+      nodes.push({ ...point })
+    }
+  }
+  return nodes
+})
 
 function isSelected(kind: string, id: string): boolean {
   return selection.value?.kind === kind && selection.value.id === id
 }
 
-watch(() => props.armedType, drawing.reset)
 watch(() => JSON.stringify([store.floor?.id, boundary.value]), fitView)
-
-const activeRobots = computed(() => robotStore.forFloor(floor.value?.id))
-const robotLines = computed(() => activeRobots.value.map(robot => ({
-  deviceId: robot.deviceId,
-  name: robot.name,
-  status: robot.status,
-  battery: Math.round(robot.batteryPercent),
-  xCm: robot.xCm,
-  yCm: robot.yCm,
-  headingDeg: robot.headingDeg,
-  path: robot.path.map(point => `${point.xCm},${point.yCm}`).join(' '),
-  trail: robot.trail.map(point => `${point.xCm},${point.yCm}`).join(' '),
-})))
+watch(() => props.tool, () => {
+  if (drag.value?.kind === 'opening-draw' || drag.value?.kind === 'opening-resize') {
+    store.endGesture(true)
+    drag.value = null
+  }
+})
 
 onMounted(() => {
   fitView()
-  robotStore.subscribe()
-  void robotStore.load()
   resize = new ResizeObserver(([entry]) => {
     if (entry.contentRect.width > 0 && entry.contentRect.height > 0) canvasSize.value = entry.contentRect
   })
@@ -642,8 +633,12 @@ onUnmounted(() => {
   resize?.disconnect()
 })
 
-defineExpose({ fitView, zoom, unfinished, hasPath: computed(() => path.value.length > 0),
-  hasRedo: computed(() => future.value.length > 0), resetDrawing: drawing.reset, handleKey: drawing.handleKey,
+defineExpose({ fitView, zoom, unfinished, hasOpeningDraft: computed(() => !!openingPreview.value),
+  cancelDraft: cancelOpeningDraft,
+  hasPath: computed(() => path.value.length > 0),
+  hasRedo: computed(() => future.value.length > 0),
+  resetDrawing: () => { drawing.reset(); drag.value = null },
+  handleKey: drawing.handleKey,
   undoPoint: drawing.back, redoPoint: drawing.forward })
 </script>
 
@@ -651,7 +646,9 @@ defineExpose({ fitView, zoom, unfinished, hasPath: computed(() => path.value.len
   <div class="plan2d">
     <svg
       ref="svg"
-      :class="['plan2d__canvas', { 'plan2d__canvas--draw': active || !!armedType }]"
+      :class="['plan2d__canvas', { 'plan2d__canvas--draw': active,
+        'plan2d__canvas--split': tool === 'split', 'plan2d__canvas--opening': tool === 'door' || tool === 'window',
+        'plan2d__canvas--delete': tool === 'delete' }]"
       :viewBox="viewBoxAttr"
       role="application"
       aria-label="二维户型编辑画布"
@@ -663,9 +660,7 @@ defineExpose({ fitView, zoom, unfinished, hasPath: computed(() => path.value.len
       @lostpointercapture.self="touch.up($event)"
       @pointerleave="drawing.leave(); cursor = null"
       @wheel.prevent="onWheel"
-      @contextmenu.prevent="active && ($event as PointerEvent).pointerType !== 'touch' && drawing.cancel()"
-      @dragover.prevent
-      @drop.prevent="onDrop"
+      @contextmenu="onContextMenu"
     >
       <defs>
         <clipPath v-if="trace" id="trace-boundary"><polygon :points="polygonPoints(boundary)" /></clipPath>
@@ -712,17 +707,27 @@ defineExpose({ fitView, zoom, unfinished, hasPath: computed(() => path.value.len
         </text>
       </g>
 
-      <line
-        v-for="wall in walls"
-        :key="wall.id"
-        :x1="wall.start.xCm"
-        :y1="wall.start.yCm"
-        :x2="wall.end.xCm"
-        :y2="wall.end.yCm"
-        :class="['plan2d__wall', { 'plan2d__wall--selected': isSelected('wall', wall.id) }]"
-        :stroke-width="wall.thicknessCm"
-        @pointerdown="selectElement($event, 'wall', wall.id)"
-      />
+      <g v-for="wall in walls" :key="wall.id">
+        <line
+          :x1="wall.start.xCm"
+          :y1="wall.start.yCm"
+          :x2="wall.end.xCm"
+          :y2="wall.end.yCm"
+          :class="['plan2d__wall', { 'plan2d__wall--selected': isSelected('wall', wall.id) }]"
+          :stroke-width="wall.thicknessCm"
+          @pointerdown="selectElement($event, 'wall', wall.id)"
+        />
+        <line
+          v-if="session.admin && (tool === 'select' || tool === 'split' || tool === 'door' || tool === 'window' || tool === 'delete')"
+          :x1="wall.start.xCm"
+          :y1="wall.start.yCm"
+          :x2="wall.end.xCm"
+          :y2="wall.end.yCm"
+          stroke="transparent"
+          :stroke-width="Math.max(18, textSize * 1.4)"
+          @pointerdown="selectElement($event, 'wall', wall.id)"
+        />
+      </g>
 
       <g v-for="shape in openingShapes" :key="shape.id">
         <polygon
@@ -733,39 +738,21 @@ defineExpose({ fitView, zoom, unfinished, hasPath: computed(() => path.value.len
         />
       </g>
 
-      <!-- 小物品在保存前也要能选中，扩大命中区放在真实轮廓下方，避免遮挡邻近物品。 -->
-      <g v-if="tool === 'select' && !armedType">
-        <template v-for="shape in itemShapes" :key="shape.item.id">
-          <circle v-if="shape.center" fill="transparent" :r="textSize * (canvasSize.width <= 600 ? 1.55 : 1)"
-            :cx="shape.center.xCm" :cy="shape.center.yCm" @pointerdown="selectElement($event, 'item', shape.item.id)" />
-        </template>
-      </g>
-      <g v-for="shape in itemShapes" :key="shape.item.id">
-        <template v-if="shape.points">
-          <polygon
-            :class="['plan2d__item', { 'plan2d__item--selected': isSelected('item', shape.item.id),
-              'plan2d__item--hint': store.hintedIds.has(shape.item.id) }]"
-            :points="shape.points"
-            @pointerdown="selectElement($event, 'item', shape.item.id)"
-          />
-          <circle
-            v-if="deviceOnline(shape.item) !== null"
-            :cx="shape.center!.xCm"
-            :cy="shape.center!.yCm"
-            r="4"
-            :class="['plan2d__device-dot', { 'plan2d__device-dot--offline': deviceOnline(shape.item) === false }]"
-          />
-        </template>
+      <!-- 家具仅作位置参考，家具编辑统一在三维视图进行。 -->
+      <g v-for="shape in itemShapes" :key="shape.item.id" pointer-events="none">
+        <polygon v-if="shape.points"
+          :class="['plan2d__item', { 'plan2d__item--hint': store.hintedIds.has(shape.item.id) }]"
+          :points="shape.points"
+        />
       </g>
 
       <text v-for="entry in itemLabels" :key="'label:' + entry.item.id"
         class="plan2d__item-name"
-        @pointerdown="selectElement($event, 'item', entry.item.id)"
+        pointer-events="none"
         :style="{ fontSize: textSize + 'px' }"
         :transform="`translate(${entry.x}, ${entry.y})`"
       >
         {{ entry.item.name }}
-        <tspan v-if="entry.item.deviceId" x="0" dy="1.15em">{{ deviceSummary(deviceStore.devices[entry.item.deviceId]) }}</tspan>
       </text>
       <text v-for="shape in openingShapes" :key="'note:' + shape.id"
         class="plan2d__opening-label"
@@ -776,19 +763,19 @@ defineExpose({ fitView, zoom, unfinished, hasPath: computed(() => path.value.len
         {{ shape.label }}
       </text>
 
-      <g v-if="session.admin && selectedWall && tool === 'select' && !armedType">
+      <g v-if="session.admin && tool === 'select'">
         <circle
-          v-for="endpoint in (['start', 'end'] as const)"
-          :key="endpoint"
-          :cx="selectedWall[endpoint].xCm"
-          :cy="selectedWall[endpoint].yCm"
+          v-for="(point, index) in wallNodes"
+          :key="'node:' + index"
+          :cx="point.xCm"
+          :cy="point.yCm"
           :r="textSize * .58"
-          class="plan2d__handle"
-          @pointerdown="startWallEndpointDrag($event, selectedWall, endpoint)"
+          class="plan2d__handle plan2d__handle--node"
+          @pointerdown="startWallNodeDrag($event, point)"
         />
       </g>
 
-      <g v-if="session.admin && selectedRoom && tool === 'select' && !armedType">
+      <g v-if="session.admin && selectedRoom && tool === 'select'">
         <circle
           v-for="(vertex, index) in selectedRoom.vertices"
           :key="index"
@@ -800,21 +787,7 @@ defineExpose({ fitView, zoom, unfinished, hasPath: computed(() => path.value.len
         />
       </g>
 
-      <g v-if="robotLines.length" class="plan2d__robots" pointer-events="none">
-        <template v-for="robot in robotLines" :key="robot.deviceId">
-          <polyline v-if="robot.path" :points="robot.path" class="plan2d__robot-path" />
-          <polyline v-if="robot.trail" :points="robot.trail" class="plan2d__robot-trail" />
-          <g :transform="`translate(${robot.xCm}, ${robot.yCm})`">
-            <circle r="14" class="plan2d__robot-body" />
-            <path d="M -6 0 L 10 0 M 4 -5 L 10 0 L 4 5" class="plan2d__robot-heading"
-              :transform="`rotate(${robot.headingDeg})`" />
-            <text :y="textSize * 2.4" text-anchor="middle" class="plan2d__robot-label"
-              :style="{ fontSize: textSize + 'px' }">{{ robot.battery }}%</text>
-          </g>
-        </template>
-      </g>
-
-      <g v-if="active && !armedType" class="plan2d__draft" :class="{ 'plan2d__draft--bad': warning || previewIssue }">
+      <g v-if="active" class="plan2d__draft" :class="{ 'plan2d__draft--bad': warning || previewIssue }">
         <template v-if="point">
           <path :d="`M ${point.xCm} ${viewBox.y} v ${viewBox.height} M ${viewBox.x} ${point.yCm} h ${viewBox.width}`" />
           <circle :cx="point.xCm" :cy="point.yCm" :r="textSize * .55" class="plan2d__target" />
@@ -827,23 +800,21 @@ defineExpose({ fitView, zoom, unfinished, hasPath: computed(() => path.value.len
           :r="textSize * (closed ? 1.15 : .94)" class="plan2d__ring" />
       </g>
 
-      <g v-if="preview">
-        <polygon
-          v-for="(polygon, index) in preview.polygons"
-          :key="index"
-          :class="['plan2d__preview', { 'plan2d__preview--invalid': !preview.valid }]"
-          :points="polygonPoints(polygon)"
-        />
+      <polygon v-if="openingPreview" class="plan2d__opening-draft"
+        :class="{ 'plan2d__opening-draft--bad': !!openingPreview.issue }"
+        :points="openingPreview.points" pointer-events="none" />
+
+      <g v-if="openingHandles.length">
+        <circle v-for="handle in openingHandles" :key="handle.side"
+          :cx="handle.point.xCm" :cy="handle.point.yCm" :r="textSize * .6"
+          class="plan2d__handle plan2d__handle--opening"
+          @pointerdown="startOpeningResize($event, selectedOpening!.elementKind, selectedOpening!.id, handle.side)" />
       </g>
+
     </svg>
 
     <div class="plan2d__controls">
-      <div v-if="armedType" class="plan2d__placement" role="status">
-        <strong>放置 · {{ armedType.name }}</strong>
-        <span>{{ armedType.widthCm }} × {{ armedType.depthCm }} × {{ armedType.heightCm }} cm</span>
-        <AppButton size="sm" variant="ghost" aria-label="取消放置" @click="emit('cancelPlacement')">取消</AppButton>
-      </div>
-      <div v-else-if="active" class="plan2d__draft-actions">
+      <div v-if="active" class="plan2d__draft-actions">
         <template v-if="path.length">
           <span>{{ tool === 'wall' ? '墙段' : '顶点' }} {{ tool === 'wall' ? path.length - 1 : path.length }}</span>
           <AppButton size="sm" variant="ghost" @click="drawing.back">退一点</AppButton>
@@ -858,18 +829,22 @@ defineExpose({ fitView, zoom, unfinished, hasPath: computed(() => path.value.len
         </template>
         <span v-else>拖出矩形，或逐点绘制后点起点闭合</span>
       </div>
-      <span v-else><span class="plan2d__legend">每小格 {{ GRID_CM }} cm</span><span class="plan2d__touch-instruction">双指缩放或平移</span></span>
-      <div class="plan2d__zoom" :class="{ 'plan2d__zoom--drawing': active && path.length }" role="group" aria-label="画布缩放">
+      <span v-else-if="tool === 'door'"><span class="plan2d__legend">在墙体上按下并沿墙拖动，拉伸门洞宽度</span></span>
+      <span v-else-if="tool === 'window'"><span class="plan2d__legend">在墙体上按下并沿墙拖动，拉伸窗户宽度</span></span>
+      <span v-else><span class="plan2d__legend">每小格 {{ GRID_CM }} cm · 用“分割”工具点击墙体</span><span class="plan2d__touch-instruction">双指缩放或平移</span></span>
+      <div class="plan2d__zoom" :class="{ 'plan2d__zoom--drawing': (active && path.length) || !!openingPreview }" role="group" aria-label="画布缩放">
         <button type="button" aria-label="放大" @click="zoom(1 / 1.2)">+</button>
         <button type="button" aria-label="缩小" @click="zoom(1.2)">−</button>
         <button type="button" class="plan2d__fit" @click="fitView">适应</button>
       </div>
     </div>
-    <div v-if="active && !armedType && (warning || previewIssue || tip)" aria-live="polite"
-      :class="['plan2d__meter', {
-        'plan2d__meter--invalid': warning || previewIssue,
-        'plan2d__meter--lower': point && point.yCm < viewBox.y + viewBox.height * .2,
-      }]">
+    <div v-if="openingPreview" aria-live="polite"
+      :class="['plan2d__meter', { 'plan2d__meter--invalid': !!openingPreview.issue }]">
+      <template v-if="openingPreview.issue">{{ openingPreview.issue }}</template>
+      <template v-else>宽度 {{ openingPreview.widthCm }} cm · 松开完成</template>
+    </div>
+    <div v-else-if="active && (warning || previewIssue || tip)" aria-live="polite"
+      :class="['plan2d__meter', { 'plan2d__meter--invalid': warning || previewIssue }]">
       <template v-if="warning || previewIssue">{{ warning || previewIssue }}</template>
       <template v-else-if="point">
         <strong v-if="measure">{{ measure }}</strong>
@@ -877,9 +852,6 @@ defineExpose({ fitView, zoom, unfinished, hasPath: computed(() => path.value.len
         <span>{{ closed ? '点击闭合' : tip?.kind }}</span>
       </template>
     </div>
-    <p v-if="preview" :class="['plan2d__hint', { 'plan2d__hint--invalid': !preview.valid }]" role="status">
-      {{ preview.message }}
-    </p>
   </div>
 </template>
 

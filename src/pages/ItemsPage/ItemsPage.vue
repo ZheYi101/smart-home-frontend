@@ -120,7 +120,13 @@ async function remove(row: InventoryRow) {
   if (!ok) return
   if (row.kind === 'item') store.removeItem(row.id)
   else store.removeOpening(row.kind, row.id)
-  notice.value = row.name + '已从草稿移除，保存后生效。'
+  if (store.error) {
+    notice.value = store.error
+    return
+  }
+  const saved = await store.save()
+  notice.value = saved ? row.name + '已删除并同步到户型布局。'
+    : store.error || '删除未保存，请重试。'
 }
 async function save() {
   const ok = await store.save()

@@ -2,10 +2,8 @@
 import { computed, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import AppButton from '@/components/ui/AppButton/AppButton.vue'
-import DeviceControlPanel from '@/components/devices/DeviceControlPanel/DeviceControlPanel.vue'
 import { useCatalogStore } from '@/stores/catalog'
 import { useSessionStore } from '@/stores/session'
-import { useDeviceStore } from '@/stores/devices'
 import { ROOM_TYPES, useLayoutStore } from '@/stores/layout'
 import type {
   CeilingPosition,
@@ -27,12 +25,11 @@ import {
 } from '@/utils/geometry'
 
 const session = useSessionStore()
-defineProps<{ saveState: string }>()
+const props = defineProps<{ saveState: string; itemsOnly?: boolean; openingsOnly?: boolean }>()
 
 const store = useLayoutStore()
 const catalogStore = useCatalogStore()
-const deviceStore = useDeviceStore()
-const { rooms, walls, selection, floor, home } = storeToRefs(store)
+const { rooms, walls, items, selection, floor, home } = storeToRefs(store)
 const confirming = ref<string | null>(null)
 const placementError = ref('')
 
@@ -52,8 +49,10 @@ const selectedWindow = computed<WindowElement | null>(() =>
 const controlled = computed(() => selectedItem.value ?? selectedDoorway.value ?? selectedWindow.value)
 const selectedType = computed(() => controlled.value
   ? catalogStore.itemTypesById.get(controlled.value.itemTypeId) ?? null : null)
-const selectedDevice = computed(() => controlled.value?.deviceId
-  ? deviceStore.devices[controlled.value.deviceId] ?? null : null)
+const selectedOpeningIsSmart = computed(() => {
+  const opening = selectedDoorway.value ?? selectedWindow.value
+  return !!opening && store.isSmartOpening(opening)
+})
 
 watch(selection, () => {
   confirming.value = null
@@ -113,12 +112,8 @@ function setRoomNumber(field: 'floorOffsetCm' | 'ceilingHeightCm', event: Event)
 }
 
 function deleteRoom(room: Room) {
-  if (confirming.value !== room.id) {
-    confirming.value = room.id
-    return
-  }
   store.removeRoom(room.id)
-  confirming.value = null
+  placementError.value = store.error
 }
 
 // 墙体 ------------------------------------------------------------------
@@ -138,12 +133,13 @@ function setWallEndpoint(endpoint: 'start' | 'end', axis: 'xCm' | 'yCm', event: 
 }
 
 function deleteWall(wall: Wall) {
-  if (confirming.value !== wall.id) {
-    confirming.value = wall.id
-    return
-  }
   store.removeWall(wall.id)
-  confirming.value = null
+  placementError.value = store.error
+}
+
+function addWallNode(wall: Wall) {
+  const midpoint = { xCm: (wall.start.xCm + wall.end.xCm) / 2, yCm: (wall.start.yCm + wall.end.yCm) / 2 }
+  placementError.value = store.splitWall(wall.id, midpoint) ? '' : store.error
 }
 
 // 物品 ------------------------------------------------------------------
@@ -270,6 +266,7 @@ function setOpeningNumber(field: 'offsetCm' | 'widthCm' | 'bottomCm' | 'heightCm
   if (value === null || (field !== 'offsetCm' && value <= 0)) return
   if (selectedDoorway.value) store.updateDoorway(opening.id, { [field]: value })
   else store.updateWindow(opening.id, { [field]: value })
+  placementError.value = store.error
 }
 
 function setOpeningWall(event: Event) {
@@ -280,7 +277,7 @@ function setOpeningWall(event: Event) {
   if (!opening || !wall) return
   const offset = Math.min(opening.offsetCm, wallLength(wall) - opening.widthCm / 2)
   const ok = store.moveOpening(opening.elementKind, opening.id, wall, offset, true)
-  placementError.value = ok ? '' : '请检查墙长、门窗重叠及两侧房间。'
+  placementError.value = ok ? '' : store.error || '请检查墙长、门窗重叠及两侧房间。'
   if (!ok) (event.target as HTMLSelectElement).value = opening.wallId
 }
 
@@ -292,10 +289,12 @@ function setOpeningRoom(slot: 'single' | 0 | 1, event: Event) {
     if (index < 0) return
     roomIds[index] = roomId
     store.updateDoorway(selectedDoorway.value.id, { roomIds })
+    placementError.value = store.error
     return
   }
   if (selectedWindow.value) {
     store.updateWindow(selectedWindow.value.id, { roomId: roomId || null })
+    placementError.value = store.error
   }
 }
 
@@ -304,15 +303,12 @@ function renameOpening(event: Event) {
   if (!name) return
   if (selectedDoorway.value) store.updateDoorway(selectedDoorway.value.id, { name })
   else if (selectedWindow.value) store.updateWindow(selectedWindow.value.id, { name })
+  placementError.value = store.error
 }
 
 function deleteOpening(kind: 'doorway' | 'window', id: string) {
-  if (confirming.value !== id) {
-    confirming.value = id
-    return
-  }
   store.removeOpening(kind, id)
-  confirming.value = null
+  placementError.value = store.error
 }
 
 function removeSelectedItem(item: Item) {
@@ -352,7 +348,7 @@ const openingWarning = computed(() => {
 <template>
   <aside class="inspector" aria-label="检查器">
     <header class="inspector__head">
-      <h2>检查器</h2>
+      <h2>{{ props.openingsOnly ? '门窗参数' : props.itemsOnly ? '家具信息' : '检查器' }}</h2>
       <button
         v-if="selection"
         type="button"
@@ -367,7 +363,7 @@ const openingWarning = computed(() => {
     <div class="inspector__body">
       <p v-if="placementError" class="notice notice--error" role="alert">{{ placementError }}</p>
 
-      <div v-if="placementNotes.length" class="inspector__advice">
+      <div v-if="placementNotes.length && !props.openingsOnly" class="inspector__advice">
         <strong>摆放建议 · {{ placementNotes.length }}</strong>
         <template v-for="note in placementNotes" :key="note.id + (note.relatedId ?? '')">
           <p v-if="selection?.id === note.id">{{ note.message }}</p>
@@ -378,13 +374,13 @@ const openingWarning = computed(() => {
       </div>
 
       <!-- 房间 -->
-      <template v-if="!session.admin && selection">
+      <template v-if="!props.itemsOnly && !props.openingsOnly && !session.admin && selection">
         <strong>{{ controlled?.name ?? selectedRoom?.name ?? '墙段' }}</strong>
         <p v-if="selectedRoom" class="hint">{{ roomAreaM2.toFixed(2) }} m² · 净高 {{ selectedRoom.ceilingHeightCm }} cm</p>
         <p v-if="selectedWall" class="hint">长度 {{ Math.round(wallLengthCm) }} cm</p>
         <p v-if="controlled" class="hint">{{ selectedType?.name }}</p>
       </template>
-      <template v-else-if="selectedRoom">
+      <template v-else-if="!props.itemsOnly && !props.openingsOnly && selectedRoom">
         <p class="inspector__eyebrow">房间</p>
         <label class="field">
           名称
@@ -421,14 +417,12 @@ const openingWarning = computed(() => {
           </label>
         </div>
         <p class="inspector__meta">面积 {{ roomAreaM2.toFixed(2) }} m² · {{ selectedRoom.vertices.length }} 个顶点</p>
-        <p class="hint">在画布上拖动房间顶点可调整轮廓。</p>
-        <AppButton size="sm" variant="danger" @click="deleteRoom(selectedRoom)">
-          {{ confirming === selectedRoom.id ? '确认删除房间及房内物品' : '删除房间' }}
-        </AppButton>
+        <p class="hint">房间轮廓贴合周围墙体，随墙体与节点变化；也可直接拖动顶点。</p>
+        <AppButton size="sm" variant="danger" @click="deleteRoom(selectedRoom)">删除房间</AppButton>
       </template>
 
       <!-- 墙体 -->
-      <template v-else-if="selectedWall">
+      <template v-else-if="!props.itemsOnly && !props.openingsOnly && selectedWall">
         <p class="inspector__eyebrow">墙体</p>
         <p class="inspector__meta">长度 {{ Math.round(wallLengthCm) }} cm · 拖动墙段可联动相邻房间与挂件</p>
         <div class="field-row">
@@ -461,14 +455,15 @@ const openingWarning = computed(() => {
             <input class="input" type="number" :value="selectedWall.end.yCm" @change="setWallEndpoint('end', 'yCm', $event)" />
           </label>
         </div>
-        <p class="hint">在画布上拖动墙体端点可调整走向；删除墙体同时移除其上的门窗与墙挂物品。</p>
-        <AppButton size="sm" variant="danger" @click="deleteWall(selectedWall)">
-          {{ confirming === selectedWall.id ? '确认删除墙体' : '删除墙体' }}
-        </AppButton>
+        <p class="hint">用“分割”工具点击墙体，或在此分割墙体；切换“选择”后可拖动节点。保存时共线墙段自动归并。</p>
+        <div class="inspector__actions">
+          <AppButton size="sm" variant="secondary" @click="addWallNode(selectedWall)">分割墙体</AppButton>
+          <AppButton size="sm" variant="danger" @click="deleteWall(selectedWall)">删除墙体</AppButton>
+        </div>
       </template>
 
       <!-- 物品 -->
-      <template v-else-if="selectedItem">
+      <template v-else-if="!props.openingsOnly && selectedItem">
         <p class="inspector__eyebrow">物品</p>
         <label class="field">
           名称
@@ -575,7 +570,7 @@ const openingWarning = computed(() => {
       </template>
 
       <!-- 门窗 -->
-      <template v-else-if="selectedDoorway || selectedWindow">
+      <template v-else-if="(!props.itemsOnly || props.openingsOnly) && (selectedDoorway || selectedWindow)">
         <p class="inspector__eyebrow">{{ selectedDoorway ? '门洞' : '窗户' }}</p>
         <label class="field">
           名称
@@ -635,13 +630,37 @@ const openingWarning = computed(() => {
             <option v-for="room in roomOptions" :key="room.id" :value="room.id">{{ room.label }}</option>
           </select>
         </label>
+        <p v-if="selectedOpeningIsSmart" class="hint">智能门窗不可删除，可在第一阶段调整位置与大小。</p>
         <AppButton
+          v-else
           size="sm"
           variant="danger"
           @click="deleteOpening(selectedDoorway ? 'doorway' : 'window', (selectedDoorway ?? selectedWindow)!.id)"
         >
-          {{ confirming === (selectedDoorway ?? selectedWindow)?.id ? '确认删除' : `删除${selectedDoorway ? '门洞' : '窗户'}` }}
+          {{ `删除${selectedDoorway ? '门洞' : '窗户'}` }}
         </AppButton>
+      </template>
+
+      <!-- 门窗阶段未选中 -->
+      <template v-else-if="props.openingsOnly">
+        <p class="inspector__eyebrow">门窗</p>
+        <p class="hint">用“门洞”或“窗户”工具在墙体上按下并沿墙拖动，拉伸开口宽度；松开后可在右侧调整详细参数。</p>
+        <p class="hint">选中已有门窗后，可直接拖动画布上的两端把手调整宽度，或拖动门窗本体沿墙移动。</p>
+      </template>
+
+      <!-- 家具阶段未选中 -->
+      <template v-else-if="props.itemsOnly">
+        <p class="inspector__eyebrow">已摆放家具</p>
+        <ul v-if="items.length" class="inspector__rooms">
+          <li v-for="item in items" :key="item.id">
+            <button type="button" @click="store.select('item', item.id)">
+              <span>{{ item.name }}</span>
+              <small>{{ rooms.find(room => room.id === item.roomId)?.name ?? '未分配' }}</small>
+            </button>
+          </li>
+        </ul>
+        <p v-else class="hint">还没有家具。从左侧资源库选择模板，在三维视图中摆放。</p>
+        <p class="hint">点击家具后移动鼠标预吸附，左键放置，右键取消。</p>
       </template>
 
       <!-- 未选中 -->
@@ -662,10 +681,10 @@ const openingWarning = computed(() => {
             </button>
           </li>
         </ul>
-        <p v-else class="hint">还没有房间。用“画墙”围合自动识别房间，用“画房间”勾勒轮廓，也可以点“拍照画房”导入图纸或照片。</p>
+        <p v-else class="hint">还没有房间。用“画墙”围合自动识别房间，用“画房间”勾勒轮廓，也可以点“拍照画房”导入图纸。</p>
         <p class="hint">在画布中点选房间、墙体、门窗或物品，可在此检查并修改属性。</p>
       </template>
-      <template v-if="controlled">
+      <template v-if="controlled && !props.openingsOnly">
         <template v-if="session.admin && selectedType && selectedType.configSchema.properties.length">
           <p class="inspector__eyebrow">物品属性</p>
           <label v-for="property in selectedType.configSchema.properties" :key="property.key" class="field">
@@ -709,9 +728,6 @@ const openingWarning = computed(() => {
             />
           </label>
         </template>
-        <DeviceControlPanel v-if="selectedDevice" :key="selectedDevice.deviceId" :device-id="selectedDevice.deviceId" compact />
-        <p v-else-if="controlled.deviceId" class="hint">设备尚未同步或已归档，请核对最新布局。</p>
-        <p v-else-if="selectedType?.deviceTypeId" class="hint">保存后将自动创建设备。</p>
       </template>
     </div>
   </aside>

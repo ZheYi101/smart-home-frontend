@@ -44,7 +44,7 @@ function align(vertices: Point[], boundary: Point[], walls: Wall[], tolerance: n
 }
 
 export function buildProposal(source: FloorContents, boundary: Point[], height: number, review: ReviewRoom[],
-                              frame: Frame, templates: ItemType[], snap: boolean): Proposal {
+                              frame: Frame, templates: ItemType[], snap: boolean, roomsOnly = false): Proposal {
   const next: FloorContents = { ...source, rooms: source.rooms.map(room => ({ ...room })),
     walls: [...source.walls], items: [...source.items] }
   const assigned = new Set<string>()
@@ -92,15 +92,17 @@ export function buildProposal(source: FloorContents, boundary: Point[], height: 
       check.room = room
     }
 
-    check.items = entry.furniture.map(item => {
-      if (!item.enabled) return ''
-      const type = templates.find(t => t.id === item.typeId && t.elementKind === 'item')
-      if (!type) return '请选择物品模板或取消勾选。'
-      const placed = placeFurniture(item, type, check.room!, next)
-      if (!placed) return '房间内没有合适的位置，请换模板、旋转或取消勾选。'
-      next.items.push(placed)
-      return ''
-    })
+    if (!roomsOnly) {
+      check.items = entry.furniture.map(item => {
+        if (!item.enabled) return ''
+        const type = templates.find(t => t.id === item.typeId && t.elementKind === 'item')
+        if (!type) return '请选择物品模板或取消勾选。'
+        const placed = placeFurniture(item, type, check.room!, next)
+        if (!placed) return '房间内没有合适的位置，请换模板、旋转或取消勾选。'
+        next.items.push(placed)
+        return ''
+      })
+    }
   }
   const newRooms = next.rooms.length - source.rooms.length
   const newItems = next.items.length - source.items.length

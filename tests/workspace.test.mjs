@@ -21,7 +21,7 @@ const { useLayoutStore } = await moduleFor('stores/layout')
 const { useDeviceStore } = await moduleFor('stores/devices')
 const { useSceneStore } = await moduleFor('stores/scenes')
 const { mergeFloor } = await moduleFor('utils/layoutMerge')
-const { itemCenter, itemFootprint, doorwayRoomPair } = await moduleFor('utils/geometry')
+const { itemCenter, itemFootprint, doorwayRoomPair, wallRoomForSide } = await moduleFor('utils/geometry')
 const { slabGeometry, placeTags } = await moduleFor('utils/planProjection')
 const { renderCadence } = await moduleFor('components/layout/Plan3D/renderCadence')
 const { placeControls, visibleAnchor, sliderValue, interlock, CARD_WIDTH, framingOffset, controlRows } = await moduleFor('utils/sceneControls')
@@ -37,6 +37,9 @@ const { parseCommand } = await moduleFor('utils/voiceCommand')
 const { HttpError } = await moduleFor('services/http/client')
 const { drawingSnap, missingWallParts, pointIssue, rectangle, roomIssue, roomsOverlap, wallIssue } = await moduleFor('utils/drawing')
 const { detectClosedRooms, filterNewRooms } = await moduleFor('utils/roomDetection')
+const { itemValid } = await moduleFor('utils/roomGeometry')
+const { mergeWalls } = await moduleFor('utils/wallMerge')
+const { openingFromDrag, openingFromResize, MIN_OPENING_WIDTH_CM } = await moduleFor('utils/openings')
 const { polygonArea } = await moduleFor('utils/geometry')
 const { levelsOf, locationLabel, sceneFrame, insideNormal } = await moduleFor('utils/panorama')
 
@@ -1419,4 +1422,295 @@ test('自定义外观跟随实例颜色，编辑时显示中文分类且保持�
   const item = { ...lamp, deviceId: null, itemTypeId: 'builtin.bed', properties: { fabric: '#345678' } }
   assert.equal(surface(item, undefined, 'fabric').color, '#345678')
   assert.equal(surface(item).color, '#F6ECD8')
+})
+
+test('墙体节点让房间轮廓增减顶点，保存时共线墙段归并并保留门窗偏移', async () => {
+  useSessionStore().user = { id: 'test', role: 'admin' }
+  await emptyFloor()
+  store.addRoom(rect(0, 800), '客厅', true)
+  const top = store.walls.find(w => w.start.yCm === 0 && w.end.yCm === 0)
+  assert.equal(store.rooms[0].vertices.length, 4)
+  assert.equal(store.splitWall(top.id, pt(400, 0)), true)
+  assert.equal(store.walls.length, 5)
+  assert.equal(store.rooms[0].vertices.length, 5)
+  assert.ok(store.rooms[0].vertices.some(p => p.xCm === 400 && p.yCm === 0))
+  store.addWindow({ ...type('wall', 120), elementKind: 'window', id: 'window-type' },
+    store.walls.find(w => w.start.xCm === 0 && w.end.xCm === 400), 100)
+  const merged = mergeWalls(store.draft)
+  assert.equal(merged.contents.walls.length, 4)
+  assert.equal(merged.contents.rooms[0].vertices.length, 4)
+  assert.equal(merged.contents.windows.length, 1)
+  assert.equal(merged.contents.windows[0].offsetCm, 100)
+  request = (_, method, body) => {
+    assert.equal(method, 'PUT')
+    assert.equal(body.walls.length, 4)
+    assert.equal(body.rooms[0].vertices.length, 4)
+    assert.equal(body.windows[0].offsetCm, 100)
+    return response({ ...floor(), ...body, revision: 2, homeRevision: 2 })
+  }
+  assert.equal(await store.save(), true)
+  assert.equal(store.dirty, false)
+})
+
+test('拒绝将节点移动到不相连的墙体上，允许移动到房屋边界及空白区域并保持房间顶点数', async () => {
+  useSessionStore().user = { id: 'test', role: 'admin' }
+  await emptyFloor()
+  store.addRoom(rect(0, 800), '客厅', true)
+  const top = store.walls.find(w => w.start.yCm === 0 && w.end.yCm === 0)
+  assert.equal(store.splitWall(top.id, pt(400, 0)), true)
+  assert.equal(store.walls.length, 5)
+  assert.equal(store.rooms[0].vertices.length, 5)
+  // 右侧墙与当前节点不相连，拒绝吸附/移动到其上。
+  assert.equal(store.moveNode(pt(400, 0), pt(800, 300)), false)
+  assert.match(store.error, /不相连/)
+  assert.equal(store.rooms[0].vertices.length, 5)
+  // 空白区域允许移动，房间顶点数和顺序保持。
+  assert.equal(store.moveNode(pt(400, 0), pt(760, 120)), true)
+  assert.equal(store.moveNode(pt(760, 120), pt(760, 300)), true)
+  const hasEndpoint = (xCm, yCm) => store.walls.some(wall =>
+    (wall.start.xCm === xCm && wall.start.yCm === yCm)
+    || (wall.end.xCm === xCm && wall.end.yCm === yCm))
+  assert.equal(hasEndpoint(760, 300), true)
+  assert.equal(hasEndpoint(800, 300), false)
+  assert.equal(store.rooms[0].vertices.length, 5)
+  // 房屋边界不是墙体，允许把节点移动到边界上，仍由几何校验拦截越界。
+  assert.equal(store.moveNode(pt(760, 300), pt(400, 0)), true)
+  assert.equal(hasEndpoint(400, 0), true)
+  assert.equal(store.moveNode(pt(400, 0), pt(400, -20)), false)
+  assert.equal(store.rooms[0].vertices.length, 5)
+})
+
+test('移动墙体时房间内物品随房间收拢，不会留在房间外', () => {
+  const { value: item } = store.addItem(type('floor'), { point: pt(350, 300) })
+  assert.equal(itemValid(item, store.draft), true)
+  store.updateWall('middle', { start: pt(300, 0), end: pt(300, 600) })
+  assert.equal(store.rooms[0].vertices[1].xCm, 300)
+  assert.equal(store.rooms[1].vertices[0].xCm, 300)
+  assert.equal(store.items[0].roomId, '甲')
+  assert.equal(itemValid(store.items[0], store.draft), true)
+  assert.ok(store.items[0].position.xCm <= 300 - store.items[0].dimensions.widthCm / 2 + .01)
+  store.undo()
+  assert.equal(store.items[0].position.xCm, 350)
+})
+
+test('放弃修改恢复为上次确认的楼层内容并清空历史', () => {
+  store.updateRoom('甲', { name: '临时客厅' })
+  store.updateWall('middle', { start: pt(420, 0), end: pt(420, 600) })
+  assert.equal(store.dirty, true)
+  assert.equal(store.canUndo, true)
+  assert.equal(store.discardChanges(), true)
+  assert.equal(store.dirty, false)
+  assert.equal(store.canUndo, false)
+  assert.equal(store.rooms[0].name, '甲')
+  assert.equal(store.walls[1].start.xCm, 400)
+})
+
+test('挂墙家具避开门窗，窗帘仍可覆盖窗户', () => {
+  const win = { ...type('wall', 120), elementKind: 'window', id: 'window-type', name: '客厅窗' }
+  assert.ok(store.addWindow(win, store.walls[0], 100).value)
+  const ac = { ...type('wall', 30), deviceTypeId: 'builtin.air_conditioner', name: '空调' }
+  assert.match(store.addItem(ac, { wall: store.walls[0], offsetCm: 100 }).error || '', /客厅窗/)
+  const other = store.addItem(ac, { wall: store.walls[0], offsetCm: 400 }).value
+  assert.equal(store.moveItem(other.id, { offsetCm: 100, zCm: 210 }, store.walls[0].id), false)
+  assert.match(store.error, /客厅窗/)
+  const curtain = { ...type('wall', 200), id: 'builtin.curtain', name: '窗帘' }
+  assert.ok(store.addItem(curtain, { wall: store.walls[0], offsetCm: 100 }).value)
+})
+
+test('共墙两侧均可挂置家具并可按侧切换', () => {
+  const wall = store.walls[1]
+  const options = { widthCm: 70, depthCm: 28 }
+  assert.equal(wallRoomForSide(store.rooms, wall, 300, options.widthCm, options.depthCm, 1)?.id, '甲')
+  assert.equal(wallRoomForSide(store.rooms, wall, 300, options.widthCm, options.depthCm, -1)?.id, '乙')
+  const { value: item } = store.addItem(type('wall'), { wall, offsetCm: 300, roomId: '甲' })
+  assert.equal(item.roomId, '甲')
+  assert.equal(itemCenter(item, wall, store.rooms[0]).xCm, 380)
+  assert.equal(store.moveItem(item.id, { offsetCm: 300, zCm: item.position.zCm }, wall.id, false, '乙'), true)
+  assert.equal(store.items[0].roomId, '乙')
+  assert.equal(itemCenter(store.items[0], wall, store.rooms[1]).xCm, 420)
+})
+
+test('门窗沿墙拉伸保持最小宽度与墙段边界，并可校验后调整尺寸', () => {
+  assert.deepEqual(openingFromDrag(200, 290, 600), { offsetCm: 245, widthCm: 90 })
+  assert.deepEqual(openingFromDrag(580, 590, 600), { offsetCm: 580, widthCm: 40 })
+  assert.deepEqual(openingFromResize(400, 320, 'start', 600), { offsetCm: 360, widthCm: 80 })
+  assert.deepEqual(openingFromResize(200, 360, 'end', 600), { offsetCm: 280, widthCm: 160 })
+  assert.equal(MIN_OPENING_WIDTH_CM, 40)
+
+  const wall = store.walls[1]
+  const door = store.createOpening('doorway', wall, 200, 90)
+  assert.equal(door.error, undefined)
+  assert.deepEqual(door.value.roomIds, ['甲', '乙'])
+  assert.equal(store.resizeOpening('doorway', door.value.id, 200, 120), true)
+  assert.equal(store.doorways[0].widthCm, 120)
+  assert.equal(store.resizeOpening('doorway', door.value.id, 200, 30), false)
+  assert.match(store.error, /至少 40 cm/)
+  assert.equal(store.doorways[0].widthCm, 120)
+  assert.equal(store.createOpening('window', wall, 260, 100).error?.length > 0, true)
+  assert.equal(store.windows.length, 0)
+
+  const win = store.createOpening('window', store.walls[0], 120, 100)
+  assert.equal(win.error, undefined)
+  assert.equal(store.windows[0].bottomCm, 90)
+  assert.equal(store.resizeOpening('window', win.value.id, 120, 200), true)
+  assert.equal(store.windows[0].widthCm, 200)
+})
+
+test('删除墙体不影响关联房间边数，并级联删除墙上的普通门窗，一次撤销恢复', () => {
+  useSessionStore().user = { id: 'test', role: 'admin' }
+  assert.equal(store.splitWall('middle', pt(400, 300)), true)
+  assert.equal(store.rooms[0].vertices.length, 5)
+  assert.equal(store.rooms[1].vertices.length, 5)
+  const door = store.createOpening('doorway', store.walls.find(w => w.id === 'middle'), 150, 90).value
+  const otherHalf = store.walls.find(w => w.start.yCm === 300 && w.start.xCm === 400)
+  const win = store.createOpening('window', otherHalf, 150, 90).value
+  assert.equal(store.doorways.length, 1)
+  assert.equal(store.windows.length, 1)
+  store.removeWall(door.wallId)
+  assert.equal(store.walls.some(w => w.id === 'middle'), false)
+  assert.equal(store.doorways.length, 0)
+  assert.equal(store.windows.length, 1)
+  assert.notEqual(win.id, door.id)
+  assert.equal(store.rooms[0].vertices.length, 5)
+  assert.equal(store.rooms[1].vertices.length, 5)
+  store.removeWall(win.wallId)
+  assert.equal(store.windows.length, 0)
+  store.undo()
+  assert.equal(store.walls.some(w => w.id === 'middle'), false)
+  assert.equal(store.windows.length, 1)
+  store.undo()
+  assert.equal(store.walls.some(w => w.id === 'middle'), true)
+  assert.equal(store.doorways.length, 1)
+  assert.equal(store.windows.length, 1)
+  store.removeWall('middle')
+  assert.equal(store.rooms[0].vertices.length, 5)
+})
+
+test('普通门窗可直接删除，智能门窗及承载它的墙体不可删除，但可调整位置和大小', () => {
+  const door = store.createOpening('doorway', store.walls[1], 200, 90).value
+  const win = store.createOpening('window', store.walls[0], 120, 100).value
+  store.removeOpening('doorway', door.id)
+  assert.equal(store.doorways.length, 0)
+  store.removeOpening('window', win.id)
+  assert.equal(store.windows.length, 0)
+  store.undo()
+  store.undo()
+  assert.equal(store.doorways.length, 1)
+  assert.equal(store.windows.length, 1)
+
+  store.updateDoorway(door.id, { itemTypeId: 'builtin.smart-door', name: '智能门', properties: {} })
+  store.updateWindow(win.id, { itemTypeId: 'builtin.motorized-window', name: '电动窗', properties: {} })
+  assert.equal(store.isSmartOpening(store.doorways[0]), true)
+  assert.equal(store.isSmartOpening(store.windows[0]), true)
+  assert.equal(store.draft.doorways[0].id, door.id)
+  assert.equal(store.draft.windows[0].id, win.id)
+
+  store.removeOpening('doorway', door.id)
+  assert.match(store.error, /不可删除/)
+  assert.equal(store.doorways.length, 1)
+  store.removeOpening('window', win.id)
+  assert.match(store.error, /不可删除/)
+  assert.equal(store.windows.length, 1)
+  store.removeWall('middle')
+  assert.match(store.error, /智能门窗不可删除/)
+  assert.equal(store.walls.some(w => w.id === 'middle'), true)
+  assert.equal(store.moveOpening('doorway', door.id, store.walls[1], 260, true), true)
+  assert.equal(store.doorways[0].offsetCm, 260)
+  assert.equal(store.resizeOpening('doorway', door.id, 260, 110), true)
+  assert.equal(store.doorways[0].widthCm, 110)
+  assert.equal(store.resizeOpening('window', win.id, 120, 140), true)
+  assert.equal(store.windows[0].widthCm, 140)
+})
+
+test('第二阶段智能门窗继承普通门窗位置与大小并替换开口，属性仅取智能模板默认键', () => {
+  const smartDoorType = {
+    id: 'builtin.smart-door', name: '智能门', elementKind: 'doorway', category: 'opening',
+    widthCm: 90, depthCm: 14, heightCm: 210, defaultAnchorType: 'wall',
+    configSchema: { properties: [{ key: 'locked', label: '锁定', type: 'boolean', default: false }] },
+  }
+  const motorWindowType = {
+    id: 'builtin.motorized-window', name: '电动窗', elementKind: 'window', category: 'opening',
+    widthCm: 180, depthCm: 14, heightCm: 120, defaultAnchorType: 'wall',
+    configSchema: { properties: [{ key: 'opening', label: '开度', type: 'number', default: 0 }] },
+  }
+  assert.match(store.upgradeOpening(smartDoorType).error || '', /没有可替换的普通门洞/)
+
+  const plainDoor = store.addDoorway({ ...type('wall', 210), elementKind: 'doorway', id: 'builtin.doorway',
+    name: '门洞', properties: { legacy: true } }, store.walls[1], 220, 100).value
+  const plainWindow = store.addWindow({ ...type('wall', 120), elementKind: 'window', id: 'builtin.window',
+    name: '窗户', properties: { legacy: true } }, store.walls[0], 150, 160).value
+  const upgradedDoor = store.upgradeOpening(smartDoorType)
+  assert.equal(upgradedDoor.error, undefined)
+  assert.equal(upgradedDoor.value.id, plainDoor.id)
+  assert.equal(upgradedDoor.value.itemTypeId, 'builtin.smart-door')
+  assert.equal(upgradedDoor.value.name, '智能门')
+  assert.equal(upgradedDoor.value.offsetCm, 220)
+  assert.equal(upgradedDoor.value.widthCm, 100)
+  assert.equal(upgradedDoor.value.wallId, 'middle')
+  assert.deepEqual(upgradedDoor.value.roomIds, ['甲', '乙'])
+  assert.deepEqual(upgradedDoor.value.properties, { locked: false })
+  assert.equal(store.selection?.id, plainDoor.id)
+
+  const upgradedWindow = store.upgradeOpening(motorWindowType)
+  assert.equal(upgradedWindow.error, undefined)
+  assert.equal(upgradedWindow.value.id, plainWindow.id)
+  assert.equal(upgradedWindow.value.itemTypeId, 'builtin.motorized-window')
+  assert.equal(upgradedWindow.value.offsetCm, 150)
+  assert.equal(upgradedWindow.value.widthCm, 160)
+  assert.equal(upgradedWindow.value.bottomCm, 90)
+  assert.deepEqual(upgradedWindow.value.properties, { opening: 0 })
+  assert.equal(store.doorways.length, 1)
+  assert.equal(store.windows.length, 1)
+  assert.match(store.upgradeOpening(smartDoorType).error || '', /没有可替换的普通门洞/)
+
+  const extraDoor = store.addDoorway({ ...type('wall', 210), elementKind: 'doorway', id: 'builtin.doorway',
+    name: '门洞2', properties: {} }, store.walls[1], 380, 90).value
+  const anotherDoor = store.addDoorway({ ...type('wall', 210), elementKind: 'doorway', id: 'builtin.doorway',
+    name: '门洞3', properties: {} }, store.walls[1], 520, 90).value
+  const pending = store.upgradeOpening(smartDoorType)
+  assert.equal(pending.needsSelection, true)
+  assert.equal(store.doorways.filter(d => d.itemTypeId === 'builtin.doorway').length, 2)
+  const picked = store.upgradeOpening(smartDoorType, anotherDoor.id)
+  assert.equal(picked.error, undefined)
+  assert.equal(picked.value.id, anotherDoor.id)
+  assert.equal(picked.value.offsetCm, 520)
+  assert.equal(store.doorways.filter(d => d.itemTypeId === 'builtin.smart-door').length, 2)
+  assert.equal(store.doorways.filter(d => d.itemTypeId === 'builtin.doorway').length, 1)
+  assert.equal(extraDoor.id !== picked.value.id, true)
+})
+
+test('移动墙段节点后房间按周围墙体节点增减顶点，保存归并后再次收敛', async () => {
+  useSessionStore().user = { id: 'test', role: 'admin' }
+  await emptyFloor()
+  store.addRoom(rect(0, 800), '客厅', true)
+  const top = store.walls.find(w => w.start.yCm === 0 && w.end.yCm === 0)
+  assert.equal(store.splitWall(top.id, pt(400, 0)), true)
+  assert.equal(store.rooms[0].vertices.length, 5)
+  assert.equal(store.moveNode(pt(400, 0), pt(400, 200)), true)
+  assert.equal(store.rooms[0].vertices.length, 5)
+  assert.ok(store.rooms[0].vertices.some(p => p.xCm === 400 && p.yCm === 200))
+  assert.equal(store.moveNode(pt(400, 200), pt(400, 0)), true)
+  assert.equal(store.rooms[0].vertices.length, 5)
+  const merged = mergeWalls(store.draft)
+  assert.equal(merged.contents.walls.length, 4)
+  assert.equal(merged.contents.rooms[0].vertices.length, 4)
+})
+
+test('删除房间仅在房间没有关联物品、门窗和设备时允许', () => {
+  const door = store.createOpening('doorway', store.walls[1], 200, 90).value
+  const win = store.createOpening('window', store.walls[0], 120, 100).value
+  const item = store.addItem(type('floor'), { point: pt(200, 200) }).value
+  store.removeRoom('甲')
+  assert.match(store.error, /物品或门窗/)
+  assert.equal(store.rooms.length, 2)
+
+  store.removeItem(item.id)
+  store.removeOpening('doorway', door.id)
+  store.removeOpening('window', win.id)
+  assert.equal(store.items.length, 0)
+  assert.equal(store.doorways.length, 0)
+  assert.equal(store.windows.length, 0)
+  store.removeRoom('甲')
+  assert.equal(store.rooms.length, 1)
+  assert.equal(store.rooms[0].id, '乙')
 })

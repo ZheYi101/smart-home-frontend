@@ -7,7 +7,7 @@ import { retargetRoom } from '@/utils/vision/matching'
 import { polygonArea } from '@/utils/geometry'
 
 const reviews = defineModel<ReviewRoom[]>({ required: true })
-const props = defineProps<{ plan: Proposal; source: FloorContents; types: ItemType[]; local: boolean }>()
+const props = defineProps<{ plan: Proposal; source: FloorContents; types: ItemType[]; local: boolean; furniture?: boolean }>()
 
 function chooseType(item: ReviewItem, room: ReviewRoom, event: Event) {
   item.typeId = (event.target as HTMLSelectElement).value
@@ -50,7 +50,7 @@ function chooseRoom(room: ReviewRoom, event: Event) {
         </label>
       </div>
       <p v-if="plan.checks[i].error" class="room-review__error">{{ plan.checks[i].error }}</p>
-      <div v-for="(item, j) in room.furniture" :key="j" class="room-review__item">
+      <div v-if="props.furniture !== false" v-for="(item, j) in room.furniture" :key="j" class="room-review__item">
         <label>
           <input v-model="item.enabled" type="checkbox" @change="item.excluded = !item.enabled" :aria-label="'加入' + item.name" />
           {{ item.name }}
