@@ -10,6 +10,8 @@ import { StandardMaterial } from '@babylonjs/core/Materials/standardMaterial'
 import { Color3, Color4 } from '@babylonjs/core/Maths/math.color'
 import { Matrix, Vector3 } from '@babylonjs/core/Maths/math.vector'
 import { Mesh } from '@babylonjs/core/Meshes/mesh'
+import { CreateCylinder } from '@babylonjs/core/Meshes/Builders/cylinderBuilder'
+import { CreateTorus } from '@babylonjs/core/Meshes/Builders/torusBuilder'
 import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData'
 import SceneControls from './SceneControls/SceneControls.vue'
 import { visibleAnchor, type SceneAnchor } from '@/utils/sceneControls'
@@ -18,12 +20,15 @@ import { renderCadence } from './renderCadence'
 import { useDeviceFraming } from './deviceFraming'
 import { modelData } from './models'
 import { slabGeometry, placeTags } from '@/utils/planProjection'
+import { trailRibbon } from '@/utils/trailRibbon'
 import { useCatalogStore } from '@/stores/catalog'
 import { Scene } from '@babylonjs/core/scene'
 import '@babylonjs/core/Culling/ray'
 import AppButton from '@/components/ui/AppButton/AppButton.vue'
 import { deviceSummary } from '@/utils/deviceDisplay'
 import { useDeviceStore } from '@/stores/devices'
+import { useRobotStore } from '@/stores/robots'
+import type { RobotStatus } from '@/types/robot'
 import AppIcon from '@/components/ui/AppIcon/AppIcon.vue'
 import { elementLocation, insideNormal, levelsOf, sceneFrame, selectionFor } from '@/utils/panorama'
 import { floorFinish, floorTexture, softPatch } from './materials'
@@ -76,6 +81,7 @@ const touchScreen = useMediaQuery('(pointer: coarse)')
 function wake() { cadence.wake(performance.now()) }
 const deviceStore = useDeviceStore()
 const layoutStore = useLayoutStore()
+const robotStore = useRobotStore()
 const catalog = useCatalogStore()
 const { devices } = storeToRefs(deviceStore)
 
@@ -807,8 +813,9 @@ function syncScene(): void {
   wallViews.length = 0
   const keep = new Set<string>()
   for (const { floor, lift } of levels.value) syncLevel(keep, floor, lift)
+  // robot- 前缀的充电座与轨迹网格由机器人状态维护，不随布局重建销毁。
   for (const id of [...meshes.keys()]) {
-    if (!keep.has(id)) disposeMesh(id)
+    if (!keep.has(id) && !id.startsWith('robot-')) disposeMesh(id)
   }
 
   parts.clear()
@@ -823,6 +830,12 @@ function syncScene(): void {
   updateCutaway()
   applyDeviceStates()
   applySelection()
+  // 机器人是附加图层：即使它出错，也不能挡住房间的选择高亮与渲染循环。
+  try {
+    applyRobotStates()
+  } catch {
+    reproject = true
+  }
 }
 
 function applyDeviceStates(): void {
@@ -870,6 +883,94 @@ function applyDeviceStates(): void {
       materials.delete(key)
     }
   }
+}
+
+// 机器人实时位置：布局里的机器人模型跟随服务端位姿移动，充电座留在原位，轨迹按需重建。
+const robotExtras = new Map<string, { trail?: Mesh; count: number; at: number }>()
+const TRAIL_REBUILD_MS = 500
+const TRAIL_WIDTH = .07
+// 本体在全景里只有十来个像素，加一圈按状态着色的光环：清扫绿、暂停灰、回充琥珀、充电蓝、不可达红；待机不显示。
+const HALO_COLOR: Record<RobotStatus, string> = {
+  idle: '', cleaning: '#3E8E63', paused: '#8A94A3', returning: '#B7791F', charging: '#2F6FB0', unreachable: '#C2503F',
+}
+
+function applyRobotStates(): void {
+  if (!scene) return
+  const now = performance.now()
+  const seen = new Set<string>()
+  for (const robot of Object.values(robotStore.states)) {
+    const level = levels.value.find(entry => entry.floor.id === robot.floorId)
+    if (!level) continue
+    seen.add(robot.deviceId)
+    const lift = level.lift
+    const mesh = meshes.get('item:' + robot.itemId)
+    if (mesh) {
+      mesh.position.x = robot.xCm / 100
+      mesh.position.z = robot.yCm / 100
+      mesh.rotation.y = -robot.headingDeg * Math.PI / 180
+      mesh.computeWorldMatrix(true)
+      const contact = meshes.get('contact:' + robot.itemId)
+      if (contact) {
+        contact.position.x = mesh.position.x + .04
+        contact.position.z = mesh.position.z + .045
+      }
+      const haloId = 'robot-halo:' + robot.deviceId
+      let halo = meshes.get(haloId)
+      if (!halo) {
+        halo = CreateTorus(haloId, { diameter: .62, thickness: .07, tessellation: 48 }, scene)
+        halo.rotation.x = Math.PI / 2
+        halo.isPickable = false
+        meshLift.set(halo, lift)
+        meshes.set(haloId, halo)
+      }
+      halo.setEnabled(robot.status !== 'idle')
+      halo.position.set(mesh.position.x, (lift + 1) / 100, mesh.position.z)
+      if (HALO_COLOR[robot.status]) halo.material = materialFor('robot-halo:' + robot.status, HALO_COLOR[robot.status])
+    }
+    if (robot.dockXCm != null && robot.dockYCm != null) {
+      const id = 'robot-dock:' + robot.deviceId
+      let dock = meshes.get(id)
+      if (!dock) {
+        dock = CreateCylinder(id, { diameter: .36, height: .025, tessellation: 24 }, scene)
+        dock.material = materialFor('robot-dock', '#8C7B6B')
+        dock.isPickable = false
+        meshLift.set(dock, lift)
+        meshes.set(id, dock)
+      }
+      dock.position.set(robot.dockXCm / 100, (lift + .4) / 100 + .0125, robot.dockYCm / 100)
+    }
+    const record = robotExtras.get(robot.deviceId) ?? { count: -1, at: 0 }
+    if (robot.trail.length !== record.count && now - record.at >= TRAIL_REBUILD_MS) {
+      const id = 'robot-trail:' + robot.deviceId
+      disposeMesh(id)
+      record.trail = undefined
+      if (robot.trail.length > 1) {
+        // 贴地带状网格而不是线图元：线图元在部分 WebGL 环境里不画，一条像素宽在全景里也看不清。
+        const ribbon = new Mesh(id, scene)
+        const vertices = new VertexData()
+        Object.assign(vertices, trailRibbon(robot.trail, TRAIL_WIDTH, (lift + 1.2) / 100))
+        vertices.applyToMesh(ribbon)
+        ribbon.material = materialFor('robot-trail', '#347557')
+        ribbon.material.backFaceCulling = true
+        ribbon.isPickable = false
+        meshLift.set(ribbon, lift)
+        meshes.set(id, ribbon)
+        record.trail = ribbon
+      }
+      record.count = robot.trail.length
+      record.at = now
+    }
+    robotExtras.set(robot.deviceId, record)
+  }
+  for (const id of [...meshes.keys()]) {
+    if (!id.startsWith('robot-')) continue
+    if (!seen.has(id.slice(id.indexOf(':') + 1))) {
+      disposeMesh(id)
+      robotExtras.delete(id.slice(id.indexOf(':') + 1))
+    }
+  }
+  reproject = true
+  wake()
 }
 
 let hovered: Selection | undefined
@@ -941,9 +1042,12 @@ watch(footprintKey, () => {
 })
 watch(unavailable, value => { if (value) emit('unavailable') })
 watch(devices, applyDeviceStates, { deep: true })
+watch(() => robotStore.states, applyRobotStates, { deep: true })
 
 onMounted(() => {
   if (!canvas.value) return
+  robotStore.subscribe()
+  void robotStore.load()
   window.addEventListener('keydown', dismiss)
   document.addEventListener('visibilitychange', wake)
   try {

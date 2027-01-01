@@ -14,6 +14,10 @@ import { useLayoutStore } from '@/stores/layout'
 import type { CeilingPosition, FloorPosition, ItemType, Selection, WallPosition } from '@/types/layout'
 import HomeSettings from './HomeSettings/HomeSettings.vue'
 import Plan2D from './Plan2D/Plan2D.vue'
+import RobotCleaning from '@/components/scenes/RobotCleaning/RobotCleaning.vue'
+import { useRobotStore } from '@/stores/robots'
+import type { RobotZone } from '@/types/robot'
+import { zoneLabel } from '@/utils/robotOverlay'
 import type { Trace } from '@/types/vision'
 import type { EditStage, EditorTool } from './types'
 
@@ -43,6 +47,7 @@ const tools: { value: EditorTool; icon: 'cursor' | 'split' | 'wall' | 'plan' | '
 
 const session = useSessionStore()
 const store = useLayoutStore()
+const robots = useRobotStore()
 const { floor, floors, status, error, dirty, canUndo, canRedo, selection, saving } = storeToRefs(store)
 const previewFloors = computed(() => floor.value && store.draft ? [{ ...floor.value, ...store.draft }] : [])
 const stage = ref<EditStage>('structure')
@@ -92,12 +97,61 @@ const recoverOpen = ref(false)
 const pendingFloor = ref<string | null>(null)
 let noticeTimer: number | undefined
 const compact = useMediaQuery('(max-width: 1020px)')
-const sheet = ref<'library' | 'properties' | null>(null)
+const sheet = ref<'library' | 'properties' | 'robot' | null>(null)
 watch(compact, () => { sheet.value = null })
+
+// 划区清扫：结构阶段的二维画布上拖出矩形，确认后以该区域为范围开始清扫。
+const zoneMode = ref(false)
+const pendingZone = ref<RobotZone | null>(null)
+const zoneRobot = computed(() => robots.forFloor(floor.value?.id)[0] ?? null)
+
+function toggleZoneMode(): void {
+  if (drawingHeld()) return
+  if (zoneMode.value) { cancelZone(); return }
+  if (!zoneRobot.value) { showStatus('当前楼层没有扫地机器人，请先在墙体房间阶段布放。'); return }
+  pendingZone.value = null
+  zoneMode.value = true
+  showStatus('在画布上拖出矩形框选清扫区域，Esc 取消。')
+}
+
+function onZoneDrawn(zone: RobotZone): void {
+  zoneMode.value = false
+  pendingZone.value = zone
+  const robot = zoneRobot.value
+  if (robot) void robots.preview(robot.deviceId, { zone })
+  showStatus(`已框选 ${zoneLabel(zone)}，可预览路径或直接清扫。`)
+}
+
+function cancelZone(): void {
+  zoneMode.value = false
+  pendingZone.value = null
+  const robot = zoneRobot.value
+  if (robot && robots.states[robot.deviceId]?.status === 'idle') robots.forgetPlan(robot.deviceId)
+}
+
+async function cleanZone(): Promise<void> {
+  const zone = pendingZone.value
+  const robot = zoneRobot.value
+  if (!zone || !robot) return
+  const state = await robots.command(robot.deviceId, 'start', { zone })
+  if (state) {
+    pendingZone.value = null
+    showStatus('已开始清扫框选区域。')
+    openRobotPanel() // 顺势打开面板：进度、电量与暂停按钮都在那里
+  }
+}
+
+watch([floor, stage], cancelZone)
 
 function openLibrary() {
   if (drawingHeld()) return
   sheet.value = 'library'
+}
+
+function openRobotPanel() {
+  if (drawingHeld()) return
+  zoneMode.value = false
+  sheet.value = 'robot'
 }
 
 function upgradeSmartOpening(type: ItemType, openingId?: string): boolean {
@@ -295,6 +349,11 @@ function onKeyDown(event: KeyboardEvent): void {
   const modifier = event.ctrlKey || event.metaKey
   if (event.key === 'Enter' && target?.closest('button,a') && !canvas.value?.hasPath) return
   if (canvas.value?.handleKey(event)) return
+  if (event.key === 'Escape' && (zoneMode.value || pendingZone.value)) {
+    event.preventDefault()
+    cancelZone()
+    return
+  }
   if (modifier && event.key.toLowerCase() === 's') {
     event.preventDefault()
     if (!drawingHeld() && canSave.value) void save()
@@ -410,6 +469,8 @@ watch([() => route.query.place, () => catalog.itemTypes, () => store.floor?.id],
 
 onMounted(() => {
   void store.initialize()
+  robots.subscribe()
+  void robots.load()
   const target = route.query.floor
   if (typeof target === 'string' && target !== floor.value?.id && store.floors.some(f => f.id === target)) {
     if (dirty.value) {
@@ -449,6 +510,18 @@ onUnmounted(() => {
           :variant="stage === item.value ? 'soft' : 'ghost'" :aria-pressed="stage === item.value"
           :title="`${item.label} · ${item.hint}`" :aria-label="item.label" @click="switchStage(item.value)">
           <AppIcon :name="item.icon" :size="17" />
+        </AppButton>
+      </div>
+
+      <div class="plan__section" role="group" aria-label="清扫机器人">
+        <AppButton size="sm" :variant="sheet === 'robot' ? 'soft' : 'ghost'" aria-label="清扫机器人" aria-haspopup="dialog"
+          title="清扫机器人 · 预览路径、开始清扫、按房间清扫" @click="openRobotPanel">
+          <AppIcon name="robot" :size="16" />
+        </AppButton>
+        <AppButton v-if="stage === 'structure'" size="sm" :variant="zoneMode || pendingZone ? 'soft' : 'ghost'"
+          :aria-pressed="zoneMode || !!pendingZone" aria-label="划区清扫" :disabled="!zoneRobot"
+          title="划区清扫 · 在画布上拖出矩形，只清扫框选区域" @click="toggleZoneMode">
+          <AppIcon name="frame" :size="16" />
         </AppButton>
       </div>
 
@@ -493,7 +566,7 @@ onUnmounted(() => {
       </div>
     </aside>
 
-    <div class="plan__main">
+    <div class="plan__main" :class="{ 'plan__main--robot': sheet === 'robot' }">
       <div v-if="store.archived" class="plan__armed plan__archived" role="alert">
         <span>另一窗口已归档本层，未保存的草稿还在。</span>
         <AppButton size="sm" :disabled="store.loading || unfinished" @click="recoverOpen = true">另存为新楼层</AppButton>
@@ -506,6 +579,12 @@ onUnmounted(() => {
         <AppButton size="sm" variant="ghost" @click="trace = undefined">移除底图</AppButton>
       </div>
       <p v-if="error" class="plan__error" role="alert">{{ error }}</p>
+
+      <div v-if="pendingZone" class="plan__trace plan__zonebar" role="group" aria-label="划区清扫确认">
+        <strong>清扫范围 {{ zoneLabel(pendingZone) }}</strong>
+        <AppButton size="sm" variant="primary" :disabled="!zoneRobot || !!robots.busy" @click="cleanZone">清扫此区域</AppButton>
+        <AppButton size="sm" variant="ghost" @click="cancelZone">取消</AppButton>
+      </div>
 
       <div v-if="!floor && status !== 'error'" class="plan__loading" role="status">正在加载户型…</div>
       <div v-else-if="status === 'error' && !floor" class="plan__loading plan__loading--error">
@@ -524,7 +603,11 @@ onUnmounted(() => {
             @outer-walls="outerWalls"
             :tool="tool"
             :snap-enabled="snapEnabled"
+            :zone-mode="zoneMode"
+            :pending-zone="pendingZone"
             @status="showStatus"
+            @zone-drawn="onZoneDrawn"
+            @zone-cancel="cancelZone"
           />
           <InspectorPanel v-if="openingPanelVisible" class="plan__inspector" openings-only :save-state="saveState" />
         </template>
@@ -548,6 +631,9 @@ onUnmounted(() => {
     </AppDialog>
     <AppDialog v-else-if="sheet === 'properties'" title="家具信息" @close="sheet = null">
       <InspectorPanel class="plan__properties" items-only :save-state="saveState" />
+    </AppDialog>
+    <AppDialog v-else-if="sheet === 'robot'" class="plan__robot" title="清扫机器人" size="compact" :busy="!!robots.busy" @close="sheet = null">
+      <RobotCleaning :floor-id="floor?.id" />
     </AppDialog>
 
     <AppDialog v-if="leaving" title="房间轮廓还未闭合" size="compact" @close="resolveLeave(false)">

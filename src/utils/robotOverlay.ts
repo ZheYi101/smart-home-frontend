@@ -1,0 +1,161 @@
+import {
+  LOW_BATTERY_PERCENT,
+  ROBOT_STATUS_TEXT,
+  TRAIL_LIMIT,
+  type GridPoint,
+  type RobotAction,
+  type RobotScope,
+  type RobotState,
+  type RobotStateUpdate,
+  type RobotStatus,
+  type RobotZone,
+} from '@/types/robot'
+
+export interface RoomOption {
+  id: string
+  name: string
+}
+
+export interface PointLike {
+  xCm: number
+  yCm: number
+}
+
+const polylineCache = new WeakMap<readonly GridPoint[], string>()
+
+/** 把点列拼成 SVG polyline 的 points 字符串。按数组引用缓存：path 不变就不重新拼接上千个点。 */
+export function polylinePoints(points: readonly GridPoint[] | undefined | null): string {
+  if (!points || points.length === 0) return ''
+  const hit = polylineCache.get(points)
+  if (hit !== undefined) return hit
+  const value = points.map(point => `${point.xCm},${point.yCm}`).join(' ')
+  polylineCache.set(points, value)
+  return value
+}
+
+/**
+ * 合并一条 robot.state：完整快照直接覆盖，增量只覆盖携带的字段，
+ * trailAppend 追加到现有轨迹末尾并按上限截断。迟到的旧版本直接丢弃。
+ */
+export function mergeRobotState(current: RobotState | undefined, update: RobotStateUpdate): RobotState {
+  if (current && current.version > update.version) return current
+  const merged: RobotState = { ...(current ?? (update as RobotState)), ...update }
+  if (update.trail === undefined && update.trailAppend) {
+    merged.trail = [...(current?.trail ?? []), ...update.trailAppend].slice(-TRAIL_LIMIT)
+  }
+  delete (merged as { trailAppend?: unknown }).trailAppend
+  return merged
+}
+
+/** 实时位置是否停在充电座上（允许 2 cm 的吸附误差）。 */
+export function atDock(state: Pick<RobotState, 'xCm' | 'yCm' | 'dockXCm' | 'dockYCm'>): boolean {
+  if (state.dockXCm == null || state.dockYCm == null) return false
+  return Math.hypot(state.xCm - state.dockXCm, state.yCm - state.dockYCm) < 2
+}
+
+export type ActionState = 'hidden' | 'disabled' | 'ready'
+
+/** 面板按钮规则：按状态决定显隐，按权限、在线与电量决定可用。 */
+export function robotActions(
+  state: Pick<RobotState, 'status' | 'batteryPercent' | 'xCm' | 'yCm' | 'dockXCm' | 'dockYCm'>,
+  online: boolean,
+  canOperate = true,
+): Record<RobotAction, ActionState> {
+  const idle = state.status === 'idle' || state.status === 'unreachable'
+  const low = state.batteryPercent < LOW_BATTERY_PERCENT
+  const docked = idle && atDock(state) && state.batteryPercent >= 99
+  // 成员只能看：后端对机器人指令要求管理员，这里提前把按钮禁用并说明原因，而不是等 403。
+  const act = (allowed: boolean): ActionState => !canOperate || !allowed ? 'disabled' : 'ready'
+  return {
+    start: idle ? act(online && !low) : 'hidden',
+    pause: state.status === 'cleaning' || state.status === 'returning' ? act(true) : 'hidden',
+    resume: state.status === 'paused' ? act(online && !low) : 'hidden',
+    stop: idle ? 'hidden' : act(true),
+    dock: act(online && state.status !== 'charging' && !docked),
+  }
+}
+
+/** 禁用按钮的原因，用作 title 提示；可用时返回空串。 */
+export function actionHint(
+  state: Pick<RobotState, 'status' | 'batteryPercent'>,
+  action: RobotAction,
+  online: boolean,
+  canOperate = true,
+): string {
+  if (!canOperate) return '只有住宅所有者能操作机器人'
+  if (!online) return '设备离线'
+  if (action === 'start' || action === 'resume') {
+    if (state.batteryPercent < LOW_BATTERY_PERCENT) return `电量低于 ${LOW_BATTERY_PERCENT}%，请先回充`
+  }
+  if (action === 'dock') {
+    if (state.status === 'charging') return '正在充电'
+    if (state.status === 'idle' && state.batteryPercent >= 99) return '电量充足，无需回充'
+  }
+  return ''
+}
+
+export const statusText = (status: RobotStatus) => ROBOT_STATUS_TEXT[status] ?? status
+
+/** 画布状态色：清扫绿、暂停灰、回充琥珀、充电蓝、不可达红。 */
+const STATUS_TONE: Record<RobotStatus, string> = {
+  idle: 'idle', cleaning: 'cleaning', paused: 'paused', returning: 'returning', charging: 'charging', unreachable: 'unreachable',
+}
+export const statusTone = (status: RobotStatus) => STATUS_TONE[status] ?? 'idle'
+
+/** 任务进行中（含暂停与回充）：划区框、剩余路径只在这段时间上图，收尾后画布恢复干净。 */
+export const taskActive = (status: RobotStatus) =>
+  status === 'cleaning' || status === 'paused' || status === 'returning' || status === 'charging'
+
+export function scopeIsEmpty(scope?: RobotScope | null): boolean {
+  return !scope || (!scope.roomIds?.length && !scope.zone)
+}
+
+export function scopeRooms(scope: RobotScope | null | undefined): string[] {
+  return scope?.roomIds ?? []
+}
+
+const meters = (cm: number) => Math.round(cm / 10) / 10
+
+export function zoneLabel(zone: RobotZone): string {
+  return `划区 ${meters(zone.widthCm)}×${meters(zone.depthCm)} m`
+}
+
+/** 范围的中文描述：整层 / 房间名 / 划区尺寸。 */
+export function scopeLabel(scope: RobotScope | null | undefined, rooms: readonly RoomOption[]): string {
+  if (scopeIsEmpty(scope)) return '整层'
+  if (scope?.zone) return zoneLabel(scope.zone)
+  const names = new Map(rooms.map(room => [room.id, room.name]))
+  const known = (scope?.roomIds ?? []).map(id => names.get(id) ?? '')
+  const listed = known.filter(Boolean)
+  if (listed.length) return listed.join('、')
+  const count = scope?.roomIds?.length ?? 0
+  return count ? `${count} 个房间` : '整层'
+}
+
+export const zoneRect = (zone: RobotZone) => ({
+  x: zone.xCm, y: zone.yCm, width: zone.widthCm, height: zone.depthCm,
+})
+
+/**
+ * 由按下与松开两点得到归一化的划区矩形；宽高都小于 minCm 视为点击，返回 null。
+ */
+export function zoneFromPoints(a: PointLike, b: PointLike, minCm = 25): RobotZone | null {
+  const width = Math.abs(b.xCm - a.xCm)
+  const depth = Math.abs(b.yCm - a.yCm)
+  if (width < minCm && depth < minCm) return null
+  return {
+    xCm: Math.round(Math.min(a.xCm, b.xCm)),
+    yCm: Math.round(Math.min(a.yCm, b.yCm)),
+    widthCm: Math.round(Math.max(width, minCm)),
+    depthCm: Math.round(Math.max(depth, minCm)),
+  }
+}
+
+/** 房间切换：已选则取消，否则加入；清空表示整层。 */
+export function toggleRoom(scope: RobotScope | null | undefined, roomId: string): RobotScope {
+  const current = scope?.zone ? [] : scopeRooms(scope)
+  const next = current.includes(roomId) ? current.filter(id => id !== roomId) : [...current, roomId]
+  return { roomIds: next }
+}
+
+export const wholeFloorScope = (): RobotScope => ({ roomIds: [] })

@@ -42,6 +42,11 @@ const { mergeWalls } = await moduleFor('utils/wallMerge')
 const { openingFromDrag, openingFromResize, MIN_OPENING_WIDTH_CM } = await moduleFor('utils/openings')
 const { polygonArea } = await moduleFor('utils/geometry')
 const { levelsOf, locationLabel, sceneFrame, insideNormal } = await moduleFor('utils/panorama')
+const { TRAIL_LIMIT, ROBOT_STATUS_TEXT } = await moduleFor('types/robot')
+const {
+  polylinePoints, mergeRobotState, atDock, robotActions, actionHint, scopeLabel, zoneFromPoints, toggleRoom, scopeIsEmpty, taskActive,
+} = await moduleFor('utils/robotOverlay')
+const { trailRibbon } = await moduleFor('utils/trailRibbon')
 
 const { cornersIssue, rectifyPixels } = await moduleFor('utils/vision/perspective')
 const { detectLinePlan } = await moduleFor('utils/vision/linePlan')
@@ -1713,4 +1718,157 @@ test('删除房间仅在房间没有关联物品、门窗和设备时允许', ()
   store.removeRoom('甲')
   assert.equal(store.rooms.length, 1)
   assert.equal(store.rooms[0].id, '乙')
+})
+
+test('机器人增量事件合并：缺省字段沿用旧值，轨迹按 trailAppend 追加并截断，旧版本丢弃', () => {
+  const base = {
+    deviceId: 'r1', itemId: 'i', floorId: 'f', name: '机器人', xCm: 100, yCm: 200, dockXCm: 100, dockYCm: 200,
+    headingDeg: 0, batteryPercent: 100, status: 'cleaning', coveragePercent: 0, coveredCells: 0, totalCells: 100,
+    scope: null, path: [{ xCm: 100, yCm: 200 }, { xCm: 125, yCm: 200 }],
+    trail: [{ xCm: 100, yCm: 200, headingDeg: 0, at: 't' }], message: '', version: 3, updatedAt: 't',
+  }
+  const delta = mergeRobotState(base, {
+    deviceId: 'r1', version: 3, xCm: 120, batteryPercent: 99.8,
+    trailAppend: [{ xCm: 120, yCm: 200, headingDeg: 0, at: 't2' }],
+  })
+  assert.equal(delta.xCm, 120)
+  assert.equal(delta.batteryPercent, 99.8)
+  assert.equal(delta.path, base.path)
+  assert.equal(delta.yCm, 200)
+  assert.equal(delta.trail.length, 2)
+  assert.equal(delta.trailAppend, undefined)
+  const full = mergeRobotState(delta, { ...base, version: 4, xCm: 50, trail: [] })
+  assert.equal(full.xCm, 50)
+  assert.equal(full.trail.length, 0)
+  assert.equal(mergeRobotState(full, { deviceId: 'r1', version: 2, xCm: 999 }), full)
+  const long = { ...base, trail: Array.from({ length: TRAIL_LIMIT }, (_, i) => ({ xCm: i, yCm: 0, headingDeg: 0, at: 't' })) }
+  const capped = mergeRobotState(long, { deviceId: 'r1', version: 3, trailAppend: [{ xCm: 1, yCm: 1, headingDeg: 0, at: 't' }] })
+  assert.equal(capped.trail.length, TRAIL_LIMIT)
+  assert.equal(capped.trail.at(-1).xCm, 1)
+  assert.equal(mergeRobotState(undefined, { ...base, version: 1 }).name, '机器人')
+  assert.deepEqual(Object.keys(ROBOT_STATUS_TEXT).sort(), ['charging', 'cleaning', 'idle', 'paused', 'returning', 'unreachable'])
+  assert.equal(valueLabel({ key: 'status', unit: '' }, 'unreachable'), ROBOT_STATUS_TEXT.unreachable)
+})
+
+test('polyline 字符串按数组引用缓存，空数组返回空串', () => {
+  const points = [{ xCm: 1, yCm: 2 }, { xCm: 3, yCm: 4 }]
+  assert.equal(polylinePoints(points), '1,2 3,4')
+  points[0] = { xCm: 9, yCm: 9 }
+  assert.equal(polylinePoints(points), '1,2 3,4')
+  assert.equal(polylinePoints([]), '')
+  assert.equal(polylinePoints(undefined), '')
+})
+
+test('面板按钮规则随状态、在线与电量变化，禁用时给出原因', () => {
+  const docked = { status: 'idle', batteryPercent: 100, xCm: 110, yCm: 640, dockXCm: 110, dockYCm: 640 }
+  assert.equal(atDock(docked), true)
+  assert.deepEqual(robotActions(docked, true), { start: 'ready', pause: 'hidden', resume: 'hidden', stop: 'hidden', dock: 'disabled' })
+  assert.equal(actionHint(docked, 'dock', true), '电量充足，无需回充')
+  assert.equal(robotActions({ ...docked, status: 'idle', batteryPercent: 10 }, true).start, 'disabled')
+  assert.match(actionHint({ ...docked, batteryPercent: 10 }, 'start', true), /15%/)
+  assert.equal(robotActions(docked, false).start, 'disabled')
+  assert.equal(actionHint(docked, 'start', false), '设备离线')
+  assert.deepEqual(robotActions({ ...docked, status: 'cleaning', batteryPercent: 60 }, true),
+    { start: 'hidden', pause: 'ready', resume: 'hidden', stop: 'ready', dock: 'ready' })
+  assert.equal(robotActions({ ...docked, status: 'paused', xCm: 300 }, false).resume, 'disabled')
+  assert.equal(robotActions({ ...docked, status: 'charging', xCm: 110 }, true).dock, 'disabled')
+  assert.equal(robotActions({ ...docked, status: 'charging', xCm: 110 }, true).stop, 'ready')
+  assert.equal(robotActions({ ...docked, status: 'unreachable', xCm: 300 }, true).start, 'ready')
+  // 成员账号：所有操作按钮禁用并说明原因，不再等到后端 403。
+  assert.equal(robotActions(docked, true, false).start, 'disabled')
+  assert.equal(actionHint(docked, 'start', true, false), '只有住宅所有者能操作机器人')
+  const running = { ...docked, status: 'cleaning', batteryPercent: 60, xCm: 300 }
+  assert.deepEqual(robotActions(running, true, false),
+    { start: 'hidden', pause: 'disabled', resume: 'hidden', stop: 'disabled', dock: 'disabled' })
+  assert.equal(robotActions(running, true, false).pause, 'disabled')
+})
+
+test('任务进行中的状态才在画布上保留划区框与剩余路径，待机和收尾后清空', () => {
+  assert.deepEqual(
+    ['idle', 'cleaning', 'paused', 'returning', 'charging', 'unreachable'].map(taskActive),
+    [false, true, true, true, true, false])
+})
+
+test('三维轨迹带：每点向两侧扩半宽，拐角不翻面，三角形从上方看为正面，重复点被去掉', () => {
+  const trail = [
+    { xCm: 0, yCm: 0, headingDeg: 0, at: 't' },
+    { xCm: 100, yCm: 0, headingDeg: 0, at: 't' },
+    { xCm: 100, yCm: 0, headingDeg: 90, at: 't' },   // 与上一点重合：tick 末位置与转折点重合时的真实数据
+    { xCm: 100, yCm: 100, headingDeg: 90, at: 't' },
+  ]
+  const { positions, normals, indices } = trailRibbon(trail, 0.1, 0.012)
+  // 重复点被去掉后是 3 个点、2 个四边形。
+  assert.equal(positions.length, 3 * 2 * 3)
+  assert.ok(positions.every(Number.isFinite), '重复点不应产生 NaN')
+  assert.equal(normals.length, positions.length)
+  assert.ok(normals.every((value, i) => (i % 3 === 1 ? value === 1 : value === 0)))
+  assert.equal(indices.length, 2 * 2 * 3)
+  // 沿 +x 行进：左法向 (-dz, dx) 落在 +z 一侧，所以点 0 的两个顶点分别在 z=+0.05 与 z=-0.05。
+  assert.deepEqual([...positions.slice(0, 6)].map(v => +v.toFixed(3)), [0, 0.012, 0.05, 0, 0.012, -0.05])
+  // 拐角点 (1, 0)：角平分线按 1/cos(θ/2) 放大会宽，拐角顶点沿前后两段法向的投影都仍是半宽 0.05，
+  // 这样带子在拐角两侧的垂直宽度不变（90° 拐角时顶点到拐角的距离是 0.05/cos45° ≈ 0.0707）。
+  const corner = positions.slice(6, 12)
+  const cornerLeft = [corner[0] - 1, corner[2]], cornerRight = [corner[3] - 1, corner[5]]
+  const beforeNormal = [0, 1], afterNormal = [-1, 0]   // 沿 +x 段的左法向是 +z，沿 +z 段的左法向是 -x
+  for (const normal of [beforeNormal, afterNormal]) {
+    assert.ok(Math.abs(cornerLeft[0] * normal[0] + cornerLeft[1] * normal[1] - 0.05) < 1e-9, '拐角左顶点沿两段法向的投影应等于半宽')
+    assert.ok(Math.abs(cornerRight[0] * normal[0] + cornerRight[1] * normal[1] + 0.05) < 1e-9, '拐角右顶点沿两段法向的投影应等于负半宽')
+  }
+  // 每个三角形从上方看都是正面：在 xz 平面上按 (a,b,c) 的叉积为正——这是在 Babylon 里开启背面剔除时实测可见的绕序。
+  const tri = (i, j, k) => {
+    const ax = positions[i * 3], az = positions[i * 3 + 2], bx = positions[j * 3], bz = positions[j * 3 + 2], cx = positions[k * 3], cz = positions[k * 3 + 2]
+    return (bx - ax) * (cz - az) - (bz - az) * (cx - ax)
+  }
+  for (let t = 0; t < indices.length; t += 3) assert.ok(tri(indices[t], indices[t + 1], indices[t + 2]) > 0, `三角形 ${t / 3} 绕序应为从上方看的正面`)
+  assert.deepEqual(trailRibbon([], 0.1, 0), { positions: [], normals: [], indices: [] })
+  assert.deepEqual(trailRibbon(trail.slice(0, 1), 0.1, 0), { positions: [], normals: [], indices: [] })
+  assert.deepEqual(trailRibbon([trail[0], { ...trail[0] }], 0.1, 0), { positions: [], normals: [], indices: [] })
+})
+
+test('三维轨迹带：八邻域规划出的 45° 斜行与直行相接时，拐角同样等宽、不翻面', () => {
+  const trail = [
+    { xCm: 0, yCm: 0, headingDeg: 45, at: 't' },
+    { xCm: 100, yCm: 100, headingDeg: 45, at: 't' },
+    { xCm: 200, yCm: 100, headingDeg: 0, at: 't' },
+    { xCm: 200, yCm: 0, headingDeg: -90, at: 't' },
+  ]
+  const { positions, indices } = trailRibbon(trail, 0.1, 0.012)
+  assert.equal(positions.length, 4 * 2 * 3)
+  assert.ok(positions.every(Number.isFinite))
+  const leftNormal = (a, b) => {
+    const dx = b.xCm - a.xCm, dz = b.yCm - a.yCm, length = Math.hypot(dx, dz)
+    return [-dz / length, dx / length]
+  }
+  // 每个拐角的一对顶点沿前后两段法向的投影都仍是 ±半宽：斜行接入直行不会变窄或翻面。
+  for (let i = 1; i < trail.length - 1; i++) {
+    const left = [positions[i * 6] - trail[i].xCm / 100, positions[i * 6 + 2] - trail[i].yCm / 100]
+    const right = [positions[i * 6 + 3] - trail[i].xCm / 100, positions[i * 6 + 5] - trail[i].yCm / 100]
+    for (const normal of [leftNormal(trail[i - 1], trail[i]), leftNormal(trail[i], trail[i + 1])]) {
+      assert.ok(Math.abs(left[0] * normal[0] + left[1] * normal[1] - 0.05) < 1e-9, `拐角 ${i} 左顶点`)
+      assert.ok(Math.abs(right[0] * normal[0] + right[1] * normal[1] + 0.05) < 1e-9, `拐角 ${i} 右顶点`)
+    }
+  }
+  const tri = (i, j, k) => {
+    const ax = positions[i * 3], az = positions[i * 3 + 2], bx = positions[j * 3], bz = positions[j * 3 + 2], cx = positions[k * 3], cz = positions[k * 3 + 2]
+    return (bx - ax) * (cz - az) - (bz - az) * (cx - ax)
+  }
+  for (let t = 0; t < indices.length; t += 3) assert.ok(tri(indices[t], indices[t + 1], indices[t + 2]) > 0, `三角形 ${t / 3} 绕序应为从上方看的正面`)
+})
+
+test('清扫范围：整层、房间名与划区尺寸的文案，房间切换与划区矩形归一化', () => {
+  const rooms = [{ id: 'living', name: '客厅' }, { id: 'bed', name: '卧室' }]
+  assert.equal(scopeIsEmpty(null), true)
+  assert.equal(scopeIsEmpty({ roomIds: [] }), true)
+  assert.equal(scopeLabel(null, rooms), '整层')
+  assert.equal(scopeLabel({ roomIds: ['bed', 'living'] }, rooms), '卧室、客厅')
+  assert.equal(scopeLabel({ roomIds: ['ghost'] }, rooms), '1 个房间')
+  assert.equal(scopeLabel({ zone: { xCm: 0, yCm: 0, widthCm: 200, depthCm: 150 } }, rooms), '划区 2×1.5 m')
+  assert.equal(scopeIsEmpty({ zone: { xCm: 0, yCm: 0, widthCm: 200, depthCm: 150 } }), false)
+  assert.deepEqual(toggleRoom(null, 'bed'), { roomIds: ['bed'] })
+  assert.deepEqual(toggleRoom({ roomIds: ['bed'] }, 'bed'), { roomIds: [] })
+  assert.deepEqual(toggleRoom({ roomIds: ['bed'] }, 'living'), { roomIds: ['bed', 'living'] })
+  assert.deepEqual(toggleRoom({ zone: { xCm: 0, yCm: 0, widthCm: 10, depthCm: 10 } }, 'bed'), { roomIds: ['bed'] })
+  assert.deepEqual(zoneFromPoints({ xCm: 300, yCm: 200 }, { xCm: 100, yCm: 50 }), { xCm: 100, yCm: 50, widthCm: 200, depthCm: 150 })
+  assert.deepEqual(zoneFromPoints({ xCm: 100, yCm: 100 }, { xCm: 110, yCm: 400 }), { xCm: 100, yCm: 100, widthCm: 25, depthCm: 300 })
+  assert.equal(zoneFromPoints({ xCm: 100, yCm: 100 }, { xCm: 105, yCm: 108 }), null)
 })

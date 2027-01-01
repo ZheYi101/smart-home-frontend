@@ -83,6 +83,16 @@
     min-width: 0;
     min-height: 0;
   }
+  // 宽屏下清扫面板贴右停放，画布让出同宽位置：预览路径、划区框和面板能同时看见。
+  @media (min-width: 1024px) and (min-height: 560px) {
+    &__main--robot { padding-right: 438px; }
+    &__robot.app-dialog {
+      margin-right: 18px;
+      margin-block: auto;
+      --dialog-padding: 18px;
+      &::backdrop { background: #30210f17; }
+    }
+  }
   &__body {
     display: flex;
     flex: 1;
@@ -104,6 +114,13 @@
     gap: 10px;
     label { display: flex; align-items: center; gap: 6px; }
     input { width: clamp(72px, 13vw, 155px); accent-color: var(--accent); }
+  }
+  // 划区清扫确认条：复用底图条的外观，范围说明在左，动作靠右。
+  &__zonebar strong {
+    flex: 1;
+    padding-left: 10px;
+    color: var(--accent);
+    white-space: nowrap;
   }
   &__armed {
     display: flex;

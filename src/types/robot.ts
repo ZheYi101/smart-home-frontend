@@ -11,6 +11,20 @@ export interface TrailPoint extends GridPoint {
   at: string
 }
 
+/** 画布上框出的矩形清扫区域，左上角原点，单位厘米。 */
+export interface RobotZone {
+  xCm: number
+  yCm: number
+  widthCm: number
+  depthCm: number
+}
+
+/** 一次清扫的范围：按房间或按区域；都为空表示整层。 */
+export interface RobotScope {
+  roomIds?: string[]
+  zone?: RobotZone | null
+}
+
 export interface RobotState {
   deviceId: string
   itemId: string
@@ -26,11 +40,24 @@ export interface RobotState {
   coveragePercent: number
   coveredCells: number
   totalCells: number
+  unreachableCells?: number
+  scope?: RobotScope | null
+  /** 规划时关着的智能门名称；有不可达格时后端据此点名门，前端据此提示「请先开门」。 */
+  closedDoors?: string[]
   path: GridPoint[]
   trail: TrailPoint[]
   message: string
   version: number
   updatedAt: string
+}
+
+/**
+ * tick 之间的增量事件：省略未变化的 path 与 trail，trailAppend 只带本 tick 新增的轨迹点。
+ * 状态迁移、重规划与指令回执仍发送完整 RobotState。
+ */
+export type RobotStateUpdate = Partial<Omit<RobotState, 'trail'>> & Pick<RobotState, 'deviceId' | 'version'> & {
+  trail?: TrailPoint[]
+  trailAppend?: TrailPoint[]
 }
 
 export interface CoveragePlan {
@@ -41,10 +68,13 @@ export interface CoveragePlan {
   freeCells: number
   reachableCells: number
   unreachableCells: number
+  targetCells: number
   path: GridPoint[]
   coveragePercent: number
   reachable: boolean
   message: string
+  scope?: RobotScope | null
+  closedDoors?: string[]
 }
 
 export interface RobotList {
@@ -59,3 +89,8 @@ export const ROBOT_STATUS_TEXT: Record<RobotStatus, string> = {
   charging: '充电中',
   unreachable: '部分不可达',
 }
+
+/** 后端自动回充与允许开始清扫的电量下限（%）。 */
+export const LOW_BATTERY_PERCENT = 15
+/** 与后端 TRAIL_LIMIT 一致：增量追加时按同一上限截断。 */
+export const TRAIL_LIMIT = 1200

@@ -1,5 +1,6 @@
 import type { DeviceSnapshot } from '@/types/device'
 import type { DeviceCapability } from '@/types/layout'
+import { ROBOT_STATUS_TEXT, type RobotStatus } from '@/types/robot'
 
 const labels: Record<string, string> = {
   power: '开关', brightness: '亮度', colorTemperature: '色温', targetTemperature: '目标温度',
@@ -8,11 +9,12 @@ const labels: Record<string, string> = {
 }
 const options: Record<string, string> = {
   cool: '制冷', heat: '制热', fan: '送风', dry: '除湿', auto: '自动', low: '低', medium: '中', high: '高',
-  idle: '待机', cleaning: '清扫中', paused: '已暂停', returning: '回充中', charging: '充电中', unreachable: '不可达',
 }
 
 export const capabilityLabel = (key: string) => labels[key] ?? key
-export const optionLabel = (value: string) => options[value] ?? value
+// 机器人状态值与清扫面板共用一份中文文案，避免两处各写一套。
+export const optionLabel = (value: string) =>
+  ROBOT_STATUS_TEXT[value as RobotStatus] ?? options[value] ?? value
 
 export function valueLabel(capability: DeviceCapability, value: unknown) {
   if (value === undefined || value === null) return '—'
