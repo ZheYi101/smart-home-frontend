@@ -1,5 +1,5 @@
 export type SceneKind = 'home' | 'away' | 'sleep' | 'custom'
-export type SceneActionType = 'device_command' | 'dynamic_temperature' | 'stop_temperature'
+export type SceneActionType = 'device_command' | 'dynamic_temperature' | 'stop_temperature' | 'robot_command'
 export type SceneRunStatus =
   | 'pending'
   | 'running'

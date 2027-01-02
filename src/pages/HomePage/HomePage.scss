@@ -99,6 +99,92 @@
     }
     &:last-child { bottom: 24px; }
   }
+  // 划区确认条：场景坞上方居中，范围说明在左、动作靠右。
+  &__zonebar {
+    position: absolute;
+    bottom: 96px;
+    left: 50%;
+    z-index: 6;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px 6px 14px;
+    border-radius: 999px;
+    background: var(--paper);
+    box-shadow: var(--shadow-float);
+    white-space: nowrap;
+    strong { font-size: 13px; color: var(--accent); }
+    small { font-size: 12px; color: var(--danger); }
+  }
+  // 「存为常用」展开后的行内输入框，高度与确认条一致。
+  &__zone-name {
+    width: 158px;
+    padding: 5px 12px;
+    border: 1px solid var(--line-strong);
+    border-radius: 999px;
+    background: var(--paper);
+    color: var(--ink);
+    font-size: 12px;
+    &:focus { outline: 1px solid var(--accent); }
+  }
+  // 常用区域 chips：划区模式下列在提示文字上方，点名字载入，× 直接删除。
+  &__saved {
+    position: absolute;
+    bottom: 52px;
+    left: var(--home-gap);
+    z-index: 6;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    max-width: min(430px, 62vw);
+  }
+  &__chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 5px 4px 12px;
+    border: 1px solid #fff8;
+    border-radius: 999px;
+    background: #fffefaef;
+    box-shadow: var(--shadow-card);
+    > button {
+      border: 0;
+      background: none;
+      padding: 0;
+      color: var(--ink);
+      font-size: 12px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    &-x {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 18px;
+      height: 18px;
+      border: 0;
+      border-radius: 50%;
+      padding: 0;
+      background: #00000014;
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1;
+      cursor: pointer;
+      &:hover { background: var(--danger); color: var(--paper); }
+    }
+  }
+  // 机器人收尾提示：顶栏下方居中，几秒后自动消失，不挡操作。
+  &__notice {
+    position: absolute;
+    top: 64px;
+    left: 50%;
+    z-index: 6;
+    transform: translateX(-50%);
+    max-width: min(560px, 84%);
+    box-shadow: var(--shadow-float);
+    pointer-events: none;
+  }
   &__guide {
     position: absolute;
     bottom: 30px;
@@ -106,6 +192,8 @@
     color: var(--muted);
     font-size: 12px;
     pointer-events: none;
+    // 划区引导长短两版：窄屏用短句，下面按断点切换。
+    &-short { display: none; }
   }
   &__row.app-button {
     width: 100%;
@@ -121,7 +209,42 @@
     small { display: block; font-weight: 400; color: var(--muted); font-size: 12px; margin-top: 4px; }
   }
 }
-@media (max-width: 1040px) { .panorama__guide { display: none; } }
+// 划区态的底部叠层：常用区域 → 引导 → 确认条贴在场景坞上方纵向堆叠，高度再怎么变也互不遮挡、不压场景坞。
+// 非划区态不生成盒子，子元素仍按上面各自的绝对定位走。
+.panorama__zone-ui {
+  display: contents;
+  &--stack {
+    display: flex;
+    position: absolute;
+    left: var(--home-gap);
+    right: var(--home-gap);
+    bottom: calc(var(--dock) + 6px);
+    z-index: 6;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    pointer-events: none;
+    .panorama__guide, .panorama__saved, .panorama__zonebar { position: static; }
+    .panorama__saved { max-width: 100%; pointer-events: auto; }
+    .panorama__zonebar {
+      align-self: center;
+      max-width: 100%;
+      // 窄屏允许换行：范围说明与按钮不会伸出视口，按钮也不会被挤出屏幕。
+      flex-wrap: wrap;
+      justify-content: center;
+      white-space: normal;
+      border-radius: 18px;
+      transform: none;
+      pointer-events: auto;
+    }
+  }
+}
+// 窄屏隐藏底部引导，但划区态例外（否则进了划区态零提示）；窄屏换短句。
+@media (max-width: 1040px) {
+  .panorama__guide:not(.panorama__guide--zone) { display: none; }
+  .panorama__guide-long { display: none; }
+  .panorama__guide-short { display: inline; }
+}
 @media (min-width: 841px) and (min-height: 566px) {
   .panorama__title {
     .panorama__switch { display: none; }
@@ -221,4 +344,21 @@
     &__title { max-width: calc(100% - 248px); }
     &__tools { gap: 2px; }
   }
+}
+
+// 窄屏工具条：环境 / 清扫 / 划区带文字时 7 个按钮约 450px 宽，391–470px 会伸出视口左端，600px 以下还会压住同一行的楼层标题。
+// 600px 以下（竖屏）标题退到工具条下方一行、画布随之下移，两者不再重叠；470px 以下（含横屏小手机）按钮只留图标（aria-label 已有），按钮不被裁掉。
+@media (max-width: 600px) and (min-height: 541px) {
+  .panorama {
+    &__title { top: 59px; max-width: calc(100% - 2 * var(--home-gap)); }
+    &__notice { top: 109px; }
+    &:not(&--quiet) &__view { top: 103px; }
+  }
+}
+@media (max-width: 470px), (max-height: 540px) and (orientation: landscape) and (max-width: 575px) {
+  .panorama__tools .app-button > span { display: none; }
+}
+// 极窄屏连 7 个图标都放不下（< 338px）时这一行可横向滑动，而不是把左端的按钮裁掉。
+@media (max-width: 338px) {
+  .panorama__tools { max-width: calc(100% - 2 * var(--home-gap)); overflow-x: auto; scrollbar-width: none; }
 }

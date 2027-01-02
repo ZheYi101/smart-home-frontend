@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, h, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, h, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppButton from '@/components/ui/AppButton/AppButton.vue'
 import AppIcon from '@/components/ui/AppIcon/AppIcon.vue'
@@ -18,6 +18,12 @@ import { deviceSummary } from '@/utils/deviceDisplay'
 import { elementLocation, locationLabel, roomCount } from '@/utils/panorama'
 import { starterPlan } from '@/utils/starterPlan'
 import type { Selection } from '@/types/layout'
+import { ROBOT_STATUS_TEXT, ROBOT_TYPE_ID, type RobotScope, type RobotStatus, type RobotZone } from '@/types/robot'
+import { areaM2, robotActions, scopeIsEmpty, scopeLabel, taskActive, zonesLabel } from '@/utils/robotOverlay'
+import {
+  browserStore, loadSavedZones, removeSavedZone, saveSavedZone, savedZoneKey, writeSavedZones,
+  type SavedZone,
+} from '@/utils/savedZones'
 import SceneDock from './SceneDock/SceneDock.vue'
 import FloorOverview from './FloorOverview/FloorOverview.vue'
 
@@ -88,12 +94,44 @@ function changeFloor(id: string) {
   viewTools.value = false
   close()
 }
-function select(target: Selection | null) {
+// 选中元素的归类：机器人开清扫面板，其余开通用控制卡。机器人状态与设备列表都要到首页挂载之后才加载，
+// 深链却在 setup 阶段就跑 select()：两个来源都还不认识这台设备时先不开面板（避免先闪一下通用控制卡再跳清扫面板），
+// 等任一来源到了再补判；机器人状态加载结束后仍不认识的按普通设备打开，不让这次点击石沉大海。
+const deferredPick = ref<Selection | null>(null)
+const robotsSettled = ref(false)
+function pickedKind(target: Selection): 'robot' | 'device' | 'unknown' {
+  const deviceId = elements.value.find(({ item }) => item.id === target.id && item.elementKind === target.kind)?.item.deviceId
+  if (!deviceId) return 'device'
+  const device = devices.devices[deviceId]
+  if (robots.states[deviceId] || device?.typeId === ROBOT_TYPE_ID) return 'robot'
+  return device ? 'device' : 'unknown'
+}
+function select(target: Selection | null): void {
   viewTools.value = false
   if (preview.value || quiet.value) return
+  deferredPick.value = null
+  if (target) {
+    const kind = pickedKind(target)
+    // 机器人没有可写的设备能力，通用控制卡上什么都点不了：点它直接打开清扫面板。
+    if (kind === 'robot') {
+      selection.value = null
+      panel.value = 'robot'
+      return
+    }
+    if (kind === 'unknown') {
+      deferredPick.value = target
+      selection.value = null
+      panel.value = null
+      return
+    }
+  }
   selection.value = target
   panel.value = noScene.value && chosen.value ? 'element' : null
 }
+// 只在来源的成员变化时补判（机器人每 tick 的位姿更新不算），避免深链选中的机器人状态到达前一直悬着。
+watch([() => Object.keys(robots.states).join(), () => Object.keys(devices.devices).join(), robotsSettled], () => {
+  if (deferredPick.value) select(deferredPick.value)
+})
 function openDevice(id: string) {
   const record = elements.value.find(({ item }) => item.deviceId === id)
   if (record) select({ kind: record.item.elementKind, id: record.item.id })
@@ -116,8 +154,167 @@ watch([panel, quiet], ([open, silent]) => {
   if (silent || open) viewTools.value = false
   if (silent || (open && open !== 'element')) selection.value = null
 })
-function onEscape(event: KeyboardEvent) {
+// 划区清扫：先切到俯视，可以连拖好几块矩形、也可以直接点房间，确认后按合并范围开始清扫；只在单层视图下可用。
+const scene = ref<{ setOverhead: (top: boolean) => void } | null>(null)
+const zoneMode = ref(false)
+const pendingZones = ref<RobotZone[]>([])
+const pendingRooms = ref<string[]>([])
+const zonePending = computed(() => pendingZones.value.length > 0 || pendingRooms.value.length > 0)
+// 只认当前楼层那台：全屋层叠视图没有俯视图层（forFloor(undefined) 会返回全部机器人），进去了也画不出东西。
+const zoneRobot = computed(() => current.value ? robots.forFloor(current.value.id)[0] ?? null : null)
+const zoneArmed = computed(() => zoneMode.value || zonePending.value)
+// 按钮禁用时 title 写原因，可用时才介绍用法。
+const zoneTitle = computed(() => {
+  if (zoneArmed.value) return '划区清扫 · 拖出矩形或点一下房间，Esc 取消'
+  if (!session.admin) return '只有住宅所有者能操作机器人'
+  if (!current.value) return '先选择一个楼层，再划区清扫'
+  if (!zoneRobot.value) return '当前楼层没有清扫机器人'
+  return '划区清扫 · 切到俯视图拖矩形或点房间，只清扫选中的范围'
+})
+// 划区预览属于哪台机器人。取消时按它清预览：切换楼层也会触发取消，那时 zoneRobot 已经是新楼层的了。
+const zonePlanRobot = ref<string | null>(null)
+function clearPendingScope(): void {
+  pendingZones.value = []
+  pendingRooms.value = []
+  robots.error = ''
+  if (zonePlanRobot.value) robots.forgetPlan(zonePlanRobot.value)
+  zonePlanRobot.value = null
+}
+function cancelZone(): void {
+  zoneMode.value = false
+  savingZone.value = false
+  zoneConfirming.value = false
+  clearPendingScope()
+}
+// 只带非空字段：roomIds 与 zones 都为空的对象等于整层，宁可不发。
+function combinedScope(): RobotScope {
+  const scope: RobotScope = {}
+  if (pendingRooms.value.length) scope.roomIds = [...pendingRooms.value]
+  if (pendingZones.value.length) scope.zones = [...pendingZones.value]
+  return scope
+}
+function previewPending(): void {
+  const robot = zoneRobot.value
+  const scope = combinedScope()
+  zonePlanRobot.value = robot?.deviceId ?? null
+  if (robot && !scopeIsEmpty(scope)) void robots.preview(robot.deviceId, scope)
+}
+function toggleZoneMode(): void {
+  if (zoneArmed.value) { cancelZone(); return }
+  // 与按钮的禁用条件一致：成员只读，全屋层叠视图没有俯视图层；按钮禁用挡不住的调用路径也不会进到划区态。
+  if (!session.admin || !zoneRobot.value || preview.value || quiet.value) return
+  // 确认条复用全局 robots.error：面板里上一次失败的预览不该在刚进划区态时冒出来。
+  robots.error = ''
+  close()
+  scene.value?.setOverhead(true)
+  zoneMode.value = true
+}
+function onZoneDrawn(zone: RobotZone): void {
+  // 多框划区：每拖一次追加一块，划区模式保持，预览按合并范围重算。
+  pendingZones.value = [...pendingZones.value, zone]
+  previewPending()
+}
+function onRoomPicked(roomId: string): void {
+  // 点房间即扫：再点一次同一个房间取消它。
+  pendingRooms.value = pendingRooms.value.includes(roomId)
+    ? pendingRooms.value.filter(id => id !== roomId)
+    : [...pendingRooms.value, roomId]
+  if (!zonePending.value) {
+    // 点在已选房间上取消后一无所剩：回到继续框选，不弹空确认条。
+    robots.error = ''
+    if (zonePlanRobot.value) robots.forgetPlan(zonePlanRobot.value)
+    zonePlanRobot.value = null
+    return
+  }
+  previewPending()
+}
+// 机器人正在执行任务时，确认条的「清扫」会顶掉当前任务：面板在这种情况下藏起了「开始清扫」，这里先确认再下发。
+const zoneConfirming = ref(false)
+const zoneBusyText = computed(() => zoneRobot.value ? ROBOT_STATUS_TEXT[zoneRobot.value.status] : '')
+function requestCleanZone(): void {
+  const robot = zoneRobot.value
+  if (!robot || robots.busy) return
+  if (robotActions(robot, true, true).start === 'hidden') { zoneConfirming.value = true; return }
+  void cleanZone()
+}
+async function cleanZone(): Promise<void> {
+  const robot = zoneRobot.value
+  if (!robot || robots.busy) return
+  const scope = combinedScope()
+  if (scopeIsEmpty(scope)) return
+  // 关掉确认弹窗再下发：失败原因显示在确认条里，不被弹窗盖住。
+  zoneConfirming.value = false
+  if (await robots.command(robot.deviceId, 'start', scope)) {
+    // command 成功开始时已清掉预览，这里只收尾界面状态；不弹面板，用户刚在图上框了范围，留着图看它扫。
+    zoneMode.value = false
+    savingZone.value = false
+    clearPendingScope()
+  }
+}
+// 确认条上的范围说明：房间名在前、多框划区在后。
+const zoneScopeLabel = computed(() => scopeLabel(
+  { roomIds: [...pendingRooms.value], zones: pendingZones.value },
+  (current.value?.rooms ?? []).map(room => ({ id: room.id, name: room.name })),
+))
+// 常用区域：按账号 + 楼层存 localStorage；点 chip 直接载入，× 直接删。
+const savedList = ref<SavedZone[]>([])
+const savingZone = ref(false)
+const zoneName = ref('')
+const zoneNameInput = ref<HTMLInputElement | null>(null)
+const savedKey = computed(() => savedZoneKey(session.user?.id, current.value?.id ?? ''))
+watch([zoneMode, savedKey], ([active]) => {
+  savedList.value = active ? loadSavedZones(browserStore, savedKey.value) : []
+})
+function applySavedZone(saved: SavedZone): void {
+  if (!zoneRobot.value || preview.value || quiet.value) return
+  pendingZones.value = saved.zones.map(zone => ({ ...zone }))
+  pendingRooms.value = [...saved.roomIds]
+  previewPending()
+}
+function dropSavedZone(id: string): void {
+  const list = removeSavedZone(loadSavedZones(browserStore, savedKey.value), id)
+  writeSavedZones(browserStore, savedKey.value, list)
+  savedList.value = list
+}
+function revealZoneSave(): void {
+  // 默认名称就用范围说明（房间在前、矩形在后），改起来最省事。
+  zoneName.value = zoneScopeLabel.value
+  savingZone.value = true
+  void nextTick(() => zoneNameInput.value?.focus())
+}
+function saveCurrentZone(): void {
+  const name = zoneName.value.trim()
+  // 存的是整个范围：矩形和点选的房间一起存，载入时原样恢复。
+  if (!name || !zonePending.value) return
+  const list = saveSavedZone(loadSavedZones(browserStore, savedKey.value), {
+    name, zones: [...pendingZones.value], roomIds: [...pendingRooms.value],
+  })
+  writeSavedZones(browserStore, savedKey.value, list)
+  savedList.value = list
+  savingZone.value = false
+  zoneName.value = ''
+}
+watch(current, () => { if (zoneArmed.value) cancelZone() })
+// 顶栏「清扫」胶囊显示当前楼层那台（全屋层叠视图退回第一台）；多台时 title 列出每台的名字与电量。
+const capsuleRobot = computed(() => robots.forFloor(current.value?.id)[0] ?? robots.list[0])
+const capsuleTitle = computed(() => robots.list.length > 1
+  ? '清扫机器人 · ' + robots.list.map(robot => `${robot.name} ${Math.round(robot.batteryPercent)}%`).join(' · ')
+  : (capsuleRobot.value?.name ?? '') + ' · 清扫机器人')
+// 中文指令执行后关掉对话框：执行的是机器人就打开清扫面板（与物品页执行后定位到设备行对齐），普通设备保持原样。
+const commandTarget = ref('')
+function closeCommand(): void {
+  const id = commandTarget.value
+  commandTarget.value = ''
+  close()
+  if (id && (robots.states[id] || devices.devices[id]?.typeId === ROBOT_TYPE_ID)) panel.value = 'robot'
+}
+function onEscape(event: KeyboardEvent): void {
   if (event.key === 'Escape') {
+    // 确认弹窗自己处理 Esc（关掉弹窗、保留框选内容），不再顺带退出划区。
+    if (zoneConfirming.value) return
+    // 正在输入常用区域名称时先收起输入框，再退划区模式。
+    if (savingZone.value) { savingZone.value = false; return }
+    if (zoneArmed.value) { cancelZone(); return }
     quiet.value = false
     viewTools.value = false
   }
@@ -126,22 +323,42 @@ onMounted(() => {
   freshnessClock = window.setInterval(() => { now.value = Date.now() }, 30_000)
   window.addEventListener('keydown', onEscape)
   robots.subscribe()
-  void robots.load()
+  void robots.load().then(() => { robotsSettled.value = true })
   if (layout.home) void layout.syncHome()
 })
+// 机器人收尾提示：任务从运行中回到待机或不可达时弹一次结果；用户自己点的停止不提示。
+const robotNotice = ref('')
+let robotNoticeTimer = 0
+const robotStatuses = new Map<string, RobotStatus>()
+watch(() => robots.states, states => {
+  for (const [id, state] of Object.entries(states)) {
+    const before = robotStatuses.get(id)
+    robotStatuses.set(id, state.status)
+    if (!before || !taskActive(before) || taskActive(state.status) || state.message.startsWith('已停止')) continue
+    robotNotice.value = state.status === 'idle' && state.message.startsWith('清扫完成')
+      ? `${state.name}清扫完成，覆盖 ${areaM2(state.coveredCells, state.cellCm)} m²`
+      : `${state.name}：${state.message}`
+    window.clearTimeout(robotNoticeTimer)
+    robotNoticeTimer = window.setTimeout(() => { robotNotice.value = '' }, 6000)
+  }
+}, { deep: true })
 onUnmounted(() => {
   window.clearInterval(freshnessClock)
+  window.clearTimeout(robotNoticeTimer)
   window.removeEventListener('keydown', onEscape)
 })
 </script>
 
 <template>
   <section class="panorama" :class="{ 'panorama--quiet': quiet, 'panorama--environment': panel === 'environment' || panel === 'robot' }" aria-label="全景首页">
+    <p v-if="robotNotice" class="notice panorama__notice" role="status">{{ robotNotice }}</p>
     <template v-if="floors.length">
       <div class="panorama__view" :class="{ 'panorama__view--tools': viewTools }">
-        <Plan3D v-if="!noScene" :key="String(preview)" :floors="visible" :has-floors="floors.length > 1" panorama :preview="preview" :quiet="quiet"
+        <Plan3D v-if="!noScene" :key="String(preview)" ref="scene" :floors="visible" :has-floors="floors.length > 1" panorama :preview="preview" :quiet="quiet"
           @details="id => router.push({ name: 'items', query: { item: id } })"
-          :selection="selection" @floor="changeFloor" @pick="select" @unavailable="noScene = true" />
+          :selection="selection" @floor="changeFloor" @pick="select" @unavailable="noScene = true"
+          :zone-active="zoneMode" :pending-zones="pendingZones" :pending-room-ids="pendingRooms"
+          @zone-drawn="onZoneDrawn" @room-picked="onRoomPicked" />
         <FloorOverview v-else :floors="visible" :preview="preview || quiet" @floor="changeFloor" @pick="select" />
       </div>
       <div class="panorama__tools">
@@ -153,10 +370,16 @@ onUnmounted(() => {
             <b v-if="summary && !isStale(summary, now) && summary.indoorTemperature != null">{{ summary.indoorTemperature }}°</b>
           </AppButton>
           <AppButton v-if="robots.list.length" class="panorama__weather" aria-label="清扫机器人"
-            :title="robots.list[0].name + ' · 清扫机器人'" @click="panel = 'robot'">
+            :class="{ 'panorama__weather--auto': !!capsuleRobot && taskActive(capsuleRobot.status) }"
+            :title="capsuleTitle" @click="panel = 'robot'">
             <AppIcon name="robot" :size="19" />
             <span>清扫</span>
-            <b>{{ Math.round(robots.list[0].batteryPercent) }}%</b>
+            <b>{{ Math.round(capsuleRobot?.batteryPercent ?? 0) }}%</b>
+          </AppButton>
+          <AppButton v-if="robots.list.length" class="panorama__weather" :class="{ 'panorama__weather--auto': zoneArmed }"
+            aria-label="划区清扫" :aria-pressed="zoneArmed" :disabled="!session.admin || !zoneRobot || preview || quiet"
+            :title="zoneTitle" @click="toggleZoneMode">
+            <AppIcon name="frame" :size="18" /><span>划区</span>
           </AppButton>
           <AppButton aria-label="中文指令" title="中文指令" @click="panel = 'command'">
             <AppIcon name="command" :size="18" /><span>中文指令</span>
@@ -203,7 +426,37 @@ onUnmounted(() => {
         </RouterLink>
       </div>
       <div v-if="layout.home" v-show="!quiet"><SceneDock /></div>
-      <p v-if="!quiet && !noScene && !needsSetup" class="panorama__guide">拖动旋转 · 滚轮缩放 · 点设备调节</p>
+      <!-- 划区相关的底部叠层：常用区域、引导、确认条。宽屏各自绝对定位；划区态改成贴在场景坞上方的纵向堆叠，互不遮挡也不压场景坞。 -->
+      <div class="panorama__zone-ui" :class="{ 'panorama__zone-ui--stack': zoneArmed }">
+        <div v-if="zoneMode && !quiet && savedList.length" class="panorama__saved" aria-label="常用区域">
+          <span v-for="saved in savedList" :key="saved.id" class="panorama__chip">
+            <button type="button" :title="'载入 ' + saved.name" @click="applySavedZone(saved)">{{ saved.name }}</button>
+            <button type="button" class="panorama__chip-x" :aria-label="'删除 ' + saved.name" title="删除"
+              @click.stop="dropSavedZone(saved.id)">×</button>
+          </span>
+        </div>
+        <p v-if="!quiet && !noScene && !needsSetup" class="panorama__guide" :class="{ 'panorama__guide--zone': zoneMode }">
+          <template v-if="zoneMode"><span class="panorama__guide-long">拖出矩形框选区域，或点一下某个房间 · Esc 取消</span><span class="panorama__guide-short">拖出矩形或点房间 · Esc 取消</span></template>
+          <template v-else>拖动旋转 · 滚轮缩放 · 点设备调节</template>
+        </p>
+        <div v-if="zonePending && !quiet" class="panorama__zonebar" role="group" aria-label="划区清扫确认">
+          <strong>清扫范围 {{ zoneScopeLabel }}</strong>
+          <!-- 框到了地板外或全被家具占住时预览会报错，原因直接显示在确认条里。 -->
+          <small v-if="robots.error" role="status">{{ robots.error }}</small>
+          <!-- 框出矩形或点选了房间就能存为常用；默认名称就是范围说明。 -->
+          <template v-if="zonePending">
+            <input v-if="savingZone" ref="zoneNameInput" v-model="zoneName" class="panorama__zone-name"
+              placeholder="常用区域名称" maxlength="24" @keydown.enter.prevent="saveCurrentZone"
+              @keydown.esc.stop.prevent="savingZone = false" />
+            <AppButton v-else size="sm" variant="ghost" @click="revealZoneSave">存为常用</AppButton>
+            <AppButton v-if="savingZone" size="sm" variant="primary" :disabled="!zoneName.trim()" @click="saveCurrentZone">保存</AppButton>
+          </template>
+          <AppButton size="sm" variant="primary" :disabled="!zoneRobot || !!robots.busy" @click="requestCleanZone">
+            {{ pendingZones.length ? '清扫此区域' : '清扫此房间' }}
+          </AppButton>
+          <AppButton size="sm" variant="ghost" @click="cancelZone">取消</AppButton>
+        </div>
+      </div>
     </template>
     <div v-else-if="layout.status === 'error'" class="empty">
       <p role="alert">{{ layout.error }}</p>
@@ -248,7 +501,14 @@ onUnmounted(() => {
         <p v-else class="hint">宽 {{ chosen.item.widthCm }} 厘米 · 高 {{ chosen.item.heightCm }} 厘米</p>
       </div>
     </AppDialog>
-    <CommandDialog v-if="panel === 'command'" @close="close" />
+    <CommandDialog v-if="panel === 'command'" @select="commandTarget = $event" @close="closeCommand" />
+    <AppDialog v-if="zoneConfirming" title="确认开始新清扫" size="compact" @close="zoneConfirming = false">
+      <p>扫地机器人{{ zoneBusyText }}，开始新任务会先结束当前任务。仍要开始？</p>
+      <template #footer>
+        <AppButton @click="zoneConfirming = false">取消</AppButton>
+        <AppButton variant="primary" @click="cleanZone">仍要开始</AppButton>
+      </template>
+    </AppDialog>
   </section>
 </template>
 

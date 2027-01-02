@@ -112,7 +112,7 @@ onMounted(() => { void scenes.load() })
         <p class="hint">{{ locationLabel(layout.floors, devices.devices[action.deviceId]) }}</p>
       </div>
       <span>
-        {{ actionSummary(action) }}
+        {{ actionSummary(action, layout.floors.flatMap(floor => floor.rooms)) }}
         <small v-if="action.delayMs" class="hint">{{ delayLabel(action.delayMs) }}</small>
       </span>
     </div>

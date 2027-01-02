@@ -1,4 +1,4 @@
-import type { RobotState } from './robot'
+import type { RobotStateUpdate } from './robot'
 import type {
   EnvironmentMessage,
   SceneRunMessage,
@@ -60,4 +60,4 @@ export type DeviceEvent =
   | SceneRunMessage
   | EnvironmentMessage
   | TemperatureSessionMessage
-  | { type: 'robot.state'; data: RobotState; at: string }
+  | { type: 'robot.state'; data: RobotStateUpdate; at: string }

@@ -10,20 +10,26 @@ import { StandardMaterial } from '@babylonjs/core/Materials/standardMaterial'
 import { Color3, Color4 } from '@babylonjs/core/Maths/math.color'
 import { Matrix, Vector3 } from '@babylonjs/core/Maths/math.vector'
 import { Mesh } from '@babylonjs/core/Meshes/mesh'
+import { CreateCylinder } from '@babylonjs/core/Meshes/Builders/cylinderBuilder'
+import { CreateTorus } from '@babylonjs/core/Meshes/Builders/torusBuilder'
 import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData'
 import SceneControls from './SceneControls/SceneControls.vue'
+import RobotOverheadLayer from './RobotOverhead/RobotOverheadLayer.vue'
 import { visibleAnchor, type SceneAnchor } from '@/utils/sceneControls'
 import { useMediaQuery } from '@/utils/useMediaQuery'
 import { renderCadence } from './renderCadence'
 import { useDeviceFraming } from './deviceFraming'
 import { modelData } from './models'
 import { slabGeometry, placeTags } from '@/utils/planProjection'
+import { trailRibbon } from '@/utils/trailRibbon'
 import { useCatalogStore } from '@/stores/catalog'
 import { Scene } from '@babylonjs/core/scene'
 import '@babylonjs/core/Culling/ray'
 import AppButton from '@/components/ui/AppButton/AppButton.vue'
 import { deviceSummary } from '@/utils/deviceDisplay'
 import { useDeviceStore } from '@/stores/devices'
+import { useRobotStore } from '@/stores/robots'
+import type { RobotStatus, RobotZone } from '@/types/robot'
 import AppIcon from '@/components/ui/AppIcon/AppIcon.vue'
 import { elementLocation, insideNormal, levelsOf, sceneFrame, selectionFor } from '@/utils/panorama'
 import { floorFinish, floorTexture, softPatch } from './materials'
@@ -55,6 +61,12 @@ const props = defineProps<{
   preview?: boolean
   editor?: boolean
   armedType?: ItemType | null
+  /** 划区清扫：激活时俯视图上的机器人图层接收拖拽，画出矩形后上抛 zoneDrawn。 */
+  zoneActive?: boolean
+  pendingZone?: RobotZone | null
+  /** 待确认的多框划区与点选的房间：图层据此画出全部矩形并高亮房间。 */
+  pendingZones?: RobotZone[] | null
+  pendingRoomIds?: string[] | null
 }>()
 const emit = defineEmits<{
   pick: [target: Selection | null]
@@ -62,6 +74,8 @@ const emit = defineEmits<{
   unavailable: []
   placing: [active: boolean, id?: string]
   'cancel-placement': []
+  zoneDrawn: [zone: RobotZone]
+  roomPicked: [roomId: string]
 }>()
 const apart = ref(true)
 const levels = computed(() => levelsOf(props.floors, apart.value))
@@ -76,6 +90,7 @@ const touchScreen = useMediaQuery('(pointer: coarse)')
 function wake() { cadence.wake(performance.now()) }
 const deviceStore = useDeviceStore()
 const layoutStore = useLayoutStore()
+const robotStore = useRobotStore()
 const catalog = useCatalogStore()
 const { devices } = storeToRefs(deviceStore)
 
@@ -94,6 +109,33 @@ const floorTags = ref<{ id: string; name: string; x: number; y: number }[]>([])
 const textures = new Map<boolean, ReturnType<typeof floorTexture>>()
 const showTags = computed(() => !props.editor && annotations.value && !props.quiet && !props.preview)
 const overhead = ref(false)
+// 俯视时叠一层与平面坐标对齐的机器人图层（厘米）。viewBox 由相机的正交投影反算：相机不动就不变，
+// 机器人移动只靠 store 更新，不逐帧投影。只看一层时才知道机器人属于哪层；层叠全屋视图没有俯视。
+const robotView = ref({ x: 0, y: 0, width: 0, height: 0, unitsPerPx: 1 })
+// 机器人附加图层（按服务端位姿移动模型、充电座、光环、轨迹）只在全景首页显示。
+// 户型编辑页是纯编辑器：机器人只是一件可拖动、可删除的家具，位置来自布局草稿，不能被机器人状态钉回充电座。
+const robotLayer = computed(() => !props.editor)
+const robotFloorId = computed(() => (props.floors.length === 1 ? props.floors[0].id : undefined))
+function updateRobotView(): void {
+  if (!overhead.value || !camera || !canvas.value) return
+  const width = canvas.value.clientWidth, height = canvas.value.clientHeight
+  const viewport = camera.viewport.toGlobal(width, height)
+  const matrix = scene!.getTransformMatrix()
+  const project = (v: Vector3) => Vector3.Project(v, Matrix.IdentityReadOnly, matrix, viewport)
+  const { x, z } = camera.target
+  const origin = project(new Vector3(x, 0, z))
+  // 正交俯视下 +X 向右、+Z 向下：用两个方向各走一米量出「每米多少像素」。
+  const perMetreX = project(new Vector3(x + 1, 0, z)).x - origin.x
+  const perMetreZ = project(new Vector3(x, 0, z + 1)).y - origin.y
+  if (!(perMetreX > 0) || !(perMetreZ > 0)) return
+  const boxWidth = width / perMetreX * 100, boxHeight = height / perMetreZ * 100
+  robotView.value = { x: x * 100 - boxWidth / 2, y: z * 100 - boxHeight / 2, width: boxWidth, height: boxHeight, unitsPerPx: 100 / perMetreX }
+}
+function setOverhead(top: boolean): void {
+  if (stacked.value) return
+  setView(top)
+}
+defineExpose({ setOverhead })
 type DeviceTag = { element: LayoutElement; x: number; y: number; label: string }
 const tags = ref<Array<DeviceTag & { anchorX: number; anchorY: number }>>([])
 const dense = computed(() => !!props.panorama &&
@@ -518,6 +560,7 @@ watch(active, (next, previous) => {
 function projectTags() {
   if (!scene || !camera || !reproject || !canvas.value) return
   reproject = false
+  updateRobotView()
   if (!showTags.value && !showLevels.value && !active.value) return
   const viewport = camera.viewport.toGlobal(canvas.value.clientWidth, canvas.value.clientHeight)
   const matrix = scene.getTransformMatrix()
@@ -807,8 +850,12 @@ function syncScene(): void {
   wallViews.length = 0
   const keep = new Set<string>()
   for (const { floor, lift } of levels.value) syncLevel(keep, floor, lift)
+  // robot- 前缀的充电座与轨迹网格由机器人状态维护，不随布局重建销毁；没有机器人图层时一并清掉。
   for (const id of [...meshes.keys()]) {
-    if (!keep.has(id)) disposeMesh(id)
+    if (keep.has(id)) continue
+    if (id.startsWith('robot-') && robotLayer.value) continue
+    disposeMesh(id)
+    if (id.startsWith('robot-')) robotExtras.delete(id.slice(id.indexOf(':') + 1))
   }
 
   parts.clear()
@@ -823,6 +870,12 @@ function syncScene(): void {
   updateCutaway()
   applyDeviceStates()
   applySelection()
+  // 机器人是附加图层：即使它出错，也不能挡住房间的选择高亮与渲染循环。
+  try {
+    applyRobotStates()
+  } catch {
+    reproject = true
+  }
 }
 
 function applyDeviceStates(): void {
@@ -870,6 +923,101 @@ function applyDeviceStates(): void {
       materials.delete(key)
     }
   }
+}
+
+// 机器人实时位置：布局里的机器人模型跟随服务端位姿移动，充电座留在原位，轨迹按需重建。
+const robotExtras = new Map<string, { trail?: Mesh; count: number; at: number }>()
+const TRAIL_REBUILD_MS = 500
+const TRAIL_WIDTH = .07
+// 本体在全景里只有十来个像素，加一圈按状态着色的光环：清扫绿、暂停灰、回充琥珀、充电蓝、不可达红；待机不显示。
+const HALO_COLOR: Record<RobotStatus, string> = {
+  idle: '', cleaning: '#3E8E63', paused: '#8A94A3', returning: '#B7791F', charging: '#2F6FB0', unreachable: '#C2503F',
+}
+
+function applyRobotStates(): void {
+  if (!scene || !robotLayer.value) return
+  const now = performance.now()
+  const seen = new Set<string>()
+  for (const robot of Object.values(robotStore.states)) {
+    const level = levels.value.find(entry => entry.floor.id === robot.floorId)
+    if (!level) continue
+    seen.add(robot.deviceId)
+    const lift = level.lift
+    const mesh = meshes.get('item:' + robot.itemId)
+    if (mesh) {
+      mesh.position.x = robot.xCm / 100
+      mesh.position.z = robot.yCm / 100
+      mesh.rotation.y = -robot.headingDeg * Math.PI / 180
+      mesh.computeWorldMatrix(true)
+      const contact = meshes.get('contact:' + robot.itemId)
+      if (contact) {
+        contact.position.x = mesh.position.x + .04
+        contact.position.z = mesh.position.z + .045
+      }
+      const haloId = 'robot-halo:' + robot.deviceId
+      let halo = meshes.get(haloId)
+      if (!halo) {
+        halo = CreateTorus(haloId, { diameter: .62, thickness: .07, tessellation: 48 }, scene)
+        halo.rotation.x = Math.PI / 2
+        halo.isPickable = false
+        meshLift.set(halo, lift)
+        meshes.set(haloId, halo)
+      }
+      halo.setEnabled(robot.status !== 'idle')
+      halo.position.set(mesh.position.x, (lift + 1) / 100, mesh.position.z)
+      if (HALO_COLOR[robot.status]) halo.material = materialFor('robot-halo:' + robot.status, HALO_COLOR[robot.status])
+    }
+    if (robot.dockXCm != null && robot.dockYCm != null) {
+      const id = 'robot-dock:' + robot.deviceId
+      let dock = meshes.get(id)
+      if (!dock) {
+        dock = CreateCylinder(id, { diameter: .36, height: .025, tessellation: 24 }, scene)
+        dock.material = materialFor('robot-dock', '#8C7B6B')
+        dock.isPickable = false
+        meshLift.set(dock, lift)
+        meshes.set(id, dock)
+      }
+      dock.position.set(robot.dockXCm / 100, (lift + .4) / 100 + .0125, robot.dockYCm / 100)
+    }
+    const record = robotExtras.get(robot.deviceId) ?? { count: -1, at: 0 }
+    const id = 'robot-trail:' + robot.deviceId
+    // 任务收尾会把轨迹一次清空，而收尾后机器人空闲、不再有状态更新：这次清空若落在节流窗口里被跳过，就永远不会重放，
+    // 轨迹带会一直留到下一次任务。所以轨迹已空时直接释放，不参与节流；只在网格还在时做一次，空闲后的每次同步都不会再碰它。
+    if (!robot.trail.length && record.trail) {
+      disposeMesh(id)
+      record.trail = undefined
+      record.count = 0
+    }
+    if (robot.trail.length !== record.count && now - record.at >= TRAIL_REBUILD_MS) {
+      disposeMesh(id)
+      record.trail = undefined
+      if (robot.trail.length > 1) {
+        // 贴地带状网格而不是线图元：线图元在部分 WebGL 环境里不画，一条像素宽在全景里也看不清。
+        const ribbon = new Mesh(id, scene)
+        const vertices = new VertexData()
+        Object.assign(vertices, trailRibbon(robot.trail, TRAIL_WIDTH, (lift + 1.2) / 100))
+        vertices.applyToMesh(ribbon)
+        ribbon.material = materialFor('robot-trail', '#347557')
+        ribbon.material.backFaceCulling = true
+        ribbon.isPickable = false
+        meshLift.set(ribbon, lift)
+        meshes.set(id, ribbon)
+        record.trail = ribbon
+      }
+      record.count = robot.trail.length
+      record.at = now
+    }
+    robotExtras.set(robot.deviceId, record)
+  }
+  for (const id of [...meshes.keys()]) {
+    if (!id.startsWith('robot-')) continue
+    if (!seen.has(id.slice(id.indexOf(':') + 1))) {
+      disposeMesh(id)
+      robotExtras.delete(id.slice(id.indexOf(':') + 1))
+    }
+  }
+  reproject = true
+  wake()
 }
 
 let hovered: Selection | undefined
@@ -941,9 +1089,14 @@ watch(footprintKey, () => {
 })
 watch(unavailable, value => { if (value) emit('unavailable') })
 watch(devices, applyDeviceStates, { deep: true })
+watch(() => robotStore.states, applyRobotStates, { deep: true })
 
 onMounted(() => {
   if (!canvas.value) return
+  if (robotLayer.value) {
+    robotStore.subscribe()
+    void robotStore.load()
+  }
   window.addEventListener('keydown', dismiss)
   document.addEventListener('visibilitychange', wake)
   try {
@@ -1084,6 +1237,11 @@ onUnmounted(() => {
 <template>
   <div :class="['plan-3d', { 'plan-3d--panorama': panorama, 'plan-3d--active': !!active }]">
     <canvas ref="canvas" @keydown="wake" @pointerleave="hover()" @contextmenu.prevent="props.editor && cancelPlacement()" tabindex="0" aria-label="户型三维视图"></canvas>
+    <RobotOverheadLayer v-if="robotLayer && overhead && !quiet && !preview && robotView.width" :view-box="robotView" :units-per-px="robotView.unitsPerPx"
+      :floor-id="robotFloorId" :zone-active="!!zoneActive" :pending-zone="pendingZone ?? null"
+      :pending-zones="pendingZones ?? null" :pending-room-ids="pendingRoomIds ?? null"
+      @zone-drawn="zone => emit('zoneDrawn', zone)"
+      @room-picked="id => emit('roomPicked', id)" />
     <div v-if="unavailable" class="plan-3d__fallback">
       <slot name="fallback"><p>三维视图暂时不可用，仍可切回二维视图。</p></slot>
     </div>

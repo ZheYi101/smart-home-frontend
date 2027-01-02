@@ -15,7 +15,7 @@ const { starterPlan } = await moduleFor('utils/starterPlan')
 const { useDrawing } = await moduleFor('pages/PlanPage/Plan2D/useDrawing')
 const { backdropTap } = await moduleFor('components/ui/AppDialog/backdrop')
 const { touchViewport } = await moduleFor('pages/PlanPage/Plan2D/touchViewport')
-const { delayLabel } = await moduleFor('components/scenes/sceneLabels')
+const { delayLabel, actionSummary, sceneActionLabels, ROBOT_ACTIONS, ROBOT_TYPE_ID, robotActionLabels } = await moduleFor('components/scenes/sceneLabels')
 const { useSceneControls } = await moduleFor('components/scenes/useSceneControls')
 const { useLayoutStore } = await moduleFor('stores/layout')
 const { useDeviceStore } = await moduleFor('stores/devices')
@@ -42,6 +42,12 @@ const { mergeWalls } = await moduleFor('utils/wallMerge')
 const { openingFromDrag, openingFromResize, MIN_OPENING_WIDTH_CM } = await moduleFor('utils/openings')
 const { polygonArea } = await moduleFor('utils/geometry')
 const { levelsOf, locationLabel, sceneFrame, insideNormal } = await moduleFor('utils/panorama')
+const { TRAIL_LIMIT, ROBOT_STATUS_TEXT } = await moduleFor('types/robot')
+const {
+  mergeRobotState, atDock, robotActions, actionHint, scopeLabel, toggleRoom, scopeIsEmpty, taskActive, areaM2, formatDuration,
+  polylinePoints, zoneFromPoints, zoneLabel,
+} = await moduleFor('utils/robotOverlay')
+const { trailRibbon } = await moduleFor('utils/trailRibbon')
 
 const { cornersIssue, rectifyPixels } = await moduleFor('utils/vision/perspective')
 const { detectLinePlan } = await moduleFor('utils/vision/linePlan')
@@ -399,6 +405,57 @@ test('门锁和开门指令标记为二次确认，未授权的能力不可下�
   assert.equal(parse('上锁智能门').sensitive, false)
   caps[0].writable = false
   assert.throws(() => parse('解锁智能门'))
+})
+
+test('中文指令控制扫地机器人，设备名、房间与整层说法均可解析', () => {
+  const level = floor()
+  level.rooms[0].name = '客厅'
+  level.rooms[1].name = '卧室'
+  const robot = { deviceId: 'r1', roomId: '乙', floorId: 'f', typeId: 'builtin.robot_vacuum', name: '扫地机器人' }
+  const light = { deviceId: 'l1', roomId: '甲', floorId: 'f', typeId: 'builtin.light', name: '智能灯' }
+  const types = new Map([['builtin.light', { capabilities: [{ key: 'power', valueType: 'boolean', writable: true }] }]])
+  const parse = text => parseCommand(text, [robot, light], [level], types)
+  const start = parse('扫地机器人开始打扫')[0]
+  assert.equal(start.key, 'robot')
+  assert.equal(start.value, 'start')
+  assert.deepEqual(start.scope, { roomIds: [] })
+  assert.equal(start.sensitive, false)
+  assert.equal(start.description, '开始清扫（整层）')
+  assert.equal(parse('开始打扫扫地机器人')[0].value, 'start')
+  assert.equal(parse('扫地机器人回充')[0].value, 'dock')
+  assert.equal(parse('扫地机器人回充')[0].description, '返回充电座')
+  assert.equal(parse('扫地机暂停')[0].value, 'pause')
+  const bedroom = parse('打扫卧室')[0]
+  assert.equal(bedroom.device.deviceId, 'r1')
+  assert.equal(bedroom.value, 'start')
+  assert.deepEqual(bedroom.scope, { roomIds: ['乙'] })
+  assert.equal(bedroom.location, '一层 · 卧室')
+  assert.equal(parse('扫一下卧室')[0].scope.roomIds[0], '乙')
+  // 点了名再说房间：范围是这间房，机器人就是点到的那台。
+  const named = parse('扫地机器人打扫卧室')[0]
+  assert.equal(named.device.deviceId, 'r1')
+  assert.equal(named.value, 'start')
+  assert.deepEqual(named.scope, { roomIds: ['乙'] })
+  assert.equal(named.description, '开始清扫（卧室）')
+  assert.equal(parse('扫地机扫一下卧室')[0].scope.roomIds[0], '乙')
+  const whole = parse('开始打扫')[0]
+  assert.equal(whole.value, 'start')
+  assert.deepEqual(whole.scope, { roomIds: [] })
+  assert.equal(parse('暂停清扫')[0].value, 'pause')
+  assert.equal(parse('继续打扫')[0].value, 'resume')
+  assert.equal(parse('回去充电')[0].value, 'dock')
+  const upstairs = { ...floor(), id: 'g', name: '二层', rooms: [room('丙', 0, 800)] }
+  upstairs.rooms[0].name = '书房'
+  assert.throws(() => parseCommand('打扫书房', [robot], [level, upstairs], types), /这个楼层没有扫地机器人/)
+  assert.throws(() => parseCommand('扫地机器人打扫书房', [robot], [level, upstairs], types), /这个楼层没有扫地机器人/)
+  assert.throws(() => parseCommand('打扫卧室', [robot, { ...robot, deviceId: 'r2' }], [level], types), /这个楼层有多台扫地机器人/)
+  assert.throws(() => parseCommand('开始打扫', [light], [level], types), /家里没有扫地机器人/)
+  assert.throws(() => parseCommand('开始打扫', [robot, { ...robot, deviceId: 'r2' }], [level], types), /有多台扫地机器人/)
+  assert.throws(() => parse('打扫厨房'), /没有找到叫“厨房”的房间/)
+  assert.throws(() => parse('扫地机器人打扫厨房'), /没有找到叫“厨房”的房间/)
+  assert.equal(parse('打开客厅灯')[0].key, 'power')
+  assert.equal(parse('打开客厅灯')[0].value, true)
+  assert.equal(parse('打开客厅灯')[0].device.deviceId, 'l1')
 })
 
 
@@ -1373,6 +1430,9 @@ test('空调除湿和送风不展示无效的目标温度，异常开锁状态�
   assert.equal(display('fan'), '开 · 送风')
   assert.equal(display('cool'), '开 · 制冷25°C')
   assert.equal(deviceSummary({ online: true, values: { power: true, batteryPercent: 87.6 } }), '开 · 电量 88%')
+  // 机器人的标签写任务状态而不是「开 / 关」。
+  assert.equal(deviceSummary({ online: true, typeId: 'builtin.robot_vacuum', values: { power: true, status: 'cleaning', batteryPercent: 86.2 } }), '清扫中 · 电量 86%')
+  assert.equal(deviceSummary({ online: true, typeId: 'builtin.robot_vacuum', values: { power: false, status: 'idle', batteryPercent: 100 } }), '待机 · 电量 100%')
   assert.equal(valueLabel({ key: 'batteryPercent', unit: '%' }, 87.6), '88%')
   assert.equal(valueLabel({ key: 'status' }, 'cleaning'), '清扫中')
   assert.equal(interlock('locked', { locked: true, opening: 10 }), '')
@@ -1713,4 +1773,223 @@ test('删除房间仅在房间没有关联物品、门窗和设备时允许', ()
   store.removeRoom('甲')
   assert.equal(store.rooms.length, 1)
   assert.equal(store.rooms[0].id, '乙')
+})
+
+test('机器人增量事件合并：缺省字段沿用旧值，轨迹按 trailAppend 追加并截断，旧版本丢弃', () => {
+  const base = {
+    deviceId: 'r1', itemId: 'i', floorId: 'f', name: '机器人', xCm: 100, yCm: 200, dockXCm: 100, dockYCm: 200,
+    headingDeg: 0, batteryPercent: 100, status: 'cleaning', coveragePercent: 0, coveredCells: 0, totalCells: 100,
+    scope: null, path: [{ xCm: 100, yCm: 200 }, { xCm: 125, yCm: 200 }],
+    trail: [{ xCm: 100, yCm: 200, headingDeg: 0, at: 't' }], message: '', version: 3, updatedAt: 't',
+  }
+  const delta = mergeRobotState(base, {
+    deviceId: 'r1', version: 3, xCm: 120, batteryPercent: 99.8,
+    trailAppend: [{ xCm: 120, yCm: 200, headingDeg: 0, at: 't2' }],
+  })
+  assert.equal(delta.xCm, 120)
+  assert.equal(delta.batteryPercent, 99.8)
+  assert.equal(delta.path, base.path)
+  assert.equal(delta.yCm, 200)
+  assert.equal(delta.trail.length, 2)
+  assert.equal(delta.trailAppend, undefined)
+  const full = mergeRobotState(delta, { ...base, version: 4, xCm: 50, trail: [] })
+  assert.equal(full.xCm, 50)
+  assert.equal(full.trail.length, 0)
+  assert.equal(mergeRobotState(full, { deviceId: 'r1', version: 2, xCm: 999 }), full)
+  const long = { ...base, trail: Array.from({ length: TRAIL_LIMIT }, (_, i) => ({ xCm: i, yCm: 0, headingDeg: 0, at: 't' })) }
+  const capped = mergeRobotState(long, { deviceId: 'r1', version: 3, trailAppend: [{ xCm: 1, yCm: 1, headingDeg: 0, at: 't' }] })
+  assert.equal(capped.trail.length, TRAIL_LIMIT)
+  assert.equal(capped.trail.at(-1).xCm, 1)
+  assert.equal(mergeRobotState(undefined, { ...base, version: 1 }).name, '机器人')
+  assert.deepEqual(Object.keys(ROBOT_STATUS_TEXT).sort(), ['charging', 'cleaning', 'idle', 'paused', 'returning', 'unreachable'])
+  assert.equal(valueLabel({ key: 'status', unit: '' }, 'unreachable'), ROBOT_STATUS_TEXT.unreachable)
+})
+
+test('面板按钮规则随状态、在线与电量变化，禁用时给出原因', () => {
+  const docked = { status: 'idle', batteryPercent: 100, xCm: 110, yCm: 640, dockXCm: 110, dockYCm: 640 }
+  assert.equal(atDock(docked), true)
+  assert.deepEqual(robotActions(docked, true), { start: 'ready', pause: 'hidden', resume: 'hidden', stop: 'hidden', dock: 'disabled', suction: 'hidden' })
+  assert.equal(actionHint(docked, 'dock', true), '电量充足，无需回充')
+  assert.equal(robotActions({ ...docked, status: 'idle', batteryPercent: 10 }, true).start, 'disabled')
+  assert.match(actionHint({ ...docked, batteryPercent: 10 }, 'start', true), /15%/)
+  assert.equal(robotActions(docked, false).start, 'disabled')
+  assert.equal(actionHint(docked, 'start', false), '设备离线')
+  assert.deepEqual(robotActions({ ...docked, status: 'cleaning', batteryPercent: 60 }, true),
+    { start: 'hidden', pause: 'ready', resume: 'hidden', stop: 'ready', dock: 'ready', suction: 'hidden' })
+  assert.equal(robotActions({ ...docked, status: 'paused', xCm: 300 }, false).resume, 'disabled')
+  assert.equal(robotActions({ ...docked, status: 'charging', xCm: 110 }, true).dock, 'disabled')
+  assert.equal(robotActions({ ...docked, status: 'charging', xCm: 110 }, true).stop, 'ready')
+  // 回充途中（含扫完自动回座）已经在回去了，再点回充没有意义；提示说明原因。
+  assert.equal(robotActions({ ...docked, status: 'returning', xCm: 300 }, true).dock, 'disabled')
+  assert.equal(actionHint({ ...docked, status: 'returning' }, 'dock', true), '正在返回充电座')
+  assert.equal(robotActions({ ...docked, status: 'unreachable', xCm: 300 }, true).start, 'ready')
+  // 成员账号：所有操作按钮禁用并说明原因，不再等到后端 403。
+  assert.equal(robotActions(docked, true, false).start, 'disabled')
+  assert.equal(actionHint(docked, 'start', true, false), '只有住宅所有者能操作机器人')
+  const running = { ...docked, status: 'cleaning', batteryPercent: 60, xCm: 300 }
+  assert.deepEqual(robotActions(running, true, false),
+    { start: 'hidden', pause: 'disabled', resume: 'hidden', stop: 'disabled', dock: 'disabled', suction: 'hidden' })
+  assert.equal(robotActions(running, true, false).pause, 'disabled')
+})
+
+test('三维轨迹带：每点向两侧扩半宽，拐角不翻面，三角形从上方看为正面，重复点被去掉', () => {
+  const trail = [
+    { xCm: 0, yCm: 0, headingDeg: 0, at: 't' },
+    { xCm: 100, yCm: 0, headingDeg: 0, at: 't' },
+    { xCm: 100, yCm: 0, headingDeg: 90, at: 't' },   // 与上一点重合：tick 末位置与转折点重合时的真实数据
+    { xCm: 100, yCm: 100, headingDeg: 90, at: 't' },
+  ]
+  const { positions, normals, indices } = trailRibbon(trail, 0.1, 0.012)
+  // 重复点被去掉后是 3 个点、2 个四边形。
+  assert.equal(positions.length, 3 * 2 * 3)
+  assert.ok(positions.every(Number.isFinite), '重复点不应产生 NaN')
+  assert.equal(normals.length, positions.length)
+  assert.ok(normals.every((value, i) => (i % 3 === 1 ? value === 1 : value === 0)))
+  assert.equal(indices.length, 2 * 2 * 3)
+  // 沿 +x 行进：左法向 (-dz, dx) 落在 +z 一侧，所以点 0 的两个顶点分别在 z=+0.05 与 z=-0.05。
+  assert.deepEqual([...positions.slice(0, 6)].map(v => +v.toFixed(3)), [0, 0.012, 0.05, 0, 0.012, -0.05])
+  // 拐角点 (1, 0)：角平分线按 1/cos(θ/2) 放大会宽，拐角顶点沿前后两段法向的投影都仍是半宽 0.05，
+  // 这样带子在拐角两侧的垂直宽度不变（90° 拐角时顶点到拐角的距离是 0.05/cos45° ≈ 0.0707）。
+  const corner = positions.slice(6, 12)
+  const cornerLeft = [corner[0] - 1, corner[2]], cornerRight = [corner[3] - 1, corner[5]]
+  const beforeNormal = [0, 1], afterNormal = [-1, 0]   // 沿 +x 段的左法向是 +z，沿 +z 段的左法向是 -x
+  for (const normal of [beforeNormal, afterNormal]) {
+    assert.ok(Math.abs(cornerLeft[0] * normal[0] + cornerLeft[1] * normal[1] - 0.05) < 1e-9, '拐角左顶点沿两段法向的投影应等于半宽')
+    assert.ok(Math.abs(cornerRight[0] * normal[0] + cornerRight[1] * normal[1] + 0.05) < 1e-9, '拐角右顶点沿两段法向的投影应等于负半宽')
+  }
+  // 每个三角形从上方看都是正面：在 xz 平面上按 (a,b,c) 的叉积为正——这是在 Babylon 里开启背面剔除时实测可见的绕序。
+  const tri = (i, j, k) => {
+    const ax = positions[i * 3], az = positions[i * 3 + 2], bx = positions[j * 3], bz = positions[j * 3 + 2], cx = positions[k * 3], cz = positions[k * 3 + 2]
+    return (bx - ax) * (cz - az) - (bz - az) * (cx - ax)
+  }
+  for (let t = 0; t < indices.length; t += 3) assert.ok(tri(indices[t], indices[t + 1], indices[t + 2]) > 0, `三角形 ${t / 3} 绕序应为从上方看的正面`)
+  assert.deepEqual(trailRibbon([], 0.1, 0), { positions: [], normals: [], indices: [] })
+  assert.deepEqual(trailRibbon(trail.slice(0, 1), 0.1, 0), { positions: [], normals: [], indices: [] })
+  assert.deepEqual(trailRibbon([trail[0], { ...trail[0] }], 0.1, 0), { positions: [], normals: [], indices: [] })
+})
+
+test('三维轨迹带：八邻域规划出的 45° 斜行与直行相接时，拐角同样等宽、不翻面', () => {
+  const trail = [
+    { xCm: 0, yCm: 0, headingDeg: 45, at: 't' },
+    { xCm: 100, yCm: 100, headingDeg: 45, at: 't' },
+    { xCm: 200, yCm: 100, headingDeg: 0, at: 't' },
+    { xCm: 200, yCm: 0, headingDeg: -90, at: 't' },
+  ]
+  const { positions, indices } = trailRibbon(trail, 0.1, 0.012)
+  assert.equal(positions.length, 4 * 2 * 3)
+  assert.ok(positions.every(Number.isFinite))
+  const leftNormal = (a, b) => {
+    const dx = b.xCm - a.xCm, dz = b.yCm - a.yCm, length = Math.hypot(dx, dz)
+    return [-dz / length, dx / length]
+  }
+  // 每个拐角的一对顶点沿前后两段法向的投影都仍是 ±半宽：斜行接入直行不会变窄或翻面。
+  for (let i = 1; i < trail.length - 1; i++) {
+    const left = [positions[i * 6] - trail[i].xCm / 100, positions[i * 6 + 2] - trail[i].yCm / 100]
+    const right = [positions[i * 6 + 3] - trail[i].xCm / 100, positions[i * 6 + 5] - trail[i].yCm / 100]
+    for (const normal of [leftNormal(trail[i - 1], trail[i]), leftNormal(trail[i], trail[i + 1])]) {
+      assert.ok(Math.abs(left[0] * normal[0] + left[1] * normal[1] - 0.05) < 1e-9, `拐角 ${i} 左顶点`)
+      assert.ok(Math.abs(right[0] * normal[0] + right[1] * normal[1] + 0.05) < 1e-9, `拐角 ${i} 右顶点`)
+    }
+  }
+  const tri = (i, j, k) => {
+    const ax = positions[i * 3], az = positions[i * 3 + 2], bx = positions[j * 3], bz = positions[j * 3 + 2], cx = positions[k * 3], cz = positions[k * 3 + 2]
+    return (bx - ax) * (cz - az) - (bz - az) * (cx - ax)
+  }
+  for (let t = 0; t < indices.length; t += 3) assert.ok(tri(indices[t], indices[t + 1], indices[t + 2]) > 0, `三角形 ${t / 3} 绕序应为从上方看的正面`)
+})
+
+test('清扫范围：整层、房间名与划区尺寸的文案，房间切换', () => {
+  const rooms = [{ id: 'living', name: '客厅' }, { id: 'bed', name: '卧室' }]
+  assert.equal(scopeIsEmpty(null), true)
+  assert.equal(scopeIsEmpty({ roomIds: [] }), true)
+  assert.equal(scopeLabel(null, rooms), '整层')
+  assert.equal(scopeLabel({ roomIds: ['bed', 'living'] }, rooms), '卧室、客厅')
+  assert.equal(scopeLabel({ roomIds: ['ghost'] }, rooms), '1 个房间')
+  assert.equal(scopeLabel({ zone: { xCm: 0, yCm: 0, widthCm: 200, depthCm: 150 } }, rooms), '划区 2×1.5 m')
+  assert.equal(scopeIsEmpty({ zone: { xCm: 0, yCm: 0, widthCm: 200, depthCm: 150 } }), false)
+  assert.deepEqual(toggleRoom(null, 'bed'), { roomIds: ['bed'] })
+  assert.deepEqual(toggleRoom({ roomIds: ['bed'] }, 'bed'), { roomIds: [] })
+  assert.deepEqual(toggleRoom({ roomIds: ['bed'] }, 'living'), { roomIds: ['bed', 'living'] })
+  assert.deepEqual(toggleRoom({ zone: { xCm: 0, yCm: 0, widthCm: 10, depthCm: 10 } }, 'bed'), { roomIds: ['bed'] })
+})
+
+test('任务进行中的状态才算运行中；格数按边长换算面积；秒数格式化为 m:ss', () => {
+  assert.deepEqual(
+    ['idle', 'cleaning', 'paused', 'returning', 'charging', 'unreachable', undefined].map(taskActive),
+    [false, true, true, true, true, false, false])
+  // 参考户型 763 格、25 cm 栅格 ≈ 47.7 m²；边长不同面积随之变化。
+  assert.equal(areaM2(763), 47.7)
+  assert.equal(areaM2(0), 0)
+  assert.equal(areaM2(100, 50), 25)
+  assert.equal(formatDuration(0), '0:00')
+  assert.equal(formatDuration(8.6), '0:08')
+  assert.equal(formatDuration(65), '1:05')
+  assert.equal(formatDuration(3905), '65:05')
+  assert.equal(formatDuration(-3), '0:00')
+  assert.equal(formatDuration(Number.NaN), '0:00')
+})
+
+test('俯视图层：点列按数组引用缓存拼接；划区由两点归一化，点击不算划区', () => {
+  const points = [{ xCm: 12.5, yCm: 0 }, { xCm: 100, yCm: 37.5 }]
+  assert.equal(polylinePoints(points), '12.5,0 100,37.5')
+  assert.equal(polylinePoints(undefined), '')
+  assert.equal(polylinePoints([]), '')
+  // 同一引用命中缓存（调用方不改数组，store 每次都给新数组）；新引用才重新拼接。
+  points.push({ xCm: 7, yCm: 7 })
+  assert.equal(polylinePoints(points), '12.5,0 100,37.5')
+  assert.equal(polylinePoints([...points]), '12.5,0 100,37.5 7,7')
+  // 反向拖拽（右下 → 左上）归一化为左上角原点的矩形。
+  assert.deepEqual(zoneFromPoints({ xCm: 450.4, yCm: 300 }, { xCm: 150, yCm: 120.6 }),
+    { xCm: 150, yCm: 121, widthCm: 300, depthCm: 179 })
+  // 很细的一条按最小边长补成一格宽；长宽都不够视为点击，返回 null。
+  assert.deepEqual(zoneFromPoints({ xCm: 0, yCm: 0 }, { xCm: 120, yCm: 10 }), { xCm: 0, yCm: 0, widthCm: 120, depthCm: 25 })
+  assert.equal(zoneFromPoints({ xCm: 100, yCm: 100 }, { xCm: 110, yCm: 112 }), null)
+  // 拖动中的草框不设最小尺寸。
+  assert.deepEqual(zoneFromPoints({ xCm: 100, yCm: 100 }, { xCm: 110, yCm: 112 }, 0), { xCm: 100, yCm: 100, widthCm: 10, depthCm: 12 })
+  assert.equal(zoneLabel({ xCm: 0, yCm: 0, widthCm: 300, depthCm: 267 }), '划区 3×2.7 m')
+})
+
+test('场景动作摘要：机器人指令带中文指令名与清扫范围', () => {
+  const rooms = [{ id: 'r1', name: '卧室' }, { id: 'r2', name: '客厅' }]
+  const start = roomIds => ({ actionType: 'robot_command', capability: 'start', parameters: { roomIds } })
+  // 不选房间即整层；roomIds 缺省同样按整层展示。
+  assert.equal(actionSummary({ actionType: 'robot_command', capability: 'start', parameters: {} }), '开始清扫 · 整层')
+  assert.equal(actionSummary(start(undefined)), '开始清扫 · 整层')
+  assert.equal(actionSummary(start([])), '开始清扫 · 整层')
+  assert.equal(actionSummary(start(['r1', 'r2']), rooms), '开始清扫 · 卧室、客厅')
+  // 陌生房间 id 退回到数量：布局已加载时说明这些房间已经不在了；布局还没出来（没有房间表）时只说数量，不能冤枉房间。
+  assert.equal(actionSummary(start(['x1', 'x2']), rooms), '开始清扫 · 2 个已不在的房间')
+  assert.equal(actionSummary(start(['x1', 'x2'])), '开始清扫 · 2 个房间')
+  assert.equal(actionSummary(start(['x1', 'x2']), []), '开始清扫 · 2 个房间')
+  assert.equal(actionSummary(start(['r1', 'x9']), rooms), '开始清扫 · 卧室、1 个已不在的房间')
+  // 划区按块数说，可以和房间同时出现。
+  const zones = [{ xCm: 0, yCm: 0, widthCm: 100, depthCm: 100 }]
+  assert.equal(actionSummary({ actionType: 'robot_command', capability: 'start', parameters: { zones } }), '开始清扫 · 划区 1 处')
+  assert.equal(actionSummary({ actionType: 'robot_command', capability: 'start', parameters: { roomIds: ['r1'], zones } }, rooms), '开始清扫 · 卧室、划区 1 处')
+  assert.equal(actionSummary(start(['r1']), rooms), '开始清扫 · 卧室')
+  // 非开始指令没有清扫范围。
+  assert.equal(actionSummary({ actionType: 'robot_command', capability: 'dock', parameters: {} }), '回充')
+  assert.equal(actionSummary({ actionType: 'robot_command', capability: 'pause', parameters: {} }), '暂停清扫')
+  // 未知指令退回到原始 capability 文案。
+  assert.equal(actionSummary({ actionType: 'robot_command', capability: 'fly', parameters: {} }), 'fly')
+  // 动作类型名与场景编辑器下拉一致（卡片、时间线、场景坞不另起名字）。
+  assert.equal(sceneActionLabels.robot_command, '机器人指令')
+  assert.equal(sceneActionLabels.device_command, '设备命令')
+  assert.deepEqual([...ROBOT_ACTIONS], ['start', 'pause', 'resume', 'stop', 'dock'])
+  assert.equal(ROBOT_TYPE_ID, 'builtin.robot_vacuum')
+  assert.equal(robotActionLabels.resume, '继续清扫')
+  assert.equal(robotActionLabels.stop, '停止清扫')
+})
+
+test('离家补全忽略扫地机器人：它没有可写能力，不能进设备命令或温控场景', () => {
+  const devices = [
+    { deviceId: 'r', typeId: 'builtin.robot_vacuum' },
+    { deviceId: 'l', typeId: 'builtin.light' },
+    { deviceId: 'a', typeId: 'builtin.air_conditioner' },
+  ]
+  const missing = missingAwayDevices(devices, [])
+  assert.deepEqual(missing.map(d => d.deviceId), ['l', 'a'])
+  // 全是机器人时没有建议，也就不会有人对机器人调用 awayTarget。
+  assert.deepEqual(missingAwayDevices([{ deviceId: 'r', typeId: 'builtin.robot_vacuum' }], [])
+    .map(d => d.deviceId), [])
 })

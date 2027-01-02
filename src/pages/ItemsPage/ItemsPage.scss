@@ -29,6 +29,13 @@
     p { margin-bottom: 8px; overflow-wrap: anywhere; }
     svg { flex-shrink: 0; }
   }
+  // 机器人不在物品页操作：一句话说明 + 去首页的链接。
+  &__robot {
+    display: grid;
+    gap: 8px;
+    margin-bottom: 12px;
+    a { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; }
+  }
   &__table {
     width: 100%;
     border-collapse: collapse;

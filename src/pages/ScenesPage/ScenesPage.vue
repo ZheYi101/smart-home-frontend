@@ -12,7 +12,7 @@ import AppButton from '@/components/ui/AppButton/AppButton.vue'
 import { useCatalogStore } from '@/stores/catalog'
 import { useLayoutStore } from '@/stores/layout'
 import { useSceneStore } from '@/stores/scenes'
-import type { Scene, SceneKind } from '@/types/scene'
+import type { Scene, SceneAction, SceneKind } from '@/types/scene'
 import RoomEnvironment from '@/components/scenes/RoomEnvironment/RoomEnvironment.vue'
 import RunTimeline from '@/components/scenes/RunTimeline/RunTimeline.vue'
 import SceneEditor from './SceneEditor/SceneEditor.vue'
@@ -102,6 +102,12 @@ function sessionMode(session: { mode: 'cool' | 'heat' }): string {
   return modeLabels[session.mode] ?? session.mode
 }
 
+// 卡片左侧已经有动作类型名；摘要与它相同（如不带关机的“停止温控”）时不再重复显示。
+function actionValue(action: SceneAction): string {
+  const summary = actionSummary(action, rooms.value)
+  return summary === sceneActionLabels[action.actionType] ? '' : summary
+}
+
 function formatTime(value?: string | null): string {
   if (!value) return ''
   const date = new Date(value)
@@ -164,7 +170,7 @@ onMounted(() => {
             <li v-for="action in scene.actions" :key="action.position">
               <span>{{ sceneActionLabels[action.actionType] }}</span>
               <span class="hint">{{ locationLabel(layoutStore.floors, devices.devices[action.deviceId]) }} {{ action.deviceName ?? devices.devices[action.deviceId]?.name ?? '设备已移除' }}</span>
-              <span class="scenes__action-value">{{ actionSummary(action) }}</span>
+              <span v-if="actionValue(action)" class="scenes__action-value">{{ actionValue(action) }}</span>
               <span v-if="action.delayMs" class="pill">{{ delayLabel(action.delayMs) }}</span>
             </li>
             <li v-if="!scene.actions.length" class="hint">尚未配置动作。</li>
@@ -212,6 +218,10 @@ onMounted(() => {
               <option v-for="entry in orderedScenes" :key="entry.id" :value="entry.id">{{ entry.name }}</option>
             </select>
             <RunTimeline :run="selectedRun" />
+            <!-- 机器人指令一接受就算步骤成功，机器人还在首页继续扫：入口不只在运行中显示。 -->
+            <p v-if="selectedRun" class="scenes__watch">
+              <RouterLink class="scenes__watch-link" :to="{ name: 'home' }">到全景首页观看</RouterLink>
+            </p>
           </div>
         </section>
 

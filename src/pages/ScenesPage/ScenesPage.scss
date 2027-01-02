@@ -92,6 +92,10 @@
 
   &__panel-body.scenes__environment { max-height: none; overflow: visible; }
 
+  // 运行详情里的小链接：执行中的场景可以到全景首页围观机器人。
+  &__watch { margin: 10px 12px 2px; }
+  &__watch-link { font-size: 12px; }
+
   &__sessions {
     display: flex;
     flex-direction: column;
