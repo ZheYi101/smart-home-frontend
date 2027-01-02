@@ -4,7 +4,6 @@ import { touchViewport, type ViewBox } from './touchViewport'
 import { storeToRefs } from 'pinia'
 import { useSessionStore } from '@/stores/session'
 import { useLayoutStore } from '@/stores/layout'
-import { useRobotStore } from '@/stores/robots'
 import type { Doorway, Point, Wall, WindowElement } from '@/types/layout'
 import {
   boxFootprint,
@@ -22,9 +21,6 @@ import type { Trace } from '@/types/vision'
 import type { EditorTool } from '../types'
 import AppButton from '@/components/ui/AppButton/AppButton.vue'
 import { useDrawing } from './useDrawing'
-import RobotLayer from './RobotLayer.vue'
-import RobotZoneLayer from './RobotZoneLayer.vue'
-import type { RobotZone } from '@/types/robot'
 import { GRID_CM } from '@/utils/drawing'
 import { MIN_OPENING_WIDTH_CM, openingFromDrag, openingFromResize } from '@/utils/openings'
 
@@ -34,19 +30,9 @@ const props = defineProps<{
   withWalls: boolean
   autoRooms: boolean
   trace?: Trace
-  /** 划区清扫模式：激活时画布只接收框选手势。 */
-  zoneMode?: boolean
-  /** 已画出、等待确认的清扫区域。 */
-  pendingZone?: RobotZone | null
 }>()
 
-const emit = defineEmits<{
-  status: [message: string]
-  finish: []
-  outerWalls: []
-  zoneDrawn: [zone: RobotZone]
-  zoneCancel: []
-}>()
+const emit = defineEmits<{ status: [message: string]; finish: []; outerWalls: [] }>()
 
 const SNAP_PX = 10
 const WALL_SNAP_PX = 26
@@ -66,7 +52,6 @@ type DragState =
 
 const session = useSessionStore()
 const store = useLayoutStore()
-const robotStore = useRobotStore()
 const { boundary, rooms, walls, doorways, windows, items, selection } = storeToRefs(store)
 
 const svg = ref<SVGSVGElement | null>(null)
@@ -278,7 +263,7 @@ const touch = touchViewport(viewBox, toWorld, cmPerPixel, () => {
 })
 
 function captureTouch(event: PointerEvent) {
-  if (event.pointerType !== 'touch' || props.zoneMode) return
+  if (event.pointerType !== 'touch') return
   svg.value?.setPointerCapture(event.pointerId)
   if (touch.down(event)) event.stopPropagation()
 }
@@ -637,8 +622,6 @@ watch(() => props.tool, () => {
 
 onMounted(() => {
   fitView()
-  robotStore.subscribe()
-  void robotStore.load()
   resize = new ResizeObserver(([entry]) => {
     if (entry.contentRect.width > 0 && entry.contentRect.height > 0) canvasSize.value = entry.contentRect
   })
@@ -780,9 +763,6 @@ defineExpose({ fitView, zoom, unfinished, hasOpeningDraft: computed(() => !!open
         {{ shape.label }}
       </text>
 
-      <!-- 清扫机器人：在家具与标签之上、选择手柄与草稿之下，不接收指针事件。 -->
-      <RobotLayer :text-size="textSize" />
-
       <g v-if="session.admin && tool === 'select'">
         <circle
           v-for="(point, index) in wallNodes"
@@ -830,11 +810,6 @@ defineExpose({ fitView, zoom, unfinished, hasOpeningDraft: computed(() => !!open
           class="plan2d__handle plan2d__handle--opening"
           @pointerdown="startOpeningResize($event, selectedOpening!.elementKind, selectedOpening!.id, handle.side)" />
       </g>
-
-      <!-- 划区清扫：只在激活时铺满画布接收指针，位于所有编辑图层之上。 -->
-      <RobotZoneLayer v-if="zoneMode || pendingZone" :active="!!zoneMode" :view-box="viewBox" :text-size="textSize"
-        :pending="pendingZone ?? null" :to-world="toWorld"
-        @drawn="zone => emit('zoneDrawn', zone)" @cancel="emit('zoneCancel')" />
 
     </svg>
 

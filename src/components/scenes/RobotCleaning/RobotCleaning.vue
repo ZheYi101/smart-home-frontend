@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import AppButton from '@/components/ui/AppButton/AppButton.vue'
 import AppIcon from '@/components/ui/AppIcon/AppIcon.vue'
 import { useDeviceStore } from '@/stores/devices'
@@ -9,10 +9,13 @@ import { useRobotStore } from '@/stores/robots'
 import type { RobotAction, RobotScope, RobotState } from '@/types/robot'
 import {
   actionHint,
+  areaM2,
+  formatDuration,
   robotActions,
   scopeIsEmpty,
   scopeLabel,
   statusText,
+  taskActive,
   toggleRoom,
   wholeFloorScope,
   type ActionState,
@@ -50,7 +53,7 @@ const visible = (action: RobotAction) => actions.value[action] && actions.value[
 const disabled = (action: RobotAction) => actions.value[action] === 'disabled' || !!robots.busy
 const hint = (action: RobotAction) => actionHint(current.value!, action, online.value, session.admin)
 
-// 房间列表跟机器人所在楼层走：户型页正在编辑的楼层或首页加载的整屋。
+// 房间列表跟机器人所在楼层走：首页当前楼层或机器人自己上报的楼层。
 const rooms = computed<RoomOption[]>(() => {
   const floorId = current.value?.floorId ?? props.floorId
   const floor = layout.home?.floors.find(entry => entry.id === floorId)
@@ -97,6 +100,27 @@ async function preview(): Promise<void> {
 }
 
 const batteryTone = (state: RobotState) => state.batteryPercent < 15 ? 'low' : state.batteryPercent < 40 ? 'mid' : 'ok'
+
+// 「已运行」计时：基线取服务端两个时间戳之差（updatedAt − startedAt），本地只在两次落库之间走表，
+// 浏览器与服务器时钟不一致也不会跳；暂停期间没有事件，表照走。
+const now = ref(Date.now())
+const clockAnchor = ref({ base: 0, at: Date.now() })
+let clock = 0
+let lastUpdated = ''
+watch(current, state => {
+  if (!state?.startedAt || !state.updatedAt || state.updatedAt === lastUpdated) return
+  const updated = Date.parse(state.updatedAt), started = Date.parse(state.startedAt)
+  if (!Number.isFinite(updated) || !Number.isFinite(started)) return
+  lastUpdated = state.updatedAt
+  clockAnchor.value = { base: Math.max(0, (updated - started) / 1000), at: Date.now() }
+})
+const elapsed = computed(() => taskActive(current.value?.status) && current.value?.startedAt
+  ? formatDuration(clockAnchor.value.base + (now.value - clockAnchor.value.at) / 1000) : '')
+// 预计剩余只在真的在推进时显示：暂停时后端给空，这里也不显示。
+const eta = computed(() => typeof current.value?.etaSeconds === 'number' && current.value?.status !== 'paused'
+  && taskActive(current.value?.status) ? formatDuration(current.value.etaSeconds!) : '')
+clock = window.setInterval(() => { now.value = Date.now() }, 1000)
+onUnmounted(() => window.clearInterval(clock))
 </script>
 
 <template>
@@ -145,6 +169,9 @@ const batteryTone = (state: RobotState) => state.batteryPercent < 15 ? 'low' : s
           <div><dt>朝向</dt><dd>{{ Math.round(current.headingDeg) }}°</dd></div>
           <div><dt>覆盖</dt><dd>{{ current.coveragePercent }}%</dd></div>
           <div><dt>已扫</dt><dd>{{ current.coveredCells }} / {{ current.totalCells }} 格</dd></div>
+          <div v-if="current.totalCells"><dt>面积</dt><dd>{{ areaM2(current.coveredCells, current.cellCm) }} / {{ areaM2(current.totalCells, current.cellCm) }} m²</dd></div>
+          <div v-if="elapsed"><dt>已运行</dt><dd>{{ elapsed }}</dd></div>
+          <div v-if="eta"><dt>预计剩余</dt><dd>{{ eta }}</dd></div>
           <!-- 不可达计数只在清扫进行中，或任务因不可达而收尾时才有意义；正常收尾、回充、充电时不显示历史值。 -->
           <div v-if="current.unreachableCells && (!idle || current.status === 'unreachable')">
             <dt>不可达</dt><dd>{{ current.unreachableCells }} 格</dd>

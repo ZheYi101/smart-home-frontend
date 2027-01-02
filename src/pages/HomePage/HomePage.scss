@@ -99,6 +99,17 @@
     }
     &:last-child { bottom: 24px; }
   }
+  // 机器人收尾提示：顶栏下方居中，几秒后自动消失，不挡操作。
+  &__notice {
+    position: absolute;
+    top: 64px;
+    left: 50%;
+    z-index: 6;
+    transform: translateX(-50%);
+    max-width: min(560px, 84%);
+    box-shadow: var(--shadow-float);
+    pointer-events: none;
+  }
   &__guide {
     position: absolute;
     bottom: 30px;

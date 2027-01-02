@@ -13,7 +13,8 @@
 
 按日期记录实际发生的变更、决策原因、验证结果和待办，最近的条目放在最上面。有源码、验证证据或 PR 时附链接。影响长期规则的决策同时更新对应的 `reference/` 文档，并从记录链接过去。
 
-- [E2 机器人前端打磨与按房间 / 划区清扫](records/2027-01-01-robot-polish.md)
+- [E2 机器人前端打磨与按房间清扫](records/2027-01-01-robot-polish.md)
+- [机器人面板面积 / 时长 / 预计剩余与中文指令控制](records/2027-01-02-robot-panel-and-voice.md)
 - [F1～F5 复测与 E1 房间环境联动](records/2026-12-30-room-automation.md)
 - [E2 覆盖清扫与 E1 复查](records/2026-12-30-robot-cleaning.md)
 - [三维设备就地控制、手机绘图与弹窗取消验收](records/2026-12-30-mobile-3d.md)

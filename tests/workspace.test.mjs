@@ -44,7 +44,7 @@ const { polygonArea } = await moduleFor('utils/geometry')
 const { levelsOf, locationLabel, sceneFrame, insideNormal } = await moduleFor('utils/panorama')
 const { TRAIL_LIMIT, ROBOT_STATUS_TEXT } = await moduleFor('types/robot')
 const {
-  polylinePoints, mergeRobotState, atDock, robotActions, actionHint, scopeLabel, zoneFromPoints, toggleRoom, scopeIsEmpty, taskActive,
+  mergeRobotState, atDock, robotActions, actionHint, scopeLabel, toggleRoom, scopeIsEmpty, taskActive, areaM2, formatDuration,
 } = await moduleFor('utils/robotOverlay')
 const { trailRibbon } = await moduleFor('utils/trailRibbon')
 
@@ -404,6 +404,57 @@ test('门锁和开门指令标记为二次确认，未授权的能力不可下�
   assert.equal(parse('上锁智能门').sensitive, false)
   caps[0].writable = false
   assert.throws(() => parse('解锁智能门'))
+})
+
+test('中文指令控制扫地机器人，设备名、房间与整层说法均可解析', () => {
+  const level = floor()
+  level.rooms[0].name = '客厅'
+  level.rooms[1].name = '卧室'
+  const robot = { deviceId: 'r1', roomId: '乙', floorId: 'f', typeId: 'builtin.robot_vacuum', name: '扫地机器人' }
+  const light = { deviceId: 'l1', roomId: '甲', floorId: 'f', typeId: 'builtin.light', name: '智能灯' }
+  const types = new Map([['builtin.light', { capabilities: [{ key: 'power', valueType: 'boolean', writable: true }] }]])
+  const parse = text => parseCommand(text, [robot, light], [level], types)
+  const start = parse('扫地机器人开始打扫')[0]
+  assert.equal(start.key, 'robot')
+  assert.equal(start.value, 'start')
+  assert.deepEqual(start.scope, { roomIds: [] })
+  assert.equal(start.sensitive, false)
+  assert.equal(start.description, '开始清扫（整层）')
+  assert.equal(parse('开始打扫扫地机器人')[0].value, 'start')
+  assert.equal(parse('扫地机器人回充')[0].value, 'dock')
+  assert.equal(parse('扫地机器人回充')[0].description, '返回充电座')
+  assert.equal(parse('扫地机暂停')[0].value, 'pause')
+  const bedroom = parse('打扫卧室')[0]
+  assert.equal(bedroom.device.deviceId, 'r1')
+  assert.equal(bedroom.value, 'start')
+  assert.deepEqual(bedroom.scope, { roomIds: ['乙'] })
+  assert.equal(bedroom.location, '一层 · 卧室')
+  assert.equal(parse('扫一下卧室')[0].scope.roomIds[0], '乙')
+  // 点了名再说房间：范围是这间房，机器人就是点到的那台。
+  const named = parse('扫地机器人打扫卧室')[0]
+  assert.equal(named.device.deviceId, 'r1')
+  assert.equal(named.value, 'start')
+  assert.deepEqual(named.scope, { roomIds: ['乙'] })
+  assert.equal(named.description, '开始清扫（卧室）')
+  assert.equal(parse('扫地机扫一下卧室')[0].scope.roomIds[0], '乙')
+  const whole = parse('开始打扫')[0]
+  assert.equal(whole.value, 'start')
+  assert.deepEqual(whole.scope, { roomIds: [] })
+  assert.equal(parse('暂停清扫')[0].value, 'pause')
+  assert.equal(parse('继续打扫')[0].value, 'resume')
+  assert.equal(parse('回去充电')[0].value, 'dock')
+  const upstairs = { ...floor(), id: 'g', name: '二层', rooms: [room('丙', 0, 800)] }
+  upstairs.rooms[0].name = '书房'
+  assert.throws(() => parseCommand('打扫书房', [robot], [level, upstairs], types), /这个楼层没有扫地机器人/)
+  assert.throws(() => parseCommand('扫地机器人打扫书房', [robot], [level, upstairs], types), /这个楼层没有扫地机器人/)
+  assert.throws(() => parseCommand('打扫卧室', [robot, { ...robot, deviceId: 'r2' }], [level], types), /这个楼层有多台扫地机器人/)
+  assert.throws(() => parseCommand('开始打扫', [light], [level], types), /家里没有扫地机器人/)
+  assert.throws(() => parseCommand('开始打扫', [robot, { ...robot, deviceId: 'r2' }], [level], types), /有多台扫地机器人/)
+  assert.throws(() => parse('打扫厨房'), /没有找到叫“厨房”的房间/)
+  assert.throws(() => parse('扫地机器人打扫厨房'), /没有找到叫“厨房”的房间/)
+  assert.equal(parse('打开客厅灯')[0].key, 'power')
+  assert.equal(parse('打开客厅灯')[0].value, true)
+  assert.equal(parse('打开客厅灯')[0].device.deviceId, 'l1')
 })
 
 
@@ -1750,15 +1801,6 @@ test('机器人增量事件合并：缺省字段沿用旧值，轨迹按 trailAp
   assert.equal(valueLabel({ key: 'status', unit: '' }, 'unreachable'), ROBOT_STATUS_TEXT.unreachable)
 })
 
-test('polyline 字符串按数组引用缓存，空数组返回空串', () => {
-  const points = [{ xCm: 1, yCm: 2 }, { xCm: 3, yCm: 4 }]
-  assert.equal(polylinePoints(points), '1,2 3,4')
-  points[0] = { xCm: 9, yCm: 9 }
-  assert.equal(polylinePoints(points), '1,2 3,4')
-  assert.equal(polylinePoints([]), '')
-  assert.equal(polylinePoints(undefined), '')
-})
-
 test('面板按钮规则随状态、在线与电量变化，禁用时给出原因', () => {
   const docked = { status: 'idle', batteryPercent: 100, xCm: 110, yCm: 640, dockXCm: 110, dockYCm: 640 }
   assert.equal(atDock(docked), true)
@@ -1781,12 +1823,6 @@ test('面板按钮规则随状态、在线与电量变化，禁用时给出原�
   assert.deepEqual(robotActions(running, true, false),
     { start: 'hidden', pause: 'disabled', resume: 'hidden', stop: 'disabled', dock: 'disabled' })
   assert.equal(robotActions(running, true, false).pause, 'disabled')
-})
-
-test('任务进行中的状态才在画布上保留划区框与剩余路径，待机和收尾后清空', () => {
-  assert.deepEqual(
-    ['idle', 'cleaning', 'paused', 'returning', 'charging', 'unreachable'].map(taskActive),
-    [false, true, true, true, true, false])
 })
 
 test('三维轨迹带：每点向两侧扩半宽，拐角不翻面，三角形从上方看为正面，重复点被去掉', () => {
@@ -1855,7 +1891,7 @@ test('三维轨迹带：八邻域规划出的 45° 斜行与直行相接时，�
   for (let t = 0; t < indices.length; t += 3) assert.ok(tri(indices[t], indices[t + 1], indices[t + 2]) > 0, `三角形 ${t / 3} 绕序应为从上方看的正面`)
 })
 
-test('清扫范围：整层、房间名与划区尺寸的文案，房间切换与划区矩形归一化', () => {
+test('清扫范围：整层、房间名与划区尺寸的文案，房间切换', () => {
   const rooms = [{ id: 'living', name: '客厅' }, { id: 'bed', name: '卧室' }]
   assert.equal(scopeIsEmpty(null), true)
   assert.equal(scopeIsEmpty({ roomIds: [] }), true)
@@ -1868,7 +1904,20 @@ test('清扫范围：整层、房间名与划区尺寸的文案，房间切换�
   assert.deepEqual(toggleRoom({ roomIds: ['bed'] }, 'bed'), { roomIds: [] })
   assert.deepEqual(toggleRoom({ roomIds: ['bed'] }, 'living'), { roomIds: ['bed', 'living'] })
   assert.deepEqual(toggleRoom({ zone: { xCm: 0, yCm: 0, widthCm: 10, depthCm: 10 } }, 'bed'), { roomIds: ['bed'] })
-  assert.deepEqual(zoneFromPoints({ xCm: 300, yCm: 200 }, { xCm: 100, yCm: 50 }), { xCm: 100, yCm: 50, widthCm: 200, depthCm: 150 })
-  assert.deepEqual(zoneFromPoints({ xCm: 100, yCm: 100 }, { xCm: 110, yCm: 400 }), { xCm: 100, yCm: 100, widthCm: 25, depthCm: 300 })
-  assert.equal(zoneFromPoints({ xCm: 100, yCm: 100 }, { xCm: 105, yCm: 108 }), null)
+})
+
+test('任务进行中的状态才算运行中；格数按边长换算面积；秒数格式化为 m:ss', () => {
+  assert.deepEqual(
+    ['idle', 'cleaning', 'paused', 'returning', 'charging', 'unreachable', undefined].map(taskActive),
+    [false, true, true, true, true, false, false])
+  // 参考户型 763 格、25 cm 栅格 ≈ 47.7 m²；边长不同面积随之变化。
+  assert.equal(areaM2(763), 47.7)
+  assert.equal(areaM2(0), 0)
+  assert.equal(areaM2(100, 50), 25)
+  assert.equal(formatDuration(0), '0:00')
+  assert.equal(formatDuration(8.6), '0:08')
+  assert.equal(formatDuration(65), '1:05')
+  assert.equal(formatDuration(3905), '65:05')
+  assert.equal(formatDuration(-3), '0:00')
+  assert.equal(formatDuration(Number.NaN), '0:00')
 })

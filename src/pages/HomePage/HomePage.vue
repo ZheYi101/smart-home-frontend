@@ -18,6 +18,8 @@ import { deviceSummary } from '@/utils/deviceDisplay'
 import { elementLocation, locationLabel, roomCount } from '@/utils/panorama'
 import { starterPlan } from '@/utils/starterPlan'
 import type { Selection } from '@/types/layout'
+import type { RobotStatus } from '@/types/robot'
+import { areaM2, taskActive } from '@/utils/robotOverlay'
 import SceneDock from './SceneDock/SceneDock.vue'
 import FloorOverview from './FloorOverview/FloorOverview.vue'
 
@@ -129,14 +131,32 @@ onMounted(() => {
   void robots.load()
   if (layout.home) void layout.syncHome()
 })
+// 机器人收尾提示：任务从运行中回到待机或不可达时弹一次结果；用户自己点的停止不提示。
+const robotNotice = ref('')
+let robotNoticeTimer = 0
+const robotStatuses = new Map<string, RobotStatus>()
+watch(() => robots.states, states => {
+  for (const [id, state] of Object.entries(states)) {
+    const before = robotStatuses.get(id)
+    robotStatuses.set(id, state.status)
+    if (!before || !taskActive(before) || taskActive(state.status) || state.message.startsWith('已停止')) continue
+    robotNotice.value = state.status === 'idle' && state.message.startsWith('清扫完成')
+      ? `${state.name}清扫完成，覆盖 ${areaM2(state.coveredCells, state.cellCm)} m²`
+      : `${state.name}：${state.message}`
+    window.clearTimeout(robotNoticeTimer)
+    robotNoticeTimer = window.setTimeout(() => { robotNotice.value = '' }, 6000)
+  }
+}, { deep: true })
 onUnmounted(() => {
   window.clearInterval(freshnessClock)
+  window.clearTimeout(robotNoticeTimer)
   window.removeEventListener('keydown', onEscape)
 })
 </script>
 
 <template>
   <section class="panorama" :class="{ 'panorama--quiet': quiet, 'panorama--environment': panel === 'environment' || panel === 'robot' }" aria-label="全景首页">
+    <p v-if="robotNotice" class="notice panorama__notice" role="status">{{ robotNotice }}</p>
     <template v-if="floors.length">
       <div class="panorama__view" :class="{ 'panorama__view--tools': viewTools }">
         <Plan3D v-if="!noScene" :key="String(preview)" :floors="visible" :has-floors="floors.length > 1" panorama :preview="preview" :quiet="quiet"

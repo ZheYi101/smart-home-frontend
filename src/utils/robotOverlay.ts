@@ -2,7 +2,6 @@ import {
   LOW_BATTERY_PERCENT,
   ROBOT_STATUS_TEXT,
   TRAIL_LIMIT,
-  type GridPoint,
   type RobotAction,
   type RobotScope,
   type RobotState,
@@ -14,23 +13,6 @@ import {
 export interface RoomOption {
   id: string
   name: string
-}
-
-export interface PointLike {
-  xCm: number
-  yCm: number
-}
-
-const polylineCache = new WeakMap<readonly GridPoint[], string>()
-
-/** 把点列拼成 SVG polyline 的 points 字符串。按数组引用缓存：path 不变就不重新拼接上千个点。 */
-export function polylinePoints(points: readonly GridPoint[] | undefined | null): string {
-  if (!points || points.length === 0) return ''
-  const hit = polylineCache.get(points)
-  if (hit !== undefined) return hit
-  const value = points.map(point => `${point.xCm},${point.yCm}`).join(' ')
-  polylineCache.set(points, value)
-  return value
 }
 
 /**
@@ -102,9 +84,20 @@ const STATUS_TONE: Record<RobotStatus, string> = {
 }
 export const statusTone = (status: RobotStatus) => STATUS_TONE[status] ?? 'idle'
 
-/** 任务进行中（含暂停与回充）：划区框、剩余路径只在这段时间上图，收尾后画布恢复干净。 */
-export const taskActive = (status: RobotStatus) =>
+/** 任务尚未收尾的状态（含暂停）：面板按此显示「已运行」时长，首页按此判断何时弹收尾提示。 */
+export const taskActive = (status: RobotStatus | undefined) =>
   status === 'cleaning' || status === 'paused' || status === 'returning' || status === 'charging'
+
+/** 格数换算成面积（平方米，保留一位小数）。 */
+export function areaM2(cells: number, cellCm = 25): number {
+  return Math.round(cells * (cellCm / 100) ** 2 * 10) / 10
+}
+
+/** 秒数格式化为 m:ss；超过一小时也继续累加分（如 65:05），够演示与日常看。 */
+export function formatDuration(seconds: number): string {
+  const total = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`
+}
 
 export function scopeIsEmpty(scope?: RobotScope | null): boolean {
   return !scope || (!scope.roomIds?.length && !scope.zone)
@@ -130,25 +123,6 @@ export function scopeLabel(scope: RobotScope | null | undefined, rooms: readonly
   if (listed.length) return listed.join('、')
   const count = scope?.roomIds?.length ?? 0
   return count ? `${count} 个房间` : '整层'
-}
-
-export const zoneRect = (zone: RobotZone) => ({
-  x: zone.xCm, y: zone.yCm, width: zone.widthCm, height: zone.depthCm,
-})
-
-/**
- * 由按下与松开两点得到归一化的划区矩形；宽高都小于 minCm 视为点击，返回 null。
- */
-export function zoneFromPoints(a: PointLike, b: PointLike, minCm = 25): RobotZone | null {
-  const width = Math.abs(b.xCm - a.xCm)
-  const depth = Math.abs(b.yCm - a.yCm)
-  if (width < minCm && depth < minCm) return null
-  return {
-    xCm: Math.round(Math.min(a.xCm, b.xCm)),
-    yCm: Math.round(Math.min(a.yCm, b.yCm)),
-    widthCm: Math.round(Math.max(width, minCm)),
-    depthCm: Math.round(Math.max(depth, minCm)),
-  }
 }
 
 /** 房间切换：已选则取消，否则加入；清空表示整层。 */

@@ -42,6 +42,12 @@ export interface RobotState {
   totalCells: number
   unreachableCells?: number
   scope?: RobotScope | null
+  /** 栅格边长（厘米）：面积 = 格数 × 边长²。 */
+  cellCm?: number
+  /** 当前任务的开始时刻（ISO），暂停与回充续扫都算同一个任务；待机时为空。 */
+  startedAt?: string | null
+  /** 按当前推进方式估算的剩余秒数：行进看剩余路径，充电看差多少电量；暂停与待机为空。 */
+  etaSeconds?: number | null
   /** 规划时关着的智能门名称；有不可达格时后端据此点名门，前端据此提示「请先开门」。 */
   closedDoors?: string[]
   path: GridPoint[]
