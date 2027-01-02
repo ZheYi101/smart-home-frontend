@@ -12,6 +12,7 @@ import { capabilityLabel, optionLabel } from '@/utils/deviceDisplay'
 import { ROBOT_ACTIONS, ROBOT_TYPE_ID, robotActionLabels, type RobotSceneAction } from '@/components/scenes/sceneLabels'
 import { formError } from '@/services/http/client'
 import type { DeviceSnapshot } from '@/types/device'
+import type { RobotZone } from '@/types/robot'
 import type { Scene, SceneActionType } from '@/types/scene'
 
 const props = defineProps<{
@@ -38,6 +39,8 @@ interface ActionDraft {
   powerOff: boolean
   reason: string
   roomIds: string[]
+  // 开始清扫带的划区：编辑器原样保留、随保存写回，不在界面里新建（划区在首页的俯视图上做）。
+  zones: RobotZone[]
 }
 
 const form = reactive({
@@ -56,7 +59,7 @@ const missing = computed(() => props.scene?.kind === 'away'
 
 function completeAway() {
   const extra = missing.value.slice(0, Math.max(0, 20 - form.actions.length)).map(device => ({
-    ...temperatureFields(), ...awayTarget(device), reason: '离家时结束自动温控', roomIds: [],
+    ...temperatureFields(), ...awayTarget(device), reason: '离家时结束自动温控', roomIds: [], zones: [],
   }))
   form.actions.push(...extra)
 }
@@ -74,8 +77,9 @@ function getCapability(action: ActionDraft) {
     .find(cap => cap.writable && cap.key === action.capability)
 }
 
-function isRobot(device: DeviceSnapshot) {
-  return device.typeId === ROBOT_TYPE_ID
+// 设备可能还没加载、或这个动作类型当下没有可选设备：空值一律按「不是机器人」处理，不能抛错。
+function isRobot(device: DeviceSnapshot | undefined) {
+  return device?.typeId === ROBOT_TYPE_ID
 }
 
 function targets(action: ActionDraft) {
@@ -96,6 +100,30 @@ function robotRooms(action: ActionDraft) {
   return layout.floors.find(floor => floor.id === device.floorId)?.rooms ?? []
 }
 
+function robotFloorName(action: ActionDraft) {
+  const device = deviceStore.devices[action.deviceId]
+  const name = layout.floors.find(floor => floor.id === device?.floorId)?.name
+  return name ? '整个「' + name + '」' : '整层'
+}
+
+// 场景里存着、但机器人所在楼层已经没有的房间（房间被删了，或机器人搬到了别的楼层）：
+// 列出来让用户看得见、取消得了，不能静默带着保存、也不能悄悄删掉。
+function staleRoomIds(action: ActionDraft): string[] {
+  if (!deviceStore.devices[action.deviceId] || !layout.floors.length) return []
+  const rooms = robotRooms(action)
+  return action.roomIds.filter(id => !rooms.some(room => room.id === id))
+}
+
+function readZones(raw: unknown): RobotZone[] {
+  if (!Array.isArray(raw)) return []
+  return raw.flatMap(item => {
+    const zone = item as Partial<RobotZone> | null
+    const values = zone ? [zone.xCm, zone.yCm, zone.widthCm, zone.depthCm] : []
+    return values.length === 4 && values.every(value => typeof value === 'number' && Number.isFinite(value))
+      ? [zone as RobotZone] : []
+  })
+}
+
 function temperatureFields(parameters: Record<string, unknown> = {}) {
   const strategy = parameters.strategy as Record<string, number> | undefined
   return {
@@ -109,7 +137,7 @@ function temperatureFields(parameters: Record<string, unknown> = {}) {
 
 function blankAction(): ActionDraft {
   const action: ActionDraft = {
-    actionType: 'device_command', deviceId: '', capability: '', value: null, delayMs: 0, roomIds: [],
+    actionType: 'device_command', deviceId: '', capability: '', value: null, delayMs: 0, roomIds: [], zones: [],
     ...temperatureFields(),
   }
   selectType(action)
@@ -131,6 +159,7 @@ function loadScene(scene: Scene | null): void {
       roomIds: Array.isArray(action.parameters.roomIds)
         ? action.parameters.roomIds.filter((id): id is string => typeof id === 'string')
         : [],
+      zones: readZones(action.parameters.zones),
       ...temperatureFields(action.parameters),
     }))
     : [blankAction()]
@@ -171,6 +200,9 @@ function onDeviceChange(action: ActionDraft) {
   if (isRobot(deviceStore.devices[action.deviceId])) {
     action.actionType = 'robot_command'
     if (!ROBOT_ACTIONS.includes(action.capability as RobotSceneAction)) action.capability = 'start'
+    // 清扫范围（房间与划区）只对原来那台机器人所在的楼层有意义：换了设备就清掉，免得旧楼层的房间随保存提交。
+    action.roomIds = []
+    action.zones = []
     resetValue(action)
     return
   }
@@ -203,8 +235,9 @@ function parametersOf(action: ActionDraft, index: number): Record<string, unknow
     return { powerOff: action.powerOff, reason: action.reason.trim() }
   }
   if (action.actionType === 'robot_command') {
-    // 只有开始清扫携带房间范围，缺省表示整层。
-    return action.capability === 'start' ? { roomIds: action.roomIds } : {}
+    // 只有开始清扫携带清扫范围（房间 + 划区取并集），缺省表示机器人所在的整层。
+    if (action.capability !== 'start') return {}
+    return { roomIds: action.roomIds, ...(action.zones.length ? { zones: action.zones } : {}) }
   }
   const cap = getCapability(action)
   if (!cap) throw new Error(label + '的设备能力不可用。')
@@ -388,13 +421,24 @@ async function submit(): Promise<void> {
               </select>
             </label>
             <div v-if="action.capability === 'start'" class="field">
-              <span>清扫范围，不选即整层</span>
+              <span>清扫范围，不选就扫{{ robotFloorName(action) }}</span>
               <div class="scene-editor__rooms">
                 <label v-for="room in robotRooms(action)" :key="room.id">
                   <input v-model="action.roomIds" type="checkbox" :value="room.id" />
                   {{ room.name }}
                 </label>
+                <label v-for="id in staleRoomIds(action)" :key="id" class="scene-editor__stale">
+                  <input v-model="action.roomIds" type="checkbox" :value="id" />
+                  已不在本层的房间（{{ id }}），取消勾选即可移除
+                </label>
               </div>
+              <p v-if="action.deviceId && !robotRooms(action).length && layout.floors.length" class="hint">
+                这台机器人所在楼层还没有房间，先去户型编辑页画好房间并保存。
+              </p>
+              <p v-if="action.zones.length" class="hint">
+                另带 {{ action.zones.length }} 块划区
+                <AppButton size="sm" variant="ghost" @click="action.zones = []">清除划区</AppButton>
+              </p>
             </div>
           </div>
           <div v-else class="field-row">

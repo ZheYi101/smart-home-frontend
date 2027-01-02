@@ -13,5 +13,7 @@
     &:has(:checked) { border-color: var(--accent); }
     input { accent-color: var(--accent); }
     small { display: block; color: var(--muted); margin-top: 4px; }
+    // 成员看到的原因说明：用警示色，和面板里「只有住宅所有者能操作机器人」的提示一致。
+    small.command__locked { color: var(--warning); }
   }
 }

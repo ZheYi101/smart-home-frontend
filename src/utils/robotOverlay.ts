@@ -55,21 +55,32 @@ export function atDock(state: Pick<RobotState, 'xCm' | 'yCm' | 'dockXCm' | 'dock
 
 export type ActionState = 'hidden' | 'disabled' | 'ready'
 
+/** 暂停前所在的段；旧快照没有 pausedFrom 时按清扫段算。 */
+export type ResumeLeg = 'cleaning' | 'returning' | 'charging'
+
+/** 「继续」会回到哪一段：回座 / 充电段的继续不费电，不受电量下限约束。 */
+export function resumeLeg(state: Pick<RobotState, 'status'> & Partial<Pick<RobotState, 'pausedFrom'>>): ResumeLeg {
+  return state.pausedFrom === 'returning' || state.pausedFrom === 'charging' ? state.pausedFrom : 'cleaning'
+}
+
 /** 面板按钮规则：按状态决定显隐，按权限、在线与电量决定可用。 */
 export function robotActions(
-  state: Pick<RobotState, 'status' | 'batteryPercent' | 'xCm' | 'yCm' | 'dockXCm' | 'dockYCm'>,
+  state: Pick<RobotState, 'status' | 'batteryPercent' | 'xCm' | 'yCm' | 'dockXCm' | 'dockYCm'>
+    & Partial<Pick<RobotState, 'pausedFrom'>>,
   online: boolean,
   canOperate = true,
 ): Record<RobotAction, ActionState> {
   const idle = state.status === 'idle' || state.status === 'unreachable'
   const low = state.batteryPercent < LOW_BATTERY_PERCENT
   const docked = idle && atDock(state) && state.batteryPercent >= 99
+  // 只有继续清扫才费电：回座 / 充电途中暂停后，电量再低也放行（后端同样只卡清扫段）。
+  const lowForResume = low && resumeLeg(state) === 'cleaning'
   // 成员只能看：后端对机器人指令要求管理员，这里提前把按钮禁用并说明原因，而不是等 403。
   const act = (allowed: boolean): ActionState => !canOperate || !allowed ? 'disabled' : 'ready'
   return {
     start: idle ? act(online && !low) : 'hidden',
     pause: state.status === 'cleaning' || state.status === 'returning' ? act(true) : 'hidden',
-    resume: state.status === 'paused' ? act(online && !low) : 'hidden',
+    resume: state.status === 'paused' ? act(online && !lowForResume) : 'hidden',
     stop: idle ? 'hidden' : act(true),
     // 吸力档位不是面板上的动作按钮，由专门的档位选择器下发。
     suction: 'hidden',
@@ -80,20 +91,22 @@ export function robotActions(
 
 /** 禁用按钮的原因，用作 title 提示；可用时返回空串。 */
 export function actionHint(
-  state: Pick<RobotState, 'status' | 'batteryPercent'>,
+  state: Pick<RobotState, 'status' | 'batteryPercent'> & Partial<Pick<RobotState, 'pausedFrom'>>,
   action: RobotAction,
   online: boolean,
   canOperate = true,
 ): string {
   if (!canOperate) return '只有住宅所有者能操作机器人'
   if (!online) return '设备离线'
-  if (action === 'start' || action === 'resume') {
+  if (action === 'start' || (action === 'resume' && resumeLeg(state) === 'cleaning')) {
     if (state.batteryPercent < LOW_BATTERY_PERCENT) return `电量低于 ${LOW_BATTERY_PERCENT}%，请先回充`
   }
   if (action === 'dock') {
     if (state.status === 'charging') return '正在充电'
     if (state.status === 'returning') return '正在返回充电座'
     if (state.status === 'idle' && state.batteryPercent >= 99) return '电量充足，无需回充'
+    // 暂停中点回充是手动回充：只充电不续扫，会放弃当前任务的断点（回座段暂停时尤其容易误点）。
+    if (state.status === 'paused') return '手动回充只充电、不再继续清扫'
   }
   return ''
 }
@@ -139,6 +152,14 @@ export function zoneLabel(zone: RobotZone): string {
 export function scopeZones(scope: RobotScope | null | undefined): RobotZone[] {
   if (scope?.zones?.length) return scope.zones
   return scope?.zone ? [scope.zone] : []
+}
+
+/** 两个范围是否同一块地：房间 id 与划区都按集合比（顺序无关、重复不计），都为空就是同一整层。 */
+export function sameScope(a: RobotScope | null | undefined, b: RobotScope | null | undefined): boolean {
+  const rooms = (scope: RobotScope | null | undefined) => [...new Set(scopeRooms(scope))].sort().join('\u0000')
+  const boxes = (scope: RobotScope | null | undefined) => scopeZones(scope)
+    .map(zone => [zone.xCm, zone.yCm, zone.widthCm, zone.depthCm].join(',')).sort().join(';')
+  return rooms(a) === rooms(b) && boxes(a) === boxes(b)
 }
 
 /** 多块划区的合并文案：一块沿用单框写法；多块给数量，超过三块只列前三块并以「等」收尾。 */

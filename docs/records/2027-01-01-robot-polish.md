@@ -8,8 +8,8 @@
 
 - [robotOverlay](../../src/utils/robotOverlay.ts)（新）：`polylinePoints` 按 SVG 点串的数组引用缓存；`mergeRobotState` 处理全量与增量（`trailAppend` 追加并按 1200 点截断）；`robotActions` / `actionHint` 统一面板按钮的可见、禁用与原因；`scopeLabel`、`zoneLabel`、`zoneFromPoints`、`toggleRoom` 支持按房间与划区；`taskActive` 决定划区框与剩余路径只在任务进行中上图。状态中文以 `ROBOT_STATUS_TEXT` 为唯一来源，`deviceDisplay.options` 改为引用它。
 - [robots 仓库](../../src/stores/robots.ts)：`applyState` 改为增量合并；`watch(devices.connection)` 在变为 `open` 时补拉 `load()`；`preview/command` 支持 `scope`；`load()` 清理已移除机器人的预览。
-- [RobotLayer](../../src/pages/PlanPage/Plan2D/RobotLayer.vue)（新）：充电座方块、预览点线、剩余虚线、绿色轨迹、按状态着色的本体与电量标签；`pointer-events: none`。
-- [RobotZoneLayer](../../src/pages/PlanPage/Plan2D/RobotZoneLayer.vue)（新）：激活时铺满画布接收指针（`setPointerCapture` 失败时退化为画布内跟随），拖出矩形后上抛，待确认区域常驻；`zoneFromPoints` 归一化反向拖拽并按 25 cm 判定误触。
+- `RobotLayer.vue`（当时新增，已删除）：充电座方块、预览点线、剩余虚线、绿色轨迹、按状态着色的本体与电量标签；`pointer-events: none`。
+- `RobotZoneLayer.vue`（当时新增，已删除）：激活时铺满画布接收指针（`setPointerCapture` 失败时退化为画布内跟随），拖出矩形后上抛，待确认区域常驻；`zoneFromPoints` 归一化反向拖拽并按 25 cm 判定误触。
 - [RobotCleaning](../../src/components/scenes/RobotCleaning/RobotCleaning.vue)：待机时「整层 + 各房间」胶囊多选范围；事实区显示坐标、朝向、覆盖、已扫/目标格、不可达、范围；电量条按低电着色；按钮走 `robotActions`。
 - [PlanPage](../../src/pages/PlanPage/PlanPage.vue)：侧栏新增「清扫机器人」组（面板 + 划区开关），顶部确认条「清扫此区域 / 取消」，Esc 取消，宽屏下面板贴右停放、画布让出 438 px；确认划区后自动预览、开始并打开面板。
 - [Plan3D](../../src/components/layout/Plan3D/Plan3D.vue)：`applyRobotStates` 平移旋转机器人模型与接触阴影，补充电座圆柱、贴地带状轨迹（[trailRibbon](../../src/utils/trailRibbon.ts)，≤2 Hz 重建）与按状态着色的光环（待机隐藏）；`robot-*` 网格在楼层重绘时保留。Babylon 按需引入时 `MeshBuilder.CreateX` 不可用，构建函数必须从 `@babylonjs/core/Meshes/Builders/*` 具名导入。

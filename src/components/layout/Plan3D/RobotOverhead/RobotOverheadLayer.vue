@@ -12,7 +12,7 @@ import { polylinePoints, scopeZones, statusTone, taskActive, zoneFromPoints, zon
  * 首页俯视图上的机器人图层。SVG 的 viewBox 就是相机此刻看到的平面坐标（厘米），与三维场景逐像素对齐；
  * 相机不动时 viewBox 不变，机器人移动只靠 store 更新，不逐帧投影。
  * 平时整层不接收指针事件；划区激活时铺满画布接收拖拽，松手后上抛，待确认区域常驻。
- * 待确认的矩形与房间由首页经 Plan3D 传入；划区态下没拖出矩形的点击若落在某个房间里，上抛 roomPicked。
+ * 待确认的矩形与房间由首页经 Plan3D 传入；划区态下没拖出矩形的点击若落在某个房间里，上抛 roomPicked，落在房间外则忽略。
  */
 const props = defineProps<{
   viewBox: { x: number; y: number; width: number; height: number }
@@ -23,7 +23,7 @@ const props = defineProps<{
   pendingZones?: RobotZone[] | null
   pendingRoomIds?: string[] | null
 }>()
-const emit = defineEmits<{ zoneDrawn: [zone: RobotZone]; zoneCancel: []; roomPicked: [roomId: string] }>()
+const emit = defineEmits<{ zoneDrawn: [zone: RobotZone]; roomPicked: [roomId: string] }>()
 const robots = useRobotStore()
 const layout = useLayoutStore()
 const svg = ref<SVGSVGElement | null>(null)
@@ -124,13 +124,10 @@ function up(event: PointerEvent): void {
     emit('zoneDrawn', zone)
     return
   }
-  // 没拖出来就是点击：点中房间算选房间，没点中维持原来的取消。
+  // 没拖出来就是点击：点中房间算选房间；落在房间外的空点忽略，不清已选内容也不退出划区态
+  //（退出只走 Esc、「取消」或再点一次划区按钮，避免框了几块后手抖一下全部作废）。
   const room = floor.value ? pointInRooms(floor.value.rooms, point) : undefined
-  if (!room) {
-    emit('zoneCancel')
-    return
-  }
-  emit('roomPicked', room.id)
+  if (room) emit('roomPicked', room.id)
 }
 
 function cancel(): void {

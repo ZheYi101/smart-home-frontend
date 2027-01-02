@@ -5,8 +5,10 @@ import AppDialog from '@/components/ui/AppDialog/AppDialog.vue'
 import { useDeviceStore } from '@/stores/devices'
 import { useLayoutStore } from '@/stores/layout'
 import { useCatalogStore } from '@/stores/catalog'
+import { useSessionStore } from '@/stores/session'
 import { useRobotStore } from '@/stores/robots'
 import { parseCommand, type Intent } from '@/utils/voiceCommand'
+import { robotActions } from '@/utils/robotOverlay'
 import { deviceSummary } from '@/utils/deviceDisplay'
 import type { RobotAction } from '@/types/robot'
 
@@ -23,6 +25,16 @@ const options = shallowRef<Intent[]>([])
 const selected = ref('')
 const chosen = computed(() => options.value.find(intent => intent.device.deviceId === selected.value))
 const isRobot = computed(() => chosen.value?.key === 'robot')
+const session = useSessionStore()
+// 成员只能看：机器人指令后端只允许住宅所有者，这里提前把候选锁住并说明原因，而不是等执行时才收到 403。
+const robotLocked = (intent: Intent) => intent.key === 'robot' && !session.admin
+// 机器人正在执行任务时再说「开始清扫」，后端会先停掉当前任务再从头扫：必须像开门那样二次确认。
+const robotRunning = computed(() => {
+  const choice = chosen.value
+  if (choice?.key !== 'robot' || choice.value !== 'start') return false
+  const state = robots.states[choice.device.deviceId]
+  return !!state && robotActions(state, true, true).start === 'hidden'
+})
 
 function clear() {
   prompt.value = false
@@ -50,7 +62,7 @@ function preview() {
 async function send() {
   const choice = chosen.value
   if (busy.value || !choice) return
-  if (choice.sensitive && !prompt.value) {
+  if ((choice.sensitive || robotRunning.value) && !prompt.value) {
     prompt.value = true
     return
   }
@@ -100,21 +112,24 @@ async function send() {
       <p v-if="options.length > 1" class="hint">匹配到多台设备，请选定一台。</p>
       <label v-for="intent in options" :key="intent.device.deviceId" class="command__option">
         <input v-model="selected" type="radio" name="target" :value="intent.device.deviceId"
-          :disabled="busy || prompt || !intent.device.online" />
+          :disabled="busy || prompt || !intent.device.online || robotLocked(intent)" />
         <span>
           <strong>{{ intent.device.name }} · {{ intent.description }}</strong>
           <small>{{ intent.location }} · {{ deviceSummary(intent.device) }}</small>
+          <small v-if="robotLocked(intent)" class="command__locked">只有住宅所有者能操作机器人</small>
         </span>
       </label>
       <p v-if="prompt && chosen" role="alert" class="notice notice--warn">
-        即将对{{ chosen.location }}的“{{ chosen.device.name }}”执行{{ chosen.description }}，请再次确认。
+        <template v-if="robotRunning">扫地机器人正在执行任务，{{ chosen.description }}会先停止当前清扫再重新开始，请再次确认。</template>
+        <template v-else>即将对{{ chosen.location }}的“{{ chosen.device.name }}”执行{{ chosen.description }}，请再次确认。</template>
       </p>
       <p v-if="message" role="status">{{ message }}</p>
     </div>
     <template #footer>
       <AppButton :disabled="busy" @click="prompt ? prompt = false : emit('close')">{{ prompt ? '返回' : '关闭' }}</AppButton>
       <AppButton v-if="!options.length" variant="primary" :disabled="!text.trim()" @click="preview">识别指令</AppButton>
-      <AppButton v-else :variant="prompt ? 'danger' : 'primary'" :disabled="!chosen?.device.online || (!isRobot && !!devices.pending[selected])"
+      <AppButton v-else :variant="prompt ? 'danger' : 'primary'"
+        :disabled="!chosen?.device.online || (!!chosen && robotLocked(chosen)) || (!isRobot && !!devices.pending[selected])"
         :loading="busy" @click="send">{{ prompt ? '再次确认并执行' : '确认执行' }}</AppButton>
     </template>
   </AppDialog>

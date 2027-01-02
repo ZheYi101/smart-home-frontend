@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import type { RobotStatus } from '@/types/robot'
 import type { SceneRun } from '@/types/scene'
+import { statusText } from '@/utils/robotOverlay'
 import { delayLabel, sceneActionLabels } from '../sceneLabels'
 
 const props = defineProps<{ run: SceneRun | null }>()
@@ -60,6 +62,16 @@ function detailText(details: Record<string, unknown>): string {
   if (details?.reason) lines.push(String(details.reason))
   if (details?.poweredOff) lines.push('已关机')
   if (details?.commandStatus) lines.push('设备命令' + (statusLabels[String(details.commandStatus)] ?? '状态待确认'))
+  // 机器人步骤：后端把机器人当时的状态、它自己的话（如「机器人已有清扫任务在进行，未重复开始」）和进度放在 details 里，
+  // 不显示出来的话「没有重复开始」这类说明用户永远看不到，步骤只剩一个「已完成」。
+  const robotMessage = typeof details?.message === 'string' ? details.message : ''
+  if (typeof details?.robotStatus === 'string') {
+    const label = statusText(details.robotStatus as RobotStatus)
+    // 消息里已经带了状态的说法（「机器人已在清扫中」）就不再重复一遍。
+    if (!robotMessage.includes(label)) lines.push('机器人' + label)
+  }
+  if (robotMessage) lines.push(robotMessage)
+  if (typeof details?.coveragePercent === 'number' && details.coveragePercent > 0) lines.push('已扫 ' + details.coveragePercent + '%')
   return lines.join(' · ')
 }
 </script>

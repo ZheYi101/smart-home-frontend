@@ -75,7 +75,6 @@ const emit = defineEmits<{
   placing: [active: boolean, id?: string]
   'cancel-placement': []
   zoneDrawn: [zone: RobotZone]
-  zoneCancel: []
   roomPicked: [roomId: string]
 }>()
 const apart = ref(true)
@@ -981,8 +980,15 @@ function applyRobotStates(): void {
       dock.position.set(robot.dockXCm / 100, (lift + .4) / 100 + .0125, robot.dockYCm / 100)
     }
     const record = robotExtras.get(robot.deviceId) ?? { count: -1, at: 0 }
+    const id = 'robot-trail:' + robot.deviceId
+    // 任务收尾会把轨迹一次清空，而收尾后机器人空闲、不再有状态更新：这次清空若落在节流窗口里被跳过，就永远不会重放，
+    // 轨迹带会一直留到下一次任务。所以轨迹已空时直接释放，不参与节流；只在网格还在时做一次，空闲后的每次同步都不会再碰它。
+    if (!robot.trail.length && record.trail) {
+      disposeMesh(id)
+      record.trail = undefined
+      record.count = 0
+    }
     if (robot.trail.length !== record.count && now - record.at >= TRAIL_REBUILD_MS) {
-      const id = 'robot-trail:' + robot.deviceId
       disposeMesh(id)
       record.trail = undefined
       if (robot.trail.length > 1) {
@@ -1231,10 +1237,10 @@ onUnmounted(() => {
 <template>
   <div :class="['plan-3d', { 'plan-3d--panorama': panorama, 'plan-3d--active': !!active }]">
     <canvas ref="canvas" @keydown="wake" @pointerleave="hover()" @contextmenu.prevent="props.editor && cancelPlacement()" tabindex="0" aria-label="户型三维视图"></canvas>
-    <RobotOverheadLayer v-if="overhead && !quiet && !preview && robotView.width" :view-box="robotView" :units-per-px="robotView.unitsPerPx"
+    <RobotOverheadLayer v-if="robotLayer && overhead && !quiet && !preview && robotView.width" :view-box="robotView" :units-per-px="robotView.unitsPerPx"
       :floor-id="robotFloorId" :zone-active="!!zoneActive" :pending-zone="pendingZone ?? null"
       :pending-zones="pendingZones ?? null" :pending-room-ids="pendingRoomIds ?? null"
-      @zone-drawn="zone => emit('zoneDrawn', zone)" @zone-cancel="emit('zoneCancel')"
+      @zone-drawn="zone => emit('zoneDrawn', zone)"
       @room-picked="id => emit('roomPicked', id)" />
     <div v-if="unavailable" class="plan-3d__fallback">
       <slot name="fallback"><p>三维视图暂时不可用，仍可切回二维视图。</p></slot>

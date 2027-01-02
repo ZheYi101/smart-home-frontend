@@ -13,7 +13,9 @@ import {
   actionHint,
   areaM2,
   formatDuration,
+  resumeLeg,
   robotActions,
+  sameScope,
   scopeIsEmpty,
   scopeLabel,
   statusText,
@@ -54,6 +56,19 @@ const actions = computed<Partial<Record<RobotAction, ActionState>>>(() =>
 const visible = (action: RobotAction) => actions.value[action] && actions.value[action] !== 'hidden'
 const disabled = (action: RobotAction) => actions.value[action] === 'disabled' || !!robots.busy
 const hint = (action: RobotAction) => actionHint(current.value!, action, online.value, session.admin)
+
+// 预览结果只有在就是当前所选范围时才能拿来卡「开始清扫」：范围一变（点房间、整层、别处清了预览）就不再信旧预览。
+// 只在整个任务无法推进（目标一格都没有）时禁用；部分不可达的任务照常可以开始，后端也接受。
+const blockedStart = computed(() => {
+  const preview = plan.value
+  if (!idle.value || !preview || !sameScope(preview.scope, scope.value)) return ''
+  return !preview.reachable && preview.targetCells === 0 ? preview.message : ''
+})
+// 「继续」回到哪一段跟着 pausedFrom 走：回座 / 充电段的暂停写成「继续回充 / 继续充电」，让用户知道继续的是什么。
+const resumeText = computed(() => {
+  const leg = current.value ? resumeLeg(current.value) : 'cleaning'
+  return leg === 'returning' ? '继续回充' : leg === 'charging' ? '继续充电' : '继续'
+})
 
 // 房间列表跟机器人所在楼层走：首页当前楼层或机器人自己上报的楼层。
 const rooms = computed<RoomOption[]>(() => {
@@ -156,8 +171,12 @@ onUnmounted(() => window.clearInterval(clock))
 <template>
   <div class="robot-cleaning">
     <div v-if="robots.error" class="notice notice--error" role="alert">{{ robots.error }}</div>
-    <p v-if="!list.length" class="empty">
-      当前户型还没有扫地机器人。可在「模板库」中选用「扫地机器人」并布放到平面图。
+    <!-- 没读完之前不断言「没有机器人」；空态按角色指路：成员看不到「模板库」，该去找住宅所有者。 -->
+    <p v-if="!robots.loaded && !robots.error" class="empty">正在读取机器人状态…</p>
+    <p v-else-if="!list.length && !robots.error" class="empty">
+      {{ session.admin
+        ? '当前户型还没有扫地机器人。可在「模板库」中选用「扫地机器人」并布放到平面图。'
+        : '当前户型还没有扫地机器人。住宅所有者可以在「模板库」中选用「扫地机器人」并布放到平面图。' }}
     </p>
     <template v-else>
       <div v-if="list.length > 1" class="robot-cleaning__choose">
@@ -197,14 +216,20 @@ onUnmounted(() => window.clearInterval(clock))
         <dl class="robot-cleaning__facts">
           <div><dt>坐标</dt><dd>{{ Math.round(current.xCm) }}, {{ Math.round(current.yCm) }} cm</dd></div>
           <div><dt>朝向</dt><dd>{{ Math.round(current.headingDeg) }}°</dd></div>
-          <div><dt>覆盖</dt><dd>{{ current.coveragePercent }}%</dd></div>
-          <div><dt>已扫</dt><dd>{{ current.coveredCells }} / {{ current.totalCells }} 格</dd></div>
-          <div v-if="current.totalCells"><dt>面积</dt><dd>{{ areaM2(current.coveredCells, current.cellCm) }} / {{ areaM2(current.totalCells, current.cellCm) }} m²</dd></div>
+          <!-- 进度只在任务进行中显示：待机 / 不可达时这些仍是上一次任务的数，切换范围后容易被误读成当前范围的进度
+               （每次任务的面积与时长在「最近清扫」里）。数字按面积说，格数放进 title。 -->
+          <template v-if="taskActive(current.status)">
+            <div><dt>覆盖</dt><dd>{{ current.coveragePercent }}%</dd></div>
+            <div :title="`${current.coveredCells} / ${current.totalCells} 格`">
+              <dt>已扫</dt><dd>{{ areaM2(current.coveredCells, current.cellCm) }} / {{ areaM2(current.totalCells, current.cellCm) }} m²</dd>
+            </div>
+          </template>
           <div v-if="elapsed"><dt>已运行</dt><dd>{{ elapsed }}</dd></div>
           <div v-if="eta"><dt>预计剩余</dt><dd>{{ eta }}</dd></div>
           <!-- 不可达计数跟整个任务走：清扫、暂停与回充收尾腿都有意义，任务因不可达收尾时保留点名，待机后才算历史。 -->
-          <div v-if="current.unreachableCells && (taskActive(current.status) || current.status === 'unreachable')">
-            <dt>不可达</dt><dd>{{ current.unreachableCells }} 格</dd>
+          <div v-if="current.unreachableCells && (taskActive(current.status) || current.status === 'unreachable')"
+            :title="`${current.unreachableCells} 格`">
+            <dt>不可达</dt><dd>约 {{ areaM2(current.unreachableCells, current.cellCm) }} m²</dd>
           </div>
           <!-- 范围同样跟整个任务走：回充、充电是收尾腿而非新任务，范围不消失；任务结束（待机/不可达）后才隐藏。 -->
           <div v-if="taskActive(current.status)"><dt>范围</dt><dd>{{ scopeText }}</dd></div>
@@ -213,16 +238,19 @@ onUnmounted(() => window.clearInterval(clock))
           :class="{ 'robot-cleaning__message--door': headline.doors.length, 'robot-cleaning__message--bad': headline.bad }">
           <AppIcon v-if="headline.doors.length" name="doorway" :size="15" />{{ headline.text }}
         </p>
-        <!-- 预览详情只在待机时显示：预览消息已提到消息位，这里只放范围与栅格计数，不再重复一句话。 -->
-        <div v-if="plan && idle" class="robot-cleaning__plan">
-          <small>范围 {{ scopeLabel(plan.scope, rooms) }} · 栅格 {{ plan.cellCm }} cm · 目标 {{ plan.targetCells }} 格 · 不可达 {{ plan.unreachableCells }} 格</small>
+        <!-- 预览详情只在待机时显示：预览消息已提到消息位，这里按面积补范围与不可达（为 0 时省略），格数放进 title。 -->
+        <div v-if="plan && idle" class="robot-cleaning__plan"
+          :title="`目标 ${plan.targetCells} 格 · 不可达 ${plan.unreachableCells} 格 · 栅格 ${plan.cellCm} cm`">
+          <small>范围 {{ scopeLabel(plan.scope, rooms) }} · 清扫面积约 {{ areaM2(plan.targetCells, plan.cellCm) }} m²<template v-if="plan.unreachableCells">
+            · 不可达约 {{ areaM2(plan.unreachableCells, plan.cellCm) }} m²</template></small>
         </div>
         <div class="robot-cleaning__actions">
-          <AppButton v-if="visible('start')" variant="primary" :disabled="disabled('start')" :title="hint('start')"
-            @click="run('start')">开始清扫</AppButton>
+          <!-- 当前所选范围一格都到不了时禁用开始，title 用预览给出的原因（如某扇门未开）。 -->
+          <AppButton v-if="visible('start')" variant="primary" :disabled="disabled('start') || !!blockedStart"
+            :title="hint('start') || blockedStart" @click="run('start')">开始清扫</AppButton>
           <AppButton v-if="visible('pause')" :disabled="disabled('pause')" @click="run('pause')">暂停</AppButton>
           <AppButton v-if="visible('resume')" variant="primary" :disabled="disabled('resume')" :title="hint('resume')"
-            @click="run('resume')">继续</AppButton>
+            @click="run('resume')">{{ resumeText }}</AppButton>
           <AppButton v-if="visible('stop')" :disabled="disabled('stop')" @click="run('stop')">停止</AppButton>
           <AppButton v-if="visible('dock')" :disabled="disabled('dock')" :title="hint('dock')" @click="run('dock')">回充</AppButton>
           <AppButton v-if="idle" variant="ghost" :disabled="!!robots.busy || !session.admin"

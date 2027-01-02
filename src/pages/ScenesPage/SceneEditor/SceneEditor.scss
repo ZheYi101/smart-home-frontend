@@ -31,6 +31,8 @@
     margin-top: 6px;
 
     label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+    // 场景里存着、但机器人所在楼层已经没有的房间：点名提醒，别让它悄悄跟着保存。
+    label.scene-editor__stale { color: var(--warning); }
   }
 
   &__actions { display: flex; flex-direction: column; gap: 9px; }

@@ -1957,17 +1957,24 @@ test('场景动作摘要：机器人指令带中文指令名与清扫范围', ()
   assert.equal(actionSummary(start(undefined)), '开始清扫 · 整层')
   assert.equal(actionSummary(start([])), '开始清扫 · 整层')
   assert.equal(actionSummary(start(['r1', 'r2']), rooms), '开始清扫 · 卧室、客厅')
-  // 陌生房间 id 退回到数量。
-  assert.equal(actionSummary(start(['x1', 'x2']), rooms), '开始清扫 · 2 个房间')
+  // 陌生房间 id 退回到数量：布局已加载时说明这些房间已经不在了；布局还没出来（没有房间表）时只说数量，不能冤枉房间。
+  assert.equal(actionSummary(start(['x1', 'x2']), rooms), '开始清扫 · 2 个已不在的房间')
   assert.equal(actionSummary(start(['x1', 'x2'])), '开始清扫 · 2 个房间')
-  assert.equal(actionSummary(start(['r1', 'x9']), rooms), '开始清扫 · 卧室、1 个房间')
+  assert.equal(actionSummary(start(['x1', 'x2']), []), '开始清扫 · 2 个房间')
+  assert.equal(actionSummary(start(['r1', 'x9']), rooms), '开始清扫 · 卧室、1 个已不在的房间')
+  // 划区按块数说，可以和房间同时出现。
+  const zones = [{ xCm: 0, yCm: 0, widthCm: 100, depthCm: 100 }]
+  assert.equal(actionSummary({ actionType: 'robot_command', capability: 'start', parameters: { zones } }), '开始清扫 · 划区 1 处')
+  assert.equal(actionSummary({ actionType: 'robot_command', capability: 'start', parameters: { roomIds: ['r1'], zones } }, rooms), '开始清扫 · 卧室、划区 1 处')
   assert.equal(actionSummary(start(['r1']), rooms), '开始清扫 · 卧室')
   // 非开始指令没有清扫范围。
   assert.equal(actionSummary({ actionType: 'robot_command', capability: 'dock', parameters: {} }), '回充')
   assert.equal(actionSummary({ actionType: 'robot_command', capability: 'pause', parameters: {} }), '暂停清扫')
   // 未知指令退回到原始 capability 文案。
   assert.equal(actionSummary({ actionType: 'robot_command', capability: 'fly', parameters: {} }), 'fly')
-  assert.equal(sceneActionLabels.robot_command, '控制扫地机器人')
+  // 动作类型名与场景编辑器下拉一致（卡片、时间线、场景坞不另起名字）。
+  assert.equal(sceneActionLabels.robot_command, '机器人指令')
+  assert.equal(sceneActionLabels.device_command, '设备命令')
   assert.deepEqual([...ROBOT_ACTIONS], ['start', 'pause', 'resume', 'stop', 'dock'])
   assert.equal(ROBOT_TYPE_ID, 'builtin.robot_vacuum')
   assert.equal(robotActionLabels.resume, '继续清扫')

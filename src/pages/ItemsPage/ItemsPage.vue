@@ -12,6 +12,7 @@ import { useCatalogStore } from '@/stores/catalog'
 import { useSessionStore } from '@/stores/session'
 import { deviceSummary } from '@/utils/deviceDisplay'
 import { inventoryFloors, inventoryRows, matchesRow, type InventoryRow } from '@/utils/inventory'
+import { ROBOT_TYPE_ID } from '@/types/robot'
 import { useDeviceStore } from '@/stores/devices'
 import { useLayoutStore } from '@/stores/layout'
 import ItemTransfer from './ItemTransfer/ItemTransfer.vue'
@@ -47,6 +48,7 @@ const categories = computed(() => [...new Set(rows.value.map(row => row.category
 const visibleRows = computed(() => rows.value.filter(row => matchesRow(row, filters)))
 const selected = computed(() => rows.value.find(row => row.id === selectedId.value))
 const currentDevice = computed(() => selected.value?.deviceId ? devices.value[selected.value.deviceId] : null)
+const robotDevice = computed(() => currentDevice.value?.typeId === ROBOT_TYPE_ID)
 const selectedType = computed(() => catalog.itemTypesById.get(filters.type))
 const controlCount = computed(() => visibleRows.value.filter(row => !!row.deviceId).length)
 const filtered = computed(() => Object.values(filters).some(Boolean))
@@ -244,15 +246,20 @@ async function save() {
         </p>
       </div>
       <template v-if="currentDevice">
-        <DeviceControlPanel :key="currentDevice.deviceId" :device-id="currentDevice.deviceId" />
+        <!-- 机器人没有可写的设备能力，通用控制卡上什么都点不了：这里指路到首页的清扫面板（深链会直接打开它）。 -->
+        <div v-if="robotDevice" class="items__robot">
+          <p class="hint">扫地机器人在首页操作：开始、暂停、回充、划区清扫和清扫记录都在首页的清扫面板里。</p>
+          <RouterLink :to="{ name: 'home', query: { floor: selected.floorId, item: selected.id } }">去首页操作 <AppIcon name="next" :size="16" /></RouterLink>
+        </div>
+        <DeviceControlPanel v-else :key="currentDevice.deviceId" :device-id="currentDevice.deviceId" />
         <DeviceSimulation v-if="session.admin" :key="'sim-' + currentDevice.deviceId" :device-id="currentDevice.deviceId" />
       </template>
       <p v-else-if="selected.deviceId" class="hint">设备状态暂不可用，请稍后重试。</p>
       <p v-else-if="selected.deviceTypeId" class="hint">保存布局后即可控制这台设备。</p>
       <p v-if="otherDraft" class="notice notice--warn">请先保存 {{ floor?.name }} 的草稿，再修改这一层。</p>
       <p v-if="confirming" class="notice notice--warn" role="alert">
-        确认从 {{ selected.floorName }} 移除“{{ selected.name }}”？
-        {{ selected.deviceId ? '保存后关联的设备也会移除。' : '保存后生效。' }}
+        确认删除{{ selected.floorName }}的“{{ selected.name }}”？删除后立即保存。
+        {{ selected.deviceId ? '关联的设备也会一并删除。' : '' }}
       </p>
       <template #footer>
         <AppButton v-if="confirming" size="sm" @click="confirming = false">取消</AppButton>

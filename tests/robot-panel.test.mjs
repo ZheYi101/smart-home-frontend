@@ -13,6 +13,9 @@ const moduleFor = name => vite.ssrLoadModule('/src/' + name + '.ts')
 const { SUCTION_LEVELS, SUCTION_LABELS, suctionLabel, isSuctionLevel } = await moduleFor('utils/robotSuction')
 const { runTimeLabel, runStatusLabel, runStatusClass } = await moduleFor('utils/robotRuns')
 const { useRobotStore } = await moduleFor('stores/robots')
+const { useDeviceStore } = await moduleFor('stores/devices')
+const { robotActions, actionHint, resumeLeg, sameScope, areaM2 } = await moduleFor('utils/robotOverlay')
+const { ROBOT_STATUS_TEXT } = await moduleFor('types/robot')
 
 const nativeFetch = globalThis.fetch
 const previousWindow = globalThis.window
@@ -164,4 +167,138 @@ test('清扫记录接口不可用时保持安静，可用时按 limit 拉取', a
   assert.equal(robots.runs.r1[0].id, 'run-2')
   await robots.loadRuns('r1')
   assert.equal(robots.runs.r1.length, 1)
+})
+
+test('回座 / 充电段暂停后的「继续」不看电量，清扫段仍卡 15%；不可达状态文案不再说「部分」', () => {
+  const low = { batteryPercent: 8, xCm: 0, yCm: 0 }
+  assert.equal(ROBOT_STATUS_TEXT.unreachable, '不可达')
+  // 清扫段暂停：低电禁用并提示先回充。
+  const cleaning = { ...low, status: 'paused', pausedFrom: 'cleaning' }
+  assert.equal(robotActions(cleaning, true).resume, 'disabled')
+  assert.match(actionHint(cleaning, 'resume', true), /电量低于 15%/)
+  // 旧快照没有 pausedFrom：按清扫段算。
+  assert.equal(resumeLeg({ status: 'paused' }), 'cleaning')
+  // 回座段 / 充电段暂停：低电也能继续，提示不再把人引向「回充」（那会放弃续扫）。
+  for (const pausedFrom of ['returning', 'charging']) {
+    const state = { ...low, status: 'paused', pausedFrom }
+    assert.equal(resumeLeg(state), pausedFrom)
+    assert.equal(robotActions(state, true).resume, 'ready')
+    assert.equal(actionHint(state, 'resume', true), '')
+    // 回充按钮给出口头说明：手动回充会放弃当前断点。
+    assert.match(actionHint(state, 'dock', true), /手动回充/)
+    // 开始仍按规则：待机低电禁用。
+    assert.equal(robotActions({ ...low, status: 'idle' }, true).start, 'disabled')
+    assert.equal(robotActions({ ...low, status: 'idle' }, true).resume, 'hidden')
+  }
+  // 成员与离线照旧优先禁用。
+  assert.equal(robotActions({ ...low, status: 'paused', pausedFrom: 'returning' }, true, false).resume, 'disabled')
+  assert.equal(robotActions({ ...low, status: 'paused', pausedFrom: 'charging' }, false).resume, 'disabled')
+})
+
+test('sameScope 按集合比较房间与划区：顺序、重复、单块 zone 旧写法都算同一范围', () => {
+  const box = (xCm, yCm, widthCm, depthCm) => ({ xCm, yCm, widthCm, depthCm })
+  assert.equal(sameScope(null, undefined), true)
+  assert.equal(sameScope({ roomIds: [] }, {}), true)
+  assert.equal(sameScope({ roomIds: ['a', 'b'] }, { roomIds: ['b', 'a'] }), true)
+  assert.equal(sameScope({ roomIds: ['a', 'a'] }, { roomIds: ['a'] }), true)
+  assert.equal(sameScope({ roomIds: ['a'] }, { roomIds: ['a', 'b'] }), false)
+  assert.equal(sameScope({ zone: box(0, 0, 100, 100) }, { zones: [box(0, 0, 100, 100)] }), true)
+  assert.equal(sameScope({ zones: [box(0, 0, 10, 10), box(50, 50, 20, 20)] }, { zones: [box(50, 50, 20, 20), box(0, 0, 10, 10)] }), true)
+  assert.equal(sameScope({ zones: [box(0, 0, 10, 10)] }, { zones: [box(0, 0, 10, 11)] }), false)
+  assert.equal(sameScope({ roomIds: ['a'], zones: [box(0, 0, 10, 10)] }, { roomIds: ['a'] }), false)
+  assert.equal(areaM2(126, 25), 7.9)
+})
+
+test('预览请求乱序：只采纳最新一次，旧响应不写 plans 与 error；forgetPlan 作废在途请求并复位 busy', async () => {
+  const robots = useRobotStore()
+  const pending = []
+  request = (path, method, body) => {
+    if (path === '/api/robots/r1/plan' && method === 'POST') {
+      return new Promise((resolve, reject) => pending.push({ body, resolve, reject }))
+    }
+    throw new Error('存在未模拟的请求：' + path)
+  }
+  const plan = over => ({ floorId: 'f', cellCm: 25, columns: 1, rows: 1, freeCells: 1, reachableCells: 1,
+    unreachableCells: 0, targetCells: 1, path: [], coveragePercent: 0, reachable: true, message: '', ...over })
+  const first = robots.preview('r1', { zones: [{ xCm: 0, yCm: 0, widthCm: 10, depthCm: 10 }] })
+  const second = robots.preview('r1', { roomIds: ['甲'] })
+  assert.equal(robots.busy, 'r1')
+  // 第二次请求先回：采纳；第一次后到：丢弃。
+  pending[1].resolve(response(plan({ targetCells: 2, scope: { roomIds: ['甲'] } })))
+  assert.equal((await second).targetCells, 2)
+  assert.equal(robots.busy, null)
+  pending[0].reject(new Error('路径规划失败'))
+  assert.equal(await first, null)
+  assert.equal(robots.plans.r1.targetCells, 2)
+  assert.equal(robots.error, '')
+  // 划区中途取消：在途的预览晚到不再把旧范围画回来，busy 也不会卡住。
+  const third = robots.preview('r1', { roomIds: ['乙'] })
+  assert.equal(robots.busy, 'r1')
+  robots.forgetPlan('r1')
+  assert.equal(robots.busy, null)
+  pending[2].resolve(response(plan({ targetCells: 3 })))
+  assert.equal(await third, null)
+  assert.equal(robots.plans.r1, undefined)
+  // 最新一次失败才写 error。
+  const fourth = robots.preview('r1', null)
+  pending[3].reject(new Error('网络抖动'))
+  await fourth
+  assert.equal(robots.error, '网络抖动')
+  assert.equal(robots.busy, null)
+})
+
+test('load()：同版本不让 REST 覆盖 WS 已推进的状态，重连补拉以 REST 为准，读过一次后 loaded 置真', async () => {
+  const robots = useRobotStore()
+  request = () => response({ items: [robotState({ xCm: 40, version: 5 })] })
+  await robots.load()
+  assert.equal(robots.loaded, true)
+  assert.equal(robots.states.r1.xCm, 40)
+  // WS 增量把位置推进到 90（版本不变，后端只在落库时递增）。
+  robots.applyState({ deviceId: 'r1', version: 5, xCm: 90, trailAppend: [] })
+  request = () => response({ items: [robotState({ xCm: 40, version: 5 })] })
+  await robots.load()
+  assert.equal(robots.states.r1.xCm, 90)
+  // 重连补拉：同版本以 REST 为准；本地版本更新时仍保留本地。
+  await robots.load({ force: true })
+  assert.equal(robots.states.r1.xCm, 40)
+  robots.applyState({ deviceId: 'r1', version: 6, xCm: 120 })
+  await robots.load({ force: true })
+  assert.equal(robots.states.r1.xCm, 120)
+  // REST 版本更新时平时也覆盖；失败同样算读过一次。
+  request = () => response({ items: [robotState({ xCm: 10, version: 7 })] })
+  await robots.load()
+  assert.equal(robots.states.r1.xCm, 10)
+  request = () => response({ code: 'X', message: '机器人状态加载失败' }, 500)
+  await robots.load()
+  assert.equal(robots.loaded, true)
+  assert.match(robots.error, /机器人状态加载失败/)
+})
+
+test('subscribe() 建在 store 作用域：调用方作用域停掉后，长连接恢复仍会补拉', async () => {
+  const robots = useRobotStore()
+  const devices = useDeviceStore()
+  let loads = 0
+  request = (path, method) => {
+    if (path === '/api/robots' && method === 'GET') {
+      loads += 1
+      return response({ items: [robotState()] })
+    }
+    throw new Error('存在未模拟的请求：' + path)
+  }
+  const { effectScope, nextTick } = await import('vue')
+  const owner = effectScope()
+  const unsubscribe = owner.run(() => robots.subscribe())
+  assert.equal(typeof unsubscribe, 'function')
+  owner.stop()
+  devices.connection = 'open'
+  await nextTick()
+  await flush()
+  assert.equal(loads, 1)
+  assert.equal(robots.states.r1.deviceId, 'r1')
+  // 再次调用不重复建订阅；非 open 的变化不触发补拉。
+  robots.subscribe()
+  devices.connection = 'closed'
+  await nextTick()
+  await flush()
+  assert.equal(loads, 1)
 })
