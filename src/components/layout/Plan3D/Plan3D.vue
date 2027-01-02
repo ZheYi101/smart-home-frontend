@@ -113,6 +113,9 @@ const overhead = ref(false)
 // 俯视时叠一层与平面坐标对齐的机器人图层（厘米）。viewBox 由相机的正交投影反算：相机不动就不变，
 // 机器人移动只靠 store 更新，不逐帧投影。只看一层时才知道机器人属于哪层；层叠全屋视图没有俯视。
 const robotView = ref({ x: 0, y: 0, width: 0, height: 0, unitsPerPx: 1 })
+// 机器人附加图层（按服务端位姿移动模型、充电座、光环、轨迹）只在全景首页显示。
+// 户型编辑页是纯编辑器：机器人只是一件可拖动、可删除的家具，位置来自布局草稿，不能被机器人状态钉回充电座。
+const robotLayer = computed(() => !props.editor)
 const robotFloorId = computed(() => (props.floors.length === 1 ? props.floors[0].id : undefined))
 function updateRobotView(): void {
   if (!overhead.value || !camera || !canvas.value) return
@@ -848,9 +851,12 @@ function syncScene(): void {
   wallViews.length = 0
   const keep = new Set<string>()
   for (const { floor, lift } of levels.value) syncLevel(keep, floor, lift)
-  // robot- 前缀的充电座与轨迹网格由机器人状态维护，不随布局重建销毁。
+  // robot- 前缀的充电座与轨迹网格由机器人状态维护，不随布局重建销毁；没有机器人图层时一并清掉。
   for (const id of [...meshes.keys()]) {
-    if (!keep.has(id) && !id.startsWith('robot-')) disposeMesh(id)
+    if (keep.has(id)) continue
+    if (id.startsWith('robot-') && robotLayer.value) continue
+    disposeMesh(id)
+    if (id.startsWith('robot-')) robotExtras.delete(id.slice(id.indexOf(':') + 1))
   }
 
   parts.clear()
@@ -930,7 +936,7 @@ const HALO_COLOR: Record<RobotStatus, string> = {
 }
 
 function applyRobotStates(): void {
-  if (!scene) return
+  if (!scene || !robotLayer.value) return
   const now = performance.now()
   const seen = new Set<string>()
   for (const robot of Object.values(robotStore.states)) {
@@ -1081,8 +1087,10 @@ watch(() => robotStore.states, applyRobotStates, { deep: true })
 
 onMounted(() => {
   if (!canvas.value) return
-  robotStore.subscribe()
-  void robotStore.load()
+  if (robotLayer.value) {
+    robotStore.subscribe()
+    void robotStore.load()
+  }
   window.addEventListener('keydown', dismiss)
   document.addEventListener('visibilitychange', wake)
   try {
