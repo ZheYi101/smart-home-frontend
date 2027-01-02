@@ -9,6 +9,7 @@ import { locationLabel } from '@/utils/panorama'
 import { useDeviceStore } from '@/stores/devices'
 import { useSceneStore } from '@/stores/scenes'
 import { capabilityLabel, optionLabel } from '@/utils/deviceDisplay'
+import { ROBOT_ACTIONS, ROBOT_TYPE_ID, robotActionLabels, type RobotSceneAction } from '@/components/scenes/sceneLabels'
 import { formError } from '@/services/http/client'
 import type { DeviceSnapshot } from '@/types/device'
 import type { Scene, SceneActionType } from '@/types/scene'
@@ -36,6 +37,7 @@ interface ActionDraft {
   freshnessMinutes: number
   powerOff: boolean
   reason: string
+  roomIds: string[]
 }
 
 const form = reactive({
@@ -54,7 +56,7 @@ const missing = computed(() => props.scene?.kind === 'away'
 
 function completeAway() {
   const extra = missing.value.slice(0, Math.max(0, 20 - form.actions.length)).map(device => ({
-    ...temperatureFields(), ...awayTarget(device), reason: '离家时结束自动温控',
+    ...temperatureFields(), ...awayTarget(device), reason: '离家时结束自动温控', roomIds: [],
   }))
   form.actions.push(...extra)
 }
@@ -72,13 +74,26 @@ function getCapability(action: ActionDraft) {
     .find(cap => cap.writable && cap.key === action.capability)
 }
 
+function isRobot(device: DeviceSnapshot) {
+  return device.typeId === ROBOT_TYPE_ID
+}
+
 function targets(action: ActionDraft) {
   return deviceOptions.value.filter(device => {
+    // 扫地机器人没有可写能力，只能作为机器人指令动作的目标。
+    if (action.actionType === 'robot_command') return isRobot(device)
+    if (isRobot(device)) return false
     const options = capabilityOptions(device.deviceId)
     if (action.actionType === 'device_command') return options.length > 0
     return options.includes('targetTemperature')
       && (action.actionType === 'stop_temperature' || options.includes('mode'))
   })
+}
+
+function robotRooms(action: ActionDraft) {
+  const device = deviceStore.devices[action.deviceId]
+  if (!device) return []
+  return layout.floors.find(floor => floor.id === device.floorId)?.rooms ?? []
 }
 
 function temperatureFields(parameters: Record<string, unknown> = {}) {
@@ -94,7 +109,7 @@ function temperatureFields(parameters: Record<string, unknown> = {}) {
 
 function blankAction(): ActionDraft {
   const action: ActionDraft = {
-    actionType: 'device_command', deviceId: '', capability: '', value: null, delayMs: 0,
+    actionType: 'device_command', deviceId: '', capability: '', value: null, delayMs: 0, roomIds: [],
     ...temperatureFields(),
   }
   selectType(action)
@@ -113,6 +128,9 @@ function loadScene(scene: Scene | null): void {
       capability: action.capability ?? '',
       value: action.value,
       delayMs: action.delayMs ?? 0,
+      roomIds: Array.isArray(action.parameters.roomIds)
+        ? action.parameters.roomIds.filter((id): id is string => typeof id === 'string')
+        : [],
       ...temperatureFields(action.parameters),
     }))
     : [blankAction()]
@@ -149,6 +167,14 @@ function selectType(action: ActionDraft) {
 }
 
 function onDeviceChange(action: ActionDraft) {
+  // 选中扫地机器人时切到机器人指令；换成普通设备则退回设备命令。
+  if (isRobot(deviceStore.devices[action.deviceId])) {
+    action.actionType = 'robot_command'
+    if (!ROBOT_ACTIONS.includes(action.capability as RobotSceneAction)) action.capability = 'start'
+    resetValue(action)
+    return
+  }
+  if (action.actionType === 'robot_command') action.actionType = 'device_command'
   const options = capabilityOptions(action.deviceId)
   if (!options.includes(action.capability)) action.capability = options[0] ?? ''
   resetValue(action)
@@ -175,6 +201,10 @@ function parametersOf(action: ActionDraft, index: number): Record<string, unknow
   }
   if (action.actionType === 'stop_temperature') {
     return { powerOff: action.powerOff, reason: action.reason.trim() }
+  }
+  if (action.actionType === 'robot_command') {
+    // 只有开始清扫携带房间范围，缺省表示整层。
+    return action.capability === 'start' ? { roomIds: action.roomIds } : {}
   }
   const cap = getCapability(action)
   if (!cap) throw new Error(label + '的设备能力不可用。')
@@ -212,7 +242,8 @@ async function submit(): Promise<void> {
       return {
         actionType: action.actionType,
         deviceId: action.deviceId,
-        capability: action.actionType === 'device_command' ? action.capability : null,
+        capability: action.actionType === 'device_command' || action.actionType === 'robot_command'
+          ? action.capability : null,
         value: action.actionType === 'device_command' ? action.value : null,
         delayMs: Number(action.delayMs) || 0,
         parameters,
@@ -291,6 +322,7 @@ async function submit(): Promise<void> {
               <option value="device_command">设备命令</option>
               <option value="dynamic_temperature">动态温控</option>
               <option value="stop_temperature">停止温控</option>
+              <option value="robot_command">机器人指令</option>
             </select>
             <div class="scene-editor__action-tools">
               <AppButton size="sm" variant="ghost" :disabled="index === 0" @click="moveAction(index, -1)">上移</AppButton>
@@ -347,6 +379,23 @@ async function submit(): Promise<void> {
             <label class="field">读数有效期（分钟）
               <input v-model.number="action.freshnessMinutes" class="input" type="number" min="1" max="1440" step="1" />
             </label>
+          </div>
+          <div v-else-if="action.actionType === 'robot_command'" class="field-row">
+            <label class="field">
+              机器人指令
+              <select v-model="action.capability" class="select">
+                <option v-for="entry in ROBOT_ACTIONS" :key="entry" :value="entry">{{ robotActionLabels[entry] }}</option>
+              </select>
+            </label>
+            <div v-if="action.capability === 'start'" class="field">
+              <span>清扫范围，不选即整层</span>
+              <div class="scene-editor__rooms">
+                <label v-for="room in robotRooms(action)" :key="room.id">
+                  <input v-model="action.roomIds" type="checkbox" :value="room.id" />
+                  {{ room.name }}
+                </label>
+              </div>
+            </div>
           </div>
           <div v-else class="field-row">
             <label><input v-model="action.powerOff" type="checkbox" /> 结束温控后关机</label>

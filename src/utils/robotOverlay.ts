@@ -71,7 +71,8 @@ export function robotActions(
     pause: state.status === 'cleaning' || state.status === 'returning' ? act(true) : 'hidden',
     resume: state.status === 'paused' ? act(online && !low) : 'hidden',
     stop: idle ? 'hidden' : act(true),
-    dock: act(online && state.status !== 'charging' && !docked),
+    // 回充中已经在回座的路上了，再点回充没有意义。
+    dock: act(online && state.status !== 'charging' && state.status !== 'returning' && !docked),
   }
 }
 
@@ -89,6 +90,7 @@ export function actionHint(
   }
   if (action === 'dock') {
     if (state.status === 'charging') return '正在充电'
+    if (state.status === 'returning') return '正在返回充电座'
     if (state.status === 'idle' && state.batteryPercent >= 99) return '电量充足，无需回充'
   }
   return ''

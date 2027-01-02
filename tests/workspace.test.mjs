@@ -15,7 +15,7 @@ const { starterPlan } = await moduleFor('utils/starterPlan')
 const { useDrawing } = await moduleFor('pages/PlanPage/Plan2D/useDrawing')
 const { backdropTap } = await moduleFor('components/ui/AppDialog/backdrop')
 const { touchViewport } = await moduleFor('pages/PlanPage/Plan2D/touchViewport')
-const { delayLabel } = await moduleFor('components/scenes/sceneLabels')
+const { delayLabel, actionSummary, sceneActionLabels, ROBOT_ACTIONS, ROBOT_TYPE_ID, robotActionLabels } = await moduleFor('components/scenes/sceneLabels')
 const { useSceneControls } = await moduleFor('components/scenes/useSceneControls')
 const { useLayoutStore } = await moduleFor('stores/layout')
 const { useDeviceStore } = await moduleFor('stores/devices')
@@ -1816,6 +1816,9 @@ test('面板按钮规则随状态、在线与电量变化，禁用时给出原�
   assert.equal(robotActions({ ...docked, status: 'paused', xCm: 300 }, false).resume, 'disabled')
   assert.equal(robotActions({ ...docked, status: 'charging', xCm: 110 }, true).dock, 'disabled')
   assert.equal(robotActions({ ...docked, status: 'charging', xCm: 110 }, true).stop, 'ready')
+  // 回充途中（含扫完自动回座）已经在回去了，再点回充没有意义；提示说明原因。
+  assert.equal(robotActions({ ...docked, status: 'returning', xCm: 300 }, true).dock, 'disabled')
+  assert.equal(actionHint({ ...docked, status: 'returning' }, 'dock', true), '正在返回充电座')
   assert.equal(robotActions({ ...docked, status: 'unreachable', xCm: 300 }, true).start, 'ready')
   // 成员账号：所有操作按钮禁用并说明原因，不再等到后端 403。
   assert.equal(robotActions(docked, true, false).start, 'disabled')
@@ -1941,4 +1944,42 @@ test('俯视图层：点列按数组引用缓存拼接；划区由两点归一�
   // 拖动中的草框不设最小尺寸。
   assert.deepEqual(zoneFromPoints({ xCm: 100, yCm: 100 }, { xCm: 110, yCm: 112 }, 0), { xCm: 100, yCm: 100, widthCm: 10, depthCm: 12 })
   assert.equal(zoneLabel({ xCm: 0, yCm: 0, widthCm: 300, depthCm: 267 }), '划区 3×2.7 m')
+})
+
+test('场景动作摘要：机器人指令带中文指令名与清扫范围', () => {
+  const rooms = [{ id: 'r1', name: '卧室' }, { id: 'r2', name: '客厅' }]
+  const start = roomIds => ({ actionType: 'robot_command', capability: 'start', parameters: { roomIds } })
+  // 不选房间即整层；roomIds 缺省同样按整层展示。
+  assert.equal(actionSummary({ actionType: 'robot_command', capability: 'start', parameters: {} }), '开始清扫 · 整层')
+  assert.equal(actionSummary(start(undefined)), '开始清扫 · 整层')
+  assert.equal(actionSummary(start([])), '开始清扫 · 整层')
+  assert.equal(actionSummary(start(['r1', 'r2']), rooms), '开始清扫 · 卧室、客厅')
+  // 陌生房间 id 退回到数量。
+  assert.equal(actionSummary(start(['x1', 'x2']), rooms), '开始清扫 · 2 个房间')
+  assert.equal(actionSummary(start(['x1', 'x2'])), '开始清扫 · 2 个房间')
+  assert.equal(actionSummary(start(['r1', 'x9']), rooms), '开始清扫 · 卧室、1 个房间')
+  assert.equal(actionSummary(start(['r1']), rooms), '开始清扫 · 卧室')
+  // 非开始指令没有清扫范围。
+  assert.equal(actionSummary({ actionType: 'robot_command', capability: 'dock', parameters: {} }), '回充')
+  assert.equal(actionSummary({ actionType: 'robot_command', capability: 'pause', parameters: {} }), '暂停清扫')
+  // 未知指令退回到原始 capability 文案。
+  assert.equal(actionSummary({ actionType: 'robot_command', capability: 'fly', parameters: {} }), 'fly')
+  assert.equal(sceneActionLabels.robot_command, '控制扫地机器人')
+  assert.deepEqual([...ROBOT_ACTIONS], ['start', 'pause', 'resume', 'stop', 'dock'])
+  assert.equal(ROBOT_TYPE_ID, 'builtin.robot_vacuum')
+  assert.equal(robotActionLabels.resume, '继续清扫')
+  assert.equal(robotActionLabels.stop, '停止清扫')
+})
+
+test('离家补全忽略扫地机器人：它没有可写能力，不能进设备命令或温控场景', () => {
+  const devices = [
+    { deviceId: 'r', typeId: 'builtin.robot_vacuum' },
+    { deviceId: 'l', typeId: 'builtin.light' },
+    { deviceId: 'a', typeId: 'builtin.air_conditioner' },
+  ]
+  const missing = missingAwayDevices(devices, [])
+  assert.deepEqual(missing.map(d => d.deviceId), ['l', 'a'])
+  // 全是机器人时没有建议，也就不会有人对机器人调用 awayTarget。
+  assert.deepEqual(missingAwayDevices([{ deviceId: 'r', typeId: 'builtin.robot_vacuum' }], [])
+    .map(d => d.deviceId), [])
 })

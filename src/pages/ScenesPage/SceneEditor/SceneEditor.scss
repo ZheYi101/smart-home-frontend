@@ -23,6 +23,16 @@
     label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
   }
 
+  // 机器人指令的清扫范围：按机器人所在楼层的房间多选，不选即整层。
+  &__rooms {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    margin-top: 6px;
+
+    label { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+  }
+
   &__actions { display: flex; flex-direction: column; gap: 9px; }
 
   &__actions-head {

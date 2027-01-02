@@ -164,7 +164,7 @@ onMounted(() => {
             <li v-for="action in scene.actions" :key="action.position">
               <span>{{ sceneActionLabels[action.actionType] }}</span>
               <span class="hint">{{ locationLabel(layoutStore.floors, devices.devices[action.deviceId]) }} {{ action.deviceName ?? devices.devices[action.deviceId]?.name ?? '设备已移除' }}</span>
-              <span class="scenes__action-value">{{ actionSummary(action) }}</span>
+              <span class="scenes__action-value">{{ actionSummary(action, rooms) }}</span>
               <span v-if="action.delayMs" class="pill">{{ delayLabel(action.delayMs) }}</span>
             </li>
             <li v-if="!scene.actions.length" class="hint">尚未配置动作。</li>
@@ -212,6 +212,10 @@ onMounted(() => {
               <option v-for="entry in orderedScenes" :key="entry.id" :value="entry.id">{{ entry.name }}</option>
             </select>
             <RunTimeline :run="selectedRun" />
+            <!-- 机器人指令一接受就算步骤成功，机器人还在首页继续扫：入口不只在运行中显示。 -->
+            <p v-if="selectedRun" class="scenes__watch">
+              <RouterLink class="scenes__watch-link" :to="{ name: 'home' }">到全景首页观看</RouterLink>
+            </p>
           </div>
         </section>
 

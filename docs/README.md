@@ -13,6 +13,7 @@
 
 按日期记录实际发生的变更、决策原因、验证结果和待办，最近的条目放在最上面。有源码、验证证据或 PR 时附链接。影响长期规则的决策同时更新对应的 `reference/` 文档，并从记录链接过去。
 
+- [点机器人开面板、扫完回座、机器人动作进场景](records/2027-01-02-robot-return-and-scenes.md)
 - [首页俯视图上的机器人图层与划区清扫](records/2027-01-02-robot-overhead-layer.md)
 - [E2 机器人前端打磨与按房间清扫](records/2027-01-01-robot-polish.md)
 - [机器人面板面积 / 时长 / 预计剩余与中文指令控制](records/2027-01-02-robot-panel-and-voice.md)

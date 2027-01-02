@@ -93,6 +93,13 @@ function changeFloor(id: string) {
 function select(target: Selection | null) {
   viewTools.value = false
   if (preview.value || quiet.value) return
+  // 机器人没有可写的设备能力，通用控制卡上什么都点不了：点它直接打开清扫面板。
+  const picked = target ? elements.value.find(({ item }) => item.id === target.id && item.elementKind === target.kind) : undefined
+  if (picked?.item.deviceId && robots.states[picked.item.deviceId]) {
+    selection.value = null
+    panel.value = 'robot'
+    return
+  }
   selection.value = target
   panel.value = noScene.value && chosen.value ? 'element' : null
 }
@@ -152,10 +159,9 @@ async function cleanZone(): Promise<void> {
   const robot = zoneRobot.value
   if (!zone || !robot || robots.busy) return
   if (await robots.command(robot.deviceId, 'start', { zone })) {
-    // command 成功开始时已清掉预览，这里只收尾界面状态。
+    // command 成功开始时已清掉预览，这里只收尾界面状态；不弹面板，用户刚在图上框了范围，留着图看它扫。
     pendingZone.value = null
     zonePlanRobot.value = null
-    panel.value = 'robot'
   }
 }
 watch(current, () => { if (zoneArmed.value) cancelZone() })
