@@ -71,6 +71,8 @@ export function robotActions(
     pause: state.status === 'cleaning' || state.status === 'returning' ? act(true) : 'hidden',
     resume: state.status === 'paused' ? act(online && !low) : 'hidden',
     stop: idle ? 'hidden' : act(true),
+    // 吸力档位不是面板上的动作按钮，由专门的档位选择器下发。
+    suction: 'hidden',
     // 回充中已经在回座的路上了，再点回充没有意义。
     dock: act(online && state.status !== 'charging' && state.status !== 'returning' && !docked),
   }
@@ -120,7 +122,7 @@ export function formatDuration(seconds: number): string {
 }
 
 export function scopeIsEmpty(scope?: RobotScope | null): boolean {
-  return !scope || (!scope.roomIds?.length && !scope.zone)
+  return !scope || (!scope.roomIds?.length && !scope.zone && !scope.zones?.length)
 }
 
 export function scopeRooms(scope: RobotScope | null | undefined): string[] {
@@ -133,14 +135,31 @@ export function zoneLabel(zone: RobotZone): string {
   return `划区 ${meters(zone.widthCm)}×${meters(zone.depthCm)} m`
 }
 
-/** 范围的中文描述：整层 / 房间名 / 划区尺寸。 */
+/** 范围里的全部矩形：优先读 zones，旧状态只有单块 zone 时包成一块。 */
+export function scopeZones(scope: RobotScope | null | undefined): RobotZone[] {
+  if (scope?.zones?.length) return scope.zones
+  return scope?.zone ? [scope.zone] : []
+}
+
+/** 多块划区的合并文案：一块沿用单框写法；多块给数量，超过三块只列前三块并以「等」收尾。 */
+export function zonesLabel(zones: readonly RobotZone[]): string {
+  if (!zones?.length) return ''
+  if (zones.length === 1) return zoneLabel(zones[0])
+  const listed = zones.slice(0, 3).map(zone => `${meters(zone.widthCm)}×${meters(zone.depthCm)} m`)
+  return `划区 ${zones.length} 处 · ${listed.join('、')}${zones.length > 3 ? ' 等' : ''}`
+}
+
+/** 范围的中文描述：整层 / 房间名 / 划区尺寸；房间与划区同时给定时合并列出。 */
 export function scopeLabel(scope: RobotScope | null | undefined, rooms: readonly RoomOption[]): string {
   if (scopeIsEmpty(scope)) return '整层'
-  if (scope?.zone) return zoneLabel(scope.zone)
+  const zones = scopeZones(scope)
   const names = new Map(rooms.map(room => [room.id, room.name]))
-  const known = (scope?.roomIds ?? []).map(id => names.get(id) ?? '')
-  const listed = known.filter(Boolean)
-  if (listed.length) return listed.join('、')
+  const listed = (scope?.roomIds ?? []).map(id => names.get(id) ?? '').filter(Boolean)
+  const parts = [
+    ...(listed.length ? [listed.join('、')] : []),
+    ...(zones.length ? [zonesLabel(zones)] : []),
+  ]
+  if (parts.length) return parts.join('、')
   const count = scope?.roomIds?.length ?? 0
   return count ? `${count} 个房间` : '整层'
 }
@@ -160,9 +179,9 @@ export function zoneFromPoints(a: PointLike, b: PointLike, minCm = 25): RobotZon
   }
 }
 
-/** 房间切换：已选则取消，否则加入；清空表示整层。 */
+/** 房间切换：已选则取消，否则加入；清空表示整层。切到房间时丢掉已框的矩形。 */
 export function toggleRoom(scope: RobotScope | null | undefined, roomId: string): RobotScope {
-  const current = scope?.zone ? [] : scopeRooms(scope)
+  const current = scope?.zone || scope?.zones?.length ? [] : scopeRooms(scope)
   const next = current.includes(roomId) ? current.filter(id => id !== roomId) : [...current, roomId]
   return { roomIds: next }
 }

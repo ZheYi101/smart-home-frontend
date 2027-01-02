@@ -64,6 +64,9 @@ const props = defineProps<{
   /** 划区清扫：激活时俯视图上的机器人图层接收拖拽，画出矩形后上抛 zoneDrawn。 */
   zoneActive?: boolean
   pendingZone?: RobotZone | null
+  /** 待确认的多框划区与点选的房间：图层据此画出全部矩形并高亮房间。 */
+  pendingZones?: RobotZone[] | null
+  pendingRoomIds?: string[] | null
 }>()
 const emit = defineEmits<{
   pick: [target: Selection | null]
@@ -73,6 +76,7 @@ const emit = defineEmits<{
   'cancel-placement': []
   zoneDrawn: [zone: RobotZone]
   zoneCancel: []
+  roomPicked: [roomId: string]
 }>()
 const apart = ref(true)
 const levels = computed(() => levelsOf(props.floors, apart.value))
@@ -1221,7 +1225,9 @@ onUnmounted(() => {
     <canvas ref="canvas" @keydown="wake" @pointerleave="hover()" @contextmenu.prevent="props.editor && cancelPlacement()" tabindex="0" aria-label="户型三维视图"></canvas>
     <RobotOverheadLayer v-if="overhead && !quiet && !preview && robotView.width" :view-box="robotView" :units-per-px="robotView.unitsPerPx"
       :floor-id="robotFloorId" :zone-active="!!zoneActive" :pending-zone="pendingZone ?? null"
-      @zone-drawn="zone => emit('zoneDrawn', zone)" @zone-cancel="emit('zoneCancel')" />
+      :pending-zones="pendingZones ?? null" :pending-room-ids="pendingRoomIds ?? null"
+      @zone-drawn="zone => emit('zoneDrawn', zone)" @zone-cancel="emit('zoneCancel')"
+      @room-picked="id => emit('roomPicked', id)" />
     <div v-if="unavailable" class="plan-3d__fallback">
       <slot name="fallback"><p>三维视图暂时不可用，仍可切回二维视图。</p></slot>
     </div>

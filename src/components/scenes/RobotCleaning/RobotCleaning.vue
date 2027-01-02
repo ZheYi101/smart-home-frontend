@@ -6,7 +6,9 @@ import { useDeviceStore } from '@/stores/devices'
 import { useSessionStore } from '@/stores/session'
 import { useLayoutStore } from '@/stores/layout'
 import { useRobotStore } from '@/stores/robots'
-import type { RobotAction, RobotScope, RobotState } from '@/types/robot'
+import type { RobotAction, RobotScope, RobotState, SuctionLevel } from '@/types/robot'
+import { runStatusClass, runStatusLabel, runTimeLabel } from '@/utils/robotRuns'
+import { SUCTION_LABELS, SUCTION_LEVELS, isSuctionLevel } from '@/utils/robotSuction'
 import {
   actionHint,
   areaM2,
@@ -75,7 +77,17 @@ const scopeText = computed(() => {
   return scopeLabel(current.value?.scope, rooms.value)
 })
 
+// 最近清扫行：最多 8 条，范围用房间名、面积按栅格换算、时长 m:ss；完整消息放在行的 title 里。
+const runRows = computed(() => (robots.runs[chosen.value] ?? []).slice(0, 8).map(run => ({
+  run,
+  scope: scopeLabel(run.scope, rooms.value),
+  area: areaM2(run.coveredCells, run.cellCm),
+  duration: formatDuration(run.durationSeconds),
+})))
+
 watch(chosen, () => { scope.value = wholeFloorScope() })
+// 面板打开或换机器人时拉一次清扫记录；任务收尾时 store 会自己补拉，接口没上线就安静地空着。
+watch(chosen, id => { if (id) void robots.loadRuns(id) }, { immediate: true })
 
 function pickRoom(id: string): void {
   scope.value = toggleRoom(scope.value, id)
@@ -97,6 +109,24 @@ async function run(action: RobotAction): Promise<void> {
 async function preview(): Promise<void> {
   if (!current.value || robots.busy) return
   await robots.preview(current.value.deviceId, scope.value)
+}
+
+// 吸力档位：显示以机器人快照为准（别处改档也会跟着走），下发期间先按所选显示，失败拨回原档。
+const suctionChoice = ref<SuctionLevel>('standard')
+const suctionBusy = ref(false)
+watch(() => current.value?.suction, level => {
+  suctionChoice.value = isSuctionLevel(level) ? level : 'standard'
+}, { immediate: true })
+
+async function pickSuction(event: Event): Promise<void> {
+  const level = (event.target as HTMLSelectElement | null)?.value
+  if (!current.value || !isSuctionLevel(level) || suctionBusy.value || robots.busy) return
+  const previous = suctionChoice.value
+  suctionChoice.value = level
+  suctionBusy.value = true
+  const state = await robots.command(current.value.deviceId, 'suction', null, level)
+  suctionBusy.value = false
+  if (!state) suctionChoice.value = previous
 }
 
 const batteryTone = (state: RobotState) => state.batteryPercent < 15 ? 'low' : state.batteryPercent < 40 ? 'mid' : 'ok'
@@ -172,12 +202,12 @@ onUnmounted(() => window.clearInterval(clock))
           <div v-if="current.totalCells"><dt>面积</dt><dd>{{ areaM2(current.coveredCells, current.cellCm) }} / {{ areaM2(current.totalCells, current.cellCm) }} m²</dd></div>
           <div v-if="elapsed"><dt>已运行</dt><dd>{{ elapsed }}</dd></div>
           <div v-if="eta"><dt>预计剩余</dt><dd>{{ eta }}</dd></div>
-          <!-- 不可达计数只在清扫进行中，或任务因不可达而收尾时才有意义；正常收尾、回充、充电时不显示历史值。 -->
-          <div v-if="current.unreachableCells && (!idle || current.status === 'unreachable')">
+          <!-- 不可达计数跟整个任务走：清扫、暂停与回充收尾腿都有意义，任务因不可达收尾时保留点名，待机后才算历史。 -->
+          <div v-if="current.unreachableCells && (taskActive(current.status) || current.status === 'unreachable')">
             <dt>不可达</dt><dd>{{ current.unreachableCells }} 格</dd>
           </div>
-          <!-- 范围只在清扫任务进行中才有意义；回充、充电时它和上一次清扫的计数一样只是历史。 -->
-          <div v-if="current.status === 'cleaning' || current.status === 'paused'"><dt>范围</dt><dd>{{ scopeText }}</dd></div>
+          <!-- 范围同样跟整个任务走：回充、充电是收尾腿而非新任务，范围不消失；任务结束（待机/不可达）后才隐藏。 -->
+          <div v-if="taskActive(current.status)"><dt>范围</dt><dd>{{ scopeText }}</dd></div>
         </dl>
         <p v-if="headline.text" class="robot-cleaning__message"
           :class="{ 'robot-cleaning__message--door': headline.doors.length, 'robot-cleaning__message--bad': headline.bad }">
@@ -197,6 +227,30 @@ onUnmounted(() => window.clearInterval(clock))
           <AppButton v-if="visible('dock')" :disabled="disabled('dock')" :title="hint('dock')" @click="run('dock')">回充</AppButton>
           <AppButton v-if="idle" variant="ghost" :disabled="!!robots.busy || !session.admin"
             :title="session.admin ? '' : '只有住宅所有者能操作机器人'" @click="preview">预览路径</AppButton>
+          <!-- 吸力档位任何状态都能调（清扫中也行）；成员只读，下发失败时复用面板顶部的错误横幅。 -->
+          <label class="robot-cleaning__suction"
+            :title="session.admin ? '清扫中也可以调节吸力' : '只有住宅所有者能操作机器人'">
+            吸力
+            <select class="select" :value="suctionChoice" :disabled="!session.admin || suctionBusy || !!robots.busy"
+              @change="pickSuction">
+              <option v-for="level in SUCTION_LEVELS" :key="level" :value="level">{{ SUCTION_LABELS[level] }}</option>
+            </select>
+          </label>
+        </div>
+        <!-- 最近清扫放在操作行之后：记录再多也不能把「开始清扫」挤出面板的可视区。
+             超过 8 条不再往下排，列表内部滚动；接口没上线时安静地显示空态，不弹错误。 -->
+        <div class="robot-cleaning__runs">
+          <span class="robot-cleaning__scope-label">最近清扫</span>
+          <p v-if="!runRows.length" class="robot-cleaning__runs-empty">还没有清扫记录</p>
+          <ul v-else class="robot-cleaning__runs-list">
+            <li v-for="row in runRows" :key="row.run.id" class="robot-cleaning__run" :title="row.run.message">
+              <div class="robot-cleaning__run-head">
+                <span class="robot-cleaning__run-time">{{ runTimeLabel(row.run.startedAt) }}</span>
+                <span :class="runStatusClass(row.run.status)">{{ runStatusLabel(row.run.status) }}</span>
+              </div>
+              <small class="robot-cleaning__run-meta">{{ row.scope }} · {{ row.area }} m² · {{ row.duration }}</small>
+            </li>
+          </ul>
         </div>
       </template>
     </template>

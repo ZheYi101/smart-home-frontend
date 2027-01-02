@@ -1,5 +1,7 @@
 export type RobotStatus = 'idle' | 'cleaning' | 'paused' | 'returning' | 'charging' | 'unreachable'
-export type RobotAction = 'start' | 'pause' | 'resume' | 'stop' | 'dock'
+export type RobotAction = 'start' | 'pause' | 'resume' | 'stop' | 'dock' | 'suction'
+/** 吸力档位，从弱到强；影响行进速度与耗电。 */
+export type SuctionLevel = 'quiet' | 'standard' | 'strong'
 
 export interface GridPoint {
   xCm: number
@@ -22,7 +24,31 @@ export interface RobotZone {
 /** 一次清扫的范围：按房间或按区域；都为空表示整层。 */
 export interface RobotScope {
   roomIds?: string[]
+  /** 只框一块的旧写法；新代码统一读 zones（后端 zones 为空时退回 zone）。 */
   zone?: RobotZone | null
+  /** 划区的完整形式：一次可以框好几块。 */
+  zones?: RobotZone[]
+}
+
+/** 一次清扫任务收尾后的记录（清扫记录）。 */
+export interface RobotRun {
+  id: string
+  deviceId: string
+  floorId: string
+  startedAt: string
+  finishedAt: string
+  status: 'completed' | 'partial' | 'stopped' | 'interrupted'
+  scope?: RobotScope | null
+  coveredCells: number
+  totalCells: number
+  unreachableCells: number
+  cellCm?: number
+  durationSeconds: number
+  message: string
+}
+
+export interface RobotRunList {
+  items: RobotRun[]
 }
 
 export interface RobotState {
@@ -44,6 +70,8 @@ export interface RobotState {
   scope?: RobotScope | null
   /** 栅格边长（厘米）：面积 = 格数 × 边长²。 */
   cellCm?: number
+  /** 吸力档位；缺省视为 standard。 */
+  suction?: SuctionLevel
   /** 当前任务的开始时刻（ISO），暂停与回充续扫都算同一个任务；待机时为空。 */
   startedAt?: string | null
   /** 按当前推进方式估算的剩余秒数：行进看剩余路径，充电看差多少电量；暂停与待机为空。 */
@@ -96,6 +124,8 @@ export const ROBOT_STATUS_TEXT: Record<RobotStatus, string> = {
   unreachable: '部分不可达',
 }
 
+/** 扫地机器人的设备类型标识，与后端 ROBOT_TYPE 一致。 */
+export const ROBOT_TYPE_ID = 'builtin.robot_vacuum'
 /** 后端自动回充与允许开始清扫的电量下限（%）。 */
 export const LOW_BATTERY_PERCENT = 15
 /** 与后端 TRAIL_LIMIT 一致：增量追加时按同一上限截断。 */

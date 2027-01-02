@@ -1,13 +1,16 @@
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
-import { fetchRobotPlan, fetchRobots, sendRobotCommand } from '@/services/robots'
+import { fetchRobotPlan, fetchRobotRuns, fetchRobots, sendRobotCommand } from '@/services/robots'
 import { useDeviceStore } from '@/stores/devices'
-import type { CoveragePlan, RobotAction, RobotScope, RobotState, RobotStateUpdate } from '@/types/robot'
-import { mergeRobotState } from '@/utils/robotOverlay'
+import type {
+  CoveragePlan, RobotAction, RobotRun, RobotScope, RobotState, RobotStateUpdate, SuctionLevel,
+} from '@/types/robot'
+import { mergeRobotState, taskActive } from '@/utils/robotOverlay'
 
 export const useRobotStore = defineStore('robots', () => {
   const states = ref<Record<string, RobotState>>({})
   const plans = ref<Record<string, CoveragePlan>>({})
+  const runs = ref<Record<string, RobotRun[]>>({})
   const busy = ref<string | null>(null)
   const error = ref('')
   let subscribed = false
@@ -19,6 +22,10 @@ export const useRobotStore = defineStore('robots', () => {
     const merged = mergeRobotState(current, update)
     if (merged === current) return
     states.value = { ...states.value, [update.deviceId]: merged }
+    // 后端在任务收尾时写清扫记录：扫完的那条在转入回充 / 充电那一刻写下，叫停、被打断的在指令或收尾里写下。
+    // 所以清扫段结束与整个任务转出进行态时各补拉一次历史；暂停、进行中的迁移与重复、迟到的快照都不会触发请求。
+    const swept = current?.status === 'cleaning' && (merged.status === 'returning' || merged.status === 'charging')
+    if (current && (swept || (taskActive(current.status) && !taskActive(merged.status)))) void loadRuns(update.deviceId)
   }
 
   function subscribe(): () => void {
@@ -58,6 +65,16 @@ export const useRobotStore = defineStore('robots', () => {
     }
   }
 
+  /** 拉取某台机器人的清扫记录；接口没部署或临时失败都保持安静，面板自会显示空态。 */
+  async function loadRuns(deviceId: string, limit = 10): Promise<void> {
+    try {
+      const list = await fetchRobotRuns(deviceId, limit)
+      runs.value = { ...runs.value, [deviceId]: list.items }
+    } catch {
+      // 历史记录是辅助信息，不值得为它弹错误横幅。
+    }
+  }
+
   async function preview(deviceId: string, scope?: RobotScope | null): Promise<CoveragePlan | null> {
     busy.value = deviceId
     try {
@@ -80,10 +97,12 @@ export const useRobotStore = defineStore('robots', () => {
     plans.value = next
   }
 
-  async function command(deviceId: string, action: RobotAction, scope?: RobotScope | null): Promise<RobotState | null> {
+  async function command(
+    deviceId: string, action: RobotAction, scope?: RobotScope | null, suction?: SuctionLevel,
+  ): Promise<RobotState | null> {
     busy.value = deviceId
     try {
-      const state = await sendRobotCommand(deviceId, action, scope)
+      const state = await sendRobotCommand(deviceId, action, scope, suction)
       applyState(state)
       error.value = ''
       // 任务一开始预览就没有意义了：画布上的预览虚线要让位给真实路径，面板也改显示进度。
@@ -97,5 +116,8 @@ export const useRobotStore = defineStore('robots', () => {
     }
   }
 
-  return { states, plans, list, busy, error, subscribe, forFloor, load, preview, forgetPlan, command }
+  // applyState 暴露给事件与测试使用（同 scenes.applyRun 的先例）。
+  return {
+    states, plans, runs, list, busy, error, subscribe, forFloor, load, preview, forgetPlan, command, loadRuns, applyState,
+  }
 })

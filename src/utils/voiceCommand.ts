@@ -47,6 +47,7 @@ const robotVerbs: Record<string, RobotAction> = {
 }
 const robotLabels: Record<RobotAction, string> = {
   start: '开始清扫', pause: '暂停清扫', resume: '继续清扫', stop: '停止清扫', dock: '返回充电座',
+  suction: '调节吸力',
 }
 const robotRoomPhrase = /^(?:开始打扫|开始清扫|打扫一下|扫一下|打扫|清扫|扫地)(.+)$/
 const robotBarePhrases: Record<string, RobotAction> = {

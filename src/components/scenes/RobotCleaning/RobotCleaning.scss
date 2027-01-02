@@ -110,4 +110,49 @@
     flex-wrap: wrap;
     gap: 8px;
   }
+
+  // 吸力档位靠右放一个紧凑控件；全局 .select 默认占满整行，这里收窄。
+  &__suction {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin-left: auto;
+    font-size: 12px;
+    color: var(--muted);
+
+    .select {
+      width: auto;
+      min-width: 92px;
+    }
+  }
+
+  &__runs {
+    display: grid;
+    gap: 6px;
+  }
+  &__runs-empty { margin: 0; font-size: 12px; color: var(--muted); }
+  &__runs-list {
+    display: grid;
+    gap: 6px;
+    max-height: 168px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    overflow-y: auto;
+  }
+  &__run {
+    display: grid;
+    gap: 2px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: var(--surface);
+  }
+  &__run-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  &__run-time { font-size: 13px; font-weight: 600; }
+  &__run-meta { font-size: 12px; color: var(--muted); }
 }

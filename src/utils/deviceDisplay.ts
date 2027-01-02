@@ -1,6 +1,6 @@
 import type { DeviceSnapshot } from '@/types/device'
 import type { DeviceCapability } from '@/types/layout'
-import { ROBOT_STATUS_TEXT, type RobotStatus } from '@/types/robot'
+import { ROBOT_STATUS_TEXT, ROBOT_TYPE_ID, type RobotStatus } from '@/types/robot'
 
 const labels: Record<string, string> = {
   power: '开关', brightness: '亮度', colorTemperature: '色温', targetTemperature: '目标温度',
@@ -40,6 +40,12 @@ export function deviceSummary(device?: DeviceSnapshot) {
   if (!device.online) return '离线'
   const values = device.values
   const parts: string[] = []
+  if (device.typeId === ROBOT_TYPE_ID) {
+    // 机器人没有「开关」可说：标签写它正在做什么（待机 / 清扫中 / 回充中…），和清扫面板用同一套词。
+    if (typeof values.status === 'string') parts.push(optionLabel(values.status))
+    if (typeof values.batteryPercent === 'number') parts.push('电量 ' + Math.round(values.batteryPercent) + '%')
+    return parts.join(' · ') || '在线'
+  }
   if (typeof values.power === 'boolean') parts.push(values.power ? '开' : '关')
   if (typeof values.batteryPercent === 'number') parts.push('电量 ' + Math.round(values.batteryPercent) + '%')
   if (typeof values.open === 'boolean') parts.push(values.open ? '已开' : '已关')

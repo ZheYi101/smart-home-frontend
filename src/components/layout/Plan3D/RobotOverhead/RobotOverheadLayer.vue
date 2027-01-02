@@ -3,12 +3,16 @@ import { computed, ref } from 'vue'
 import type { Point } from '@/types/layout'
 import type { RobotZone } from '@/types/robot'
 import { useRobotStore } from '@/stores/robots'
-import { polylinePoints, statusTone, taskActive, zoneFromPoints, zoneLabel } from '@/utils/robotOverlay'
+import { useLayoutStore } from '@/stores/layout'
+import { pointInRooms } from '@/utils/geometry'
+import { cellsToPath, coveredCells, gridOrigin } from '@/utils/robotCoverage'
+import { polylinePoints, scopeZones, statusTone, taskActive, zoneFromPoints, zoneLabel } from '@/utils/robotOverlay'
 
 /**
  * 首页俯视图上的机器人图层。SVG 的 viewBox 就是相机此刻看到的平面坐标（厘米），与三维场景逐像素对齐；
  * 相机不动时 viewBox 不变，机器人移动只靠 store 更新，不逐帧投影。
  * 平时整层不接收指针事件；划区激活时铺满画布接收拖拽，松手后上抛，待确认区域常驻。
+ * 待确认的矩形与房间由首页经 Plan3D 传入；划区态下没拖出矩形的点击若落在某个房间里，上抛 roomPicked。
  */
 const props = defineProps<{
   viewBox: { x: number; y: number; width: number; height: number }
@@ -16,33 +20,64 @@ const props = defineProps<{
   floorId?: string
   zoneActive?: boolean
   pendingZone?: RobotZone | null
+  pendingZones?: RobotZone[] | null
+  pendingRoomIds?: string[] | null
 }>()
-const emit = defineEmits<{ zoneDrawn: [zone: RobotZone]; zoneCancel: [] }>()
+const emit = defineEmits<{ zoneDrawn: [zone: RobotZone]; zoneCancel: []; roomPicked: [roomId: string] }>()
 const robots = useRobotStore()
+const layout = useLayoutStore()
 const svg = ref<SVGSVGElement | null>(null)
 // 文字按屏幕像素定尺寸：viewBox 的单位是厘米，要乘以「每像素多少厘米」。
 const textSize = computed(() => 11 * props.unitsPerPx)
 
-const layer = computed(() => robots.forFloor(props.floorId).map(robot => {
-  const plan = robots.plans[robot.deviceId]
-  return {
-    deviceId: robot.deviceId,
-    name: robot.name,
-    status: robot.status,
-    tone: statusTone(robot.status),
-    battery: Math.round(robot.batteryPercent),
-    xCm: robot.xCm,
-    yCm: robot.yCm,
-    headingDeg: robot.headingDeg,
-    dockX: robot.dockXCm ?? null,
-    dockY: robot.dockYCm ?? null,
-    // 划区框只在进行中的任务期间显示；任务结束后 scope 仍留在状态里供面板复用，但画布不再画。
-    zone: taskActive(robot.status) ? robot.scope?.zone ?? null : null,
-    path: polylinePoints(robot.path),
-    trail: polylinePoints(robot.trail),
-    preview: plan ? polylinePoints(plan.path) : '',
-  }
-}))
+const floor = computed(() => layout.floors.find(entry => entry.id === props.floorId) ?? null)
+// 栅格原点与已扫覆盖图只在楼层已知时才算；预览样板不在 layout 里，自然什么都不画。
+const gridAt = computed(() => floor.value ? gridOrigin(floor.value.rooms) : { xCm: 0, yCm: 0 })
+
+const layer = computed(() => {
+  const origin = gridAt.value
+  return robots.forFloor(props.floorId).map(robot => {
+    const plan = robots.plans[robot.deviceId]
+    const active = taskActive(robot.status)
+    return {
+      deviceId: robot.deviceId,
+      name: robot.name,
+      status: robot.status,
+      tone: statusTone(robot.status),
+      battery: Math.round(robot.batteryPercent),
+      xCm: robot.xCm,
+      yCm: robot.yCm,
+      headingDeg: robot.headingDeg,
+      dockX: robot.dockXCm ?? null,
+      dockY: robot.dockYCm ?? null,
+      // 划区框只在进行中的任务期间显示；任务结束后 scope 仍留在状态里供面板复用，但画布不再画。
+      zones: active ? scopeZones(robot.scope) : [],
+      rooms: active ? robot.scope?.roomIds ?? [] : [],
+      path: polylinePoints(robot.path),
+      trail: polylinePoints(robot.trail),
+      preview: plan ? polylinePoints(plan.path) : '',
+      // 已扫格子随轨迹增量累积并拼成一条 path；轨迹清空后这里自然为空。
+      covered: robot.trail.length
+        ? cellsToPath(coveredCells(robot.trail, robot.cellCm ?? 25, 14, origin), robot.cellCm ?? 25, origin)
+        : '',
+    }
+  })
+})
+
+const pendingBoxes = computed<readonly RobotZone[]>(() =>
+  props.pendingZones?.length ? props.pendingZones : props.pendingZone ? [props.pendingZone] : [])
+const pendingRoomIds = computed(() => props.pendingRoomIds ?? [])
+
+// 待确认房间与任务中 scope 的房间共用同一套高亮。
+const roomShapes = computed(() => {
+  const floorData = floor.value
+  if (!floorData) return []
+  const ids = new Set(pendingRoomIds.value)
+  for (const robot of layer.value) for (const id of robot.rooms) ids.add(id)
+  return floorData.rooms
+    .filter(room => ids.has(room.id))
+    .map(room => ({ id: room.id, points: room.vertices.map(vertex => `${vertex.xCm},${vertex.yCm}`).join(' ') }))
+})
 
 const anchor = ref<Point | null>(null)
 const cursor = ref<Point | null>(null)
@@ -81,11 +116,21 @@ function move(event: PointerEvent): void {
 function up(event: PointerEvent): void {
   if (!anchor.value) return
   event.stopPropagation()
-  const zone = zoneFromPoints(anchor.value, toWorld(event), 25)
+  const point = toWorld(event)
+  const zone = zoneFromPoints(anchor.value, point, 25)
   anchor.value = null
   cursor.value = null
-  if (zone) emit('zoneDrawn', zone)
-  else emit('zoneCancel')
+  if (zone) {
+    emit('zoneDrawn', zone)
+    return
+  }
+  // 没拖出来就是点击：点中房间算选房间，没点中维持原来的取消。
+  const room = floor.value ? pointInRooms(floor.value.rooms, point) : undefined
+  if (!room) {
+    emit('zoneCancel')
+    return
+  }
+  emit('roomPicked', room.id)
 }
 
 function cancel(): void {
@@ -98,9 +143,13 @@ function cancel(): void {
   <svg ref="svg" class="robot-overhead" :class="{ 'robot-overhead--zone': zoneActive }"
     :viewBox="`${viewBox.x} ${viewBox.y} ${viewBox.width} ${viewBox.height}`" preserveAspectRatio="none" aria-hidden="true">
     <g class="robot-overhead__layer">
+      <g v-if="roomShapes.length" class="robot-overhead__rooms">
+        <polygon v-for="room in roomShapes" :key="room.id" :points="room.points" />
+      </g>
       <template v-for="robot in layer" :key="robot.deviceId">
-        <rect v-if="robot.zone" class="robot-overhead__zone"
-          :x="robot.zone.xCm" :y="robot.zone.yCm" :width="robot.zone.widthCm" :height="robot.zone.depthCm" />
+        <rect v-for="(zone, index) in robot.zones" :key="robot.deviceId + '-' + index" class="robot-overhead__zone"
+          :x="zone.xCm" :y="zone.yCm" :width="zone.widthCm" :height="zone.depthCm" />
+        <path v-if="robot.covered" :d="robot.covered" class="robot-overhead__covered" />
         <polyline v-if="robot.preview" :points="robot.preview" class="robot-overhead__preview" />
         <polyline v-if="robot.path" :points="robot.path" class="robot-overhead__path" />
         <polyline v-if="robot.trail" :points="robot.trail" class="robot-overhead__trail" />
@@ -119,7 +168,7 @@ function cancel(): void {
         </g>
       </template>
     </g>
-    <g v-if="zoneActive || pendingZone" class="robot-overhead__zone-layer">
+    <g v-if="zoneActive || pendingBoxes.length" class="robot-overhead__zone-layer">
       <rect v-if="zoneActive" class="robot-overhead__capture" :x="viewBox.x" :y="viewBox.y" :width="viewBox.width" :height="viewBox.height"
         @pointerdown="down" @pointermove="move" @pointerup="up" @pointercancel="cancel" />
       <g v-if="draft" class="robot-overhead__box robot-overhead__box--draft">
@@ -127,10 +176,10 @@ function cancel(): void {
         <text :x="draft.xCm + draft.widthCm / 2" :y="draft.yCm - textSize * .45" text-anchor="middle"
           :style="{ fontSize: textSize + 'px' }">{{ zoneLabel(draft) }}</text>
       </g>
-      <g v-if="pendingZone" class="robot-overhead__box robot-overhead__box--pending">
-        <rect :x="pendingZone.xCm" :y="pendingZone.yCm" :width="pendingZone.widthCm" :height="pendingZone.depthCm" />
-        <text :x="pendingZone.xCm + pendingZone.widthCm / 2" :y="pendingZone.yCm - textSize * .45" text-anchor="middle"
-          :style="{ fontSize: textSize + 'px' }">{{ zoneLabel(pendingZone) }}</text>
+      <g v-for="(zone, index) in pendingBoxes" :key="'pending-' + index" class="robot-overhead__box robot-overhead__box--pending">
+        <rect :x="zone.xCm" :y="zone.yCm" :width="zone.widthCm" :height="zone.depthCm" />
+        <text :x="zone.xCm + zone.widthCm / 2" :y="zone.yCm - textSize * .45" text-anchor="middle"
+          :style="{ fontSize: textSize + 'px' }">{{ zoneLabel(zone) }}</text>
       </g>
     </g>
   </svg>
@@ -155,6 +204,24 @@ function cancel(): void {
     stroke-dasharray: 3 4;
     opacity: .8;
     vector-effect: non-scaling-stroke;
+  }
+  // 已扫过的格子铺一层淡绿，压在轨迹之下、地面之上；轨迹清空后随之消失。
+  &__covered {
+    fill: var(--good-dot);
+    fill-opacity: .16;
+    stroke: none;
+    pointer-events: none;
+  }
+  // 待确认或任务中的房间高亮：淡色填充与描边，不接收指针，划区拖拽不受影响。
+  &__rooms polygon {
+    fill: var(--accent);
+    fill-opacity: .14;
+    stroke: var(--accent);
+    stroke-opacity: .45;
+    stroke-width: 1.2;
+    stroke-dasharray: 4 5;
+    vector-effect: non-scaling-stroke;
+    pointer-events: none;
   }
   // 预览路径比剩余路径更淡、更细，两者同时出现时能区分。
   &__preview {

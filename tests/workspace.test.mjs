@@ -1430,6 +1430,9 @@ test('空调除湿和送风不展示无效的目标温度，异常开锁状态�
   assert.equal(display('fan'), '开 · 送风')
   assert.equal(display('cool'), '开 · 制冷25°C')
   assert.equal(deviceSummary({ online: true, values: { power: true, batteryPercent: 87.6 } }), '开 · 电量 88%')
+  // 机器人的标签写任务状态而不是「开 / 关」。
+  assert.equal(deviceSummary({ online: true, typeId: 'builtin.robot_vacuum', values: { power: true, status: 'cleaning', batteryPercent: 86.2 } }), '清扫中 · 电量 86%')
+  assert.equal(deviceSummary({ online: true, typeId: 'builtin.robot_vacuum', values: { power: false, status: 'idle', batteryPercent: 100 } }), '待机 · 电量 100%')
   assert.equal(valueLabel({ key: 'batteryPercent', unit: '%' }, 87.6), '88%')
   assert.equal(valueLabel({ key: 'status' }, 'cleaning'), '清扫中')
   assert.equal(interlock('locked', { locked: true, opening: 10 }), '')
@@ -1805,14 +1808,14 @@ test('机器人增量事件合并：缺省字段沿用旧值，轨迹按 trailAp
 test('面板按钮规则随状态、在线与电量变化，禁用时给出原因', () => {
   const docked = { status: 'idle', batteryPercent: 100, xCm: 110, yCm: 640, dockXCm: 110, dockYCm: 640 }
   assert.equal(atDock(docked), true)
-  assert.deepEqual(robotActions(docked, true), { start: 'ready', pause: 'hidden', resume: 'hidden', stop: 'hidden', dock: 'disabled' })
+  assert.deepEqual(robotActions(docked, true), { start: 'ready', pause: 'hidden', resume: 'hidden', stop: 'hidden', dock: 'disabled', suction: 'hidden' })
   assert.equal(actionHint(docked, 'dock', true), '电量充足，无需回充')
   assert.equal(robotActions({ ...docked, status: 'idle', batteryPercent: 10 }, true).start, 'disabled')
   assert.match(actionHint({ ...docked, batteryPercent: 10 }, 'start', true), /15%/)
   assert.equal(robotActions(docked, false).start, 'disabled')
   assert.equal(actionHint(docked, 'start', false), '设备离线')
   assert.deepEqual(robotActions({ ...docked, status: 'cleaning', batteryPercent: 60 }, true),
-    { start: 'hidden', pause: 'ready', resume: 'hidden', stop: 'ready', dock: 'ready' })
+    { start: 'hidden', pause: 'ready', resume: 'hidden', stop: 'ready', dock: 'ready', suction: 'hidden' })
   assert.equal(robotActions({ ...docked, status: 'paused', xCm: 300 }, false).resume, 'disabled')
   assert.equal(robotActions({ ...docked, status: 'charging', xCm: 110 }, true).dock, 'disabled')
   assert.equal(robotActions({ ...docked, status: 'charging', xCm: 110 }, true).stop, 'ready')
@@ -1825,7 +1828,7 @@ test('面板按钮规则随状态、在线与电量变化，禁用时给出原�
   assert.equal(actionHint(docked, 'start', true, false), '只有住宅所有者能操作机器人')
   const running = { ...docked, status: 'cleaning', batteryPercent: 60, xCm: 300 }
   assert.deepEqual(robotActions(running, true, false),
-    { start: 'hidden', pause: 'disabled', resume: 'hidden', stop: 'disabled', dock: 'disabled' })
+    { start: 'hidden', pause: 'disabled', resume: 'hidden', stop: 'disabled', dock: 'disabled', suction: 'hidden' })
   assert.equal(robotActions(running, true, false).pause, 'disabled')
 })
 
