@@ -99,6 +99,24 @@
     }
     &:last-child { bottom: 24px; }
   }
+  // 划区确认条：场景坞上方居中，范围说明在左、动作靠右。
+  &__zonebar {
+    position: absolute;
+    bottom: 96px;
+    left: 50%;
+    z-index: 6;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px 6px 14px;
+    border-radius: 999px;
+    background: var(--paper);
+    box-shadow: var(--shadow-float);
+    white-space: nowrap;
+    strong { font-size: 13px; color: var(--accent); }
+    small { font-size: 12px; color: var(--danger); }
+  }
   // 机器人收尾提示：顶栏下方居中，几秒后自动消失，不挡操作。
   &__notice {
     position: absolute;

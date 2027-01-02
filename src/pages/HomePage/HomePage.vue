@@ -18,8 +18,8 @@ import { deviceSummary } from '@/utils/deviceDisplay'
 import { elementLocation, locationLabel, roomCount } from '@/utils/panorama'
 import { starterPlan } from '@/utils/starterPlan'
 import type { Selection } from '@/types/layout'
-import type { RobotStatus } from '@/types/robot'
-import { areaM2, taskActive } from '@/utils/robotOverlay'
+import type { RobotStatus, RobotZone } from '@/types/robot'
+import { areaM2, taskActive, zoneLabel } from '@/utils/robotOverlay'
 import SceneDock from './SceneDock/SceneDock.vue'
 import FloorOverview from './FloorOverview/FloorOverview.vue'
 
@@ -118,8 +118,50 @@ watch([panel, quiet], ([open, silent]) => {
   if (silent || open) viewTools.value = false
   if (silent || (open && open !== 'element')) selection.value = null
 })
+// 划区清扫：先切到俯视，在全景上拖出矩形，确认后以该区域为范围开始清扫；只在单层视图下可用。
+const scene = ref<{ setOverhead: (top: boolean) => void } | null>(null)
+const zoneMode = ref(false)
+const pendingZone = ref<RobotZone | null>(null)
+const zoneRobot = computed(() => robots.forFloor(current.value?.id)[0] ?? null)
+const zoneArmed = computed(() => zoneMode.value || !!pendingZone.value)
+// 划区预览属于哪台机器人。取消时按它清预览：切换楼层也会触发取消，那时 zoneRobot 已经是新楼层的了。
+const zonePlanRobot = ref<string | null>(null)
+function cancelZone(): void {
+  zoneMode.value = false
+  pendingZone.value = null
+  robots.error = ''
+  if (zonePlanRobot.value) robots.forgetPlan(zonePlanRobot.value)
+  zonePlanRobot.value = null
+}
+function toggleZoneMode(): void {
+  if (zoneArmed.value) { cancelZone(); return }
+  if (!zoneRobot.value || preview.value || quiet.value) return
+  close()
+  scene.value?.setOverhead(true)
+  zoneMode.value = true
+}
+function onZoneDrawn(zone: RobotZone): void {
+  zoneMode.value = false
+  pendingZone.value = zone
+  const robot = zoneRobot.value
+  zonePlanRobot.value = robot?.deviceId ?? null
+  if (robot) void robots.preview(robot.deviceId, { zone })
+}
+async function cleanZone(): Promise<void> {
+  const zone = pendingZone.value
+  const robot = zoneRobot.value
+  if (!zone || !robot || robots.busy) return
+  if (await robots.command(robot.deviceId, 'start', { zone })) {
+    // command 成功开始时已清掉预览，这里只收尾界面状态。
+    pendingZone.value = null
+    zonePlanRobot.value = null
+    panel.value = 'robot'
+  }
+}
+watch(current, () => { if (zoneArmed.value) cancelZone() })
 function onEscape(event: KeyboardEvent) {
   if (event.key === 'Escape') {
+    if (zoneArmed.value) { cancelZone(); return }
     quiet.value = false
     viewTools.value = false
   }
@@ -159,9 +201,10 @@ onUnmounted(() => {
     <p v-if="robotNotice" class="notice panorama__notice" role="status">{{ robotNotice }}</p>
     <template v-if="floors.length">
       <div class="panorama__view" :class="{ 'panorama__view--tools': viewTools }">
-        <Plan3D v-if="!noScene" :key="String(preview)" :floors="visible" :has-floors="floors.length > 1" panorama :preview="preview" :quiet="quiet"
+        <Plan3D v-if="!noScene" :key="String(preview)" ref="scene" :floors="visible" :has-floors="floors.length > 1" panorama :preview="preview" :quiet="quiet"
           @details="id => router.push({ name: 'items', query: { item: id } })"
-          :selection="selection" @floor="changeFloor" @pick="select" @unavailable="noScene = true" />
+          :selection="selection" @floor="changeFloor" @pick="select" @unavailable="noScene = true"
+          :zone-active="zoneMode" :pending-zone="pendingZone" @zone-drawn="onZoneDrawn" @zone-cancel="cancelZone" />
         <FloorOverview v-else :floors="visible" :preview="preview || quiet" @floor="changeFloor" @pick="select" />
       </div>
       <div class="panorama__tools">
@@ -177,6 +220,11 @@ onUnmounted(() => {
             <AppIcon name="robot" :size="19" />
             <span>清扫</span>
             <b>{{ Math.round(robots.list[0].batteryPercent) }}%</b>
+          </AppButton>
+          <AppButton v-if="robots.list.length" class="panorama__weather" :class="{ 'panorama__weather--auto': zoneArmed }"
+            aria-label="划区清扫" :aria-pressed="zoneArmed" :disabled="!zoneRobot || preview || quiet"
+            :title="zoneMode ? '划区清扫 · 在俯视图上拖出矩形，Esc 取消' : '划区清扫 · 切到俯视图拖出矩形，只清扫框选区域'" @click="toggleZoneMode">
+            <AppIcon name="frame" :size="18" /><span>划区</span>
           </AppButton>
           <AppButton aria-label="中文指令" title="中文指令" @click="panel = 'command'">
             <AppIcon name="command" :size="18" /><span>中文指令</span>
@@ -223,7 +271,14 @@ onUnmounted(() => {
         </RouterLink>
       </div>
       <div v-if="layout.home" v-show="!quiet"><SceneDock /></div>
-      <p v-if="!quiet && !noScene && !needsSetup" class="panorama__guide">拖动旋转 · 滚轮缩放 · 点设备调节</p>
+      <p v-if="!quiet && !noScene && !needsSetup" class="panorama__guide">{{ zoneMode ? '在俯视图上拖出矩形框选清扫区域 · Esc 取消' : '拖动旋转 · 滚轮缩放 · 点设备调节' }}</p>
+      <div v-if="pendingZone && !quiet" class="panorama__zonebar" role="group" aria-label="划区清扫确认">
+        <strong>清扫范围 {{ zoneLabel(pendingZone) }}</strong>
+        <!-- 框到了地板外或全被家具占住时预览会报错，原因直接显示在确认条里。 -->
+        <small v-if="robots.error" role="status">{{ robots.error }}</small>
+        <AppButton size="sm" variant="primary" :disabled="!zoneRobot || !!robots.busy" @click="cleanZone">清扫此区域</AppButton>
+        <AppButton size="sm" variant="ghost" @click="cancelZone">取消</AppButton>
+      </div>
     </template>
     <div v-else-if="layout.status === 'error'" class="empty">
       <p role="alert">{{ layout.error }}</p>

@@ -14,6 +14,7 @@ import { CreateCylinder } from '@babylonjs/core/Meshes/Builders/cylinderBuilder'
 import { CreateTorus } from '@babylonjs/core/Meshes/Builders/torusBuilder'
 import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData'
 import SceneControls from './SceneControls/SceneControls.vue'
+import RobotOverheadLayer from './RobotOverhead/RobotOverheadLayer.vue'
 import { visibleAnchor, type SceneAnchor } from '@/utils/sceneControls'
 import { useMediaQuery } from '@/utils/useMediaQuery'
 import { renderCadence } from './renderCadence'
@@ -28,7 +29,7 @@ import AppButton from '@/components/ui/AppButton/AppButton.vue'
 import { deviceSummary } from '@/utils/deviceDisplay'
 import { useDeviceStore } from '@/stores/devices'
 import { useRobotStore } from '@/stores/robots'
-import type { RobotStatus } from '@/types/robot'
+import type { RobotStatus, RobotZone } from '@/types/robot'
 import AppIcon from '@/components/ui/AppIcon/AppIcon.vue'
 import { elementLocation, insideNormal, levelsOf, sceneFrame, selectionFor } from '@/utils/panorama'
 import { floorFinish, floorTexture, softPatch } from './materials'
@@ -60,6 +61,9 @@ const props = defineProps<{
   preview?: boolean
   editor?: boolean
   armedType?: ItemType | null
+  /** 划区清扫：激活时俯视图上的机器人图层接收拖拽，画出矩形后上抛 zoneDrawn。 */
+  zoneActive?: boolean
+  pendingZone?: RobotZone | null
 }>()
 const emit = defineEmits<{
   pick: [target: Selection | null]
@@ -67,6 +71,8 @@ const emit = defineEmits<{
   unavailable: []
   placing: [active: boolean, id?: string]
   'cancel-placement': []
+  zoneDrawn: [zone: RobotZone]
+  zoneCancel: []
 }>()
 const apart = ref(true)
 const levels = computed(() => levelsOf(props.floors, apart.value))
@@ -100,6 +106,30 @@ const floorTags = ref<{ id: string; name: string; x: number; y: number }[]>([])
 const textures = new Map<boolean, ReturnType<typeof floorTexture>>()
 const showTags = computed(() => !props.editor && annotations.value && !props.quiet && !props.preview)
 const overhead = ref(false)
+// 俯视时叠一层与平面坐标对齐的机器人图层（厘米）。viewBox 由相机的正交投影反算：相机不动就不变，
+// 机器人移动只靠 store 更新，不逐帧投影。只看一层时才知道机器人属于哪层；层叠全屋视图没有俯视。
+const robotView = ref({ x: 0, y: 0, width: 0, height: 0, unitsPerPx: 1 })
+const robotFloorId = computed(() => (props.floors.length === 1 ? props.floors[0].id : undefined))
+function updateRobotView(): void {
+  if (!overhead.value || !camera || !canvas.value) return
+  const width = canvas.value.clientWidth, height = canvas.value.clientHeight
+  const viewport = camera.viewport.toGlobal(width, height)
+  const matrix = scene!.getTransformMatrix()
+  const project = (v: Vector3) => Vector3.Project(v, Matrix.IdentityReadOnly, matrix, viewport)
+  const { x, z } = camera.target
+  const origin = project(new Vector3(x, 0, z))
+  // 正交俯视下 +X 向右、+Z 向下：用两个方向各走一米量出「每米多少像素」。
+  const perMetreX = project(new Vector3(x + 1, 0, z)).x - origin.x
+  const perMetreZ = project(new Vector3(x, 0, z + 1)).y - origin.y
+  if (!(perMetreX > 0) || !(perMetreZ > 0)) return
+  const boxWidth = width / perMetreX * 100, boxHeight = height / perMetreZ * 100
+  robotView.value = { x: x * 100 - boxWidth / 2, y: z * 100 - boxHeight / 2, width: boxWidth, height: boxHeight, unitsPerPx: 100 / perMetreX }
+}
+function setOverhead(top: boolean): void {
+  if (stacked.value) return
+  setView(top)
+}
+defineExpose({ setOverhead })
 type DeviceTag = { element: LayoutElement; x: number; y: number; label: string }
 const tags = ref<Array<DeviceTag & { anchorX: number; anchorY: number }>>([])
 const dense = computed(() => !!props.panorama &&
@@ -524,6 +554,7 @@ watch(active, (next, previous) => {
 function projectTags() {
   if (!scene || !camera || !reproject || !canvas.value) return
   reproject = false
+  updateRobotView()
   if (!showTags.value && !showLevels.value && !active.value) return
   const viewport = camera.viewport.toGlobal(canvas.value.clientWidth, canvas.value.clientHeight)
   const matrix = scene.getTransformMatrix()
@@ -1188,6 +1219,9 @@ onUnmounted(() => {
 <template>
   <div :class="['plan-3d', { 'plan-3d--panorama': panorama, 'plan-3d--active': !!active }]">
     <canvas ref="canvas" @keydown="wake" @pointerleave="hover()" @contextmenu.prevent="props.editor && cancelPlacement()" tabindex="0" aria-label="户型三维视图"></canvas>
+    <RobotOverheadLayer v-if="overhead && !quiet && !preview && robotView.width" :view-box="robotView" :units-per-px="robotView.unitsPerPx"
+      :floor-id="robotFloorId" :zone-active="!!zoneActive" :pending-zone="pendingZone ?? null"
+      @zone-drawn="zone => emit('zoneDrawn', zone)" @zone-cancel="emit('zoneCancel')" />
     <div v-if="unavailable" class="plan-3d__fallback">
       <slot name="fallback"><p>三维视图暂时不可用，仍可切回二维视图。</p></slot>
     </div>

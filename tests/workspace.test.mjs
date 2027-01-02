@@ -45,6 +45,7 @@ const { levelsOf, locationLabel, sceneFrame, insideNormal } = await moduleFor('u
 const { TRAIL_LIMIT, ROBOT_STATUS_TEXT } = await moduleFor('types/robot')
 const {
   mergeRobotState, atDock, robotActions, actionHint, scopeLabel, toggleRoom, scopeIsEmpty, taskActive, areaM2, formatDuration,
+  polylinePoints, zoneFromPoints, zoneLabel,
 } = await moduleFor('utils/robotOverlay')
 const { trailRibbon } = await moduleFor('utils/trailRibbon')
 
@@ -1920,4 +1921,24 @@ test('任务进行中的状态才算运行中；格数按边长换算面积；�
   assert.equal(formatDuration(3905), '65:05')
   assert.equal(formatDuration(-3), '0:00')
   assert.equal(formatDuration(Number.NaN), '0:00')
+})
+
+test('俯视图层：点列按数组引用缓存拼接；划区由两点归一化，点击不算划区', () => {
+  const points = [{ xCm: 12.5, yCm: 0 }, { xCm: 100, yCm: 37.5 }]
+  assert.equal(polylinePoints(points), '12.5,0 100,37.5')
+  assert.equal(polylinePoints(undefined), '')
+  assert.equal(polylinePoints([]), '')
+  // 同一引用命中缓存（调用方不改数组，store 每次都给新数组）；新引用才重新拼接。
+  points.push({ xCm: 7, yCm: 7 })
+  assert.equal(polylinePoints(points), '12.5,0 100,37.5')
+  assert.equal(polylinePoints([...points]), '12.5,0 100,37.5 7,7')
+  // 反向拖拽（右下 → 左上）归一化为左上角原点的矩形。
+  assert.deepEqual(zoneFromPoints({ xCm: 450.4, yCm: 300 }, { xCm: 150, yCm: 120.6 }),
+    { xCm: 150, yCm: 121, widthCm: 300, depthCm: 179 })
+  // 很细的一条按最小边长补成一格宽；长宽都不够视为点击，返回 null。
+  assert.deepEqual(zoneFromPoints({ xCm: 0, yCm: 0 }, { xCm: 120, yCm: 10 }), { xCm: 0, yCm: 0, widthCm: 120, depthCm: 25 })
+  assert.equal(zoneFromPoints({ xCm: 100, yCm: 100 }, { xCm: 110, yCm: 112 }), null)
+  // 拖动中的草框不设最小尺寸。
+  assert.deepEqual(zoneFromPoints({ xCm: 100, yCm: 100 }, { xCm: 110, yCm: 112 }, 0), { xCm: 100, yCm: 100, widthCm: 10, depthCm: 12 })
+  assert.equal(zoneLabel({ xCm: 0, yCm: 0, widthCm: 300, depthCm: 267 }), '划区 3×2.7 m')
 })

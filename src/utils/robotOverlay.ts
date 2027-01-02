@@ -2,6 +2,7 @@ import {
   LOW_BATTERY_PERCENT,
   ROBOT_STATUS_TEXT,
   TRAIL_LIMIT,
+  type GridPoint,
   type RobotAction,
   type RobotScope,
   type RobotState,
@@ -13,6 +14,23 @@ import {
 export interface RoomOption {
   id: string
   name: string
+}
+
+export interface PointLike {
+  xCm: number
+  yCm: number
+}
+
+const polylineCache = new WeakMap<readonly GridPoint[], string>()
+
+/** 把点列拼成 SVG polyline 的 points 字符串。按数组引用缓存：path 不变就不重新拼接上千个点。 */
+export function polylinePoints(points: readonly GridPoint[] | undefined | null): string {
+  if (!points || points.length === 0) return ''
+  const hit = polylineCache.get(points)
+  if (hit !== undefined) return hit
+  const value = points.map(point => `${point.xCm},${point.yCm}`).join(' ')
+  polylineCache.set(points, value)
+  return value
 }
 
 /**
@@ -123,6 +141,21 @@ export function scopeLabel(scope: RobotScope | null | undefined, rooms: readonly
   if (listed.length) return listed.join('、')
   const count = scope?.roomIds?.length ?? 0
   return count ? `${count} 个房间` : '整层'
+}
+
+/**
+ * 由按下与松开两点得到归一化的划区矩形；宽高都小于 minCm 视为点击，返回 null。
+ */
+export function zoneFromPoints(a: PointLike, b: PointLike, minCm = 25): RobotZone | null {
+  const width = Math.abs(b.xCm - a.xCm)
+  const depth = Math.abs(b.yCm - a.yCm)
+  if (width < minCm && depth < minCm) return null
+  return {
+    xCm: Math.round(Math.min(a.xCm, b.xCm)),
+    yCm: Math.round(Math.min(a.yCm, b.yCm)),
+    widthCm: Math.round(Math.max(width, minCm)),
+    depthCm: Math.round(Math.max(depth, minCm)),
+  }
 }
 
 /** 房间切换：已选则取消，否则加入；清空表示整层。 */
